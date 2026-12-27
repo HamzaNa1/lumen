@@ -3,7 +3,7 @@
 # rg -i 'WORD' skills/blood/std.sig, then read the definition (its /// docs, its attributes)
 # in std/ in this repo. Service and trait ops are qualified with their owner's name.
 # priv definitions, std.rt internals and test files are not shown.
-# Regenerate after editing std/: sh skills/blood/gen-std-sig > skills/blood/std.sig
+# Regenerate after editing std/: blood-dev gen-std-sig > skills/blood/std.sig
 fn std.Map.union_with<K: std.Eq + std.Hash, V>(move a: Map<K, V>, move b: Map<K, V>, combine: (move V, move V) -> V fails E,) -> Map<K, V> fails E
 fn std.Map.intersection_with<K: std.Eq + std.Hash, V, W, U>(move a: Map<K, V>, move b: Map<K, W>, combine: (move V, move W) -> U fails E,) -> Map<K, U> fails E
 fn std.Map.difference<K: std.Eq + std.Hash, V, W>(move a: Map<K, V>, b: Map<K, W>) -> Map<K, V>
@@ -25,7 +25,7 @@ fn std.arena.narrow_u16(value: u64) -> u16 requires value <= 65535u64
 fn std.arena.narrow_u32(value: u64) -> u32 requires value <= std.u32.MAX_U64
 fn std.arena.check_ordinal_bound(value: u64, count: u64) requires value < count
 fn std.meta.derive_ordinal(s: std.meta.Schema) -> std.meta.DerivePlan
-struct std.arena.Arena<Id, T> { priv items: buf<T> }
+struct std.arena.Arena<Id, T> { .. }
 fn std.arena.Arena.new<Id, T>() -> Arena<Id, T>
 fn std.arena.Arena.with_capacity<Id, T>(cap: u64) -> Arena<Id, T>
 fn std.arena.Arena.filled<Id, T>(n: u64, move value: T) -> Arena<Id, T>
@@ -53,7 +53,7 @@ fn std.arena.Arena.values<Id, T: std.Clone>(a: Arena<Id, T>) -> Vec<T>
 fn std.arena.Arena.values_view<I, T>(a: Arena<I, T>) -> [T]
 impl<Id, T: std.Eq> std.Eq for Arena<Id, T>
 impl<Id, T: bind.Pack> bind.Pack for Arena<Id, T>
-struct std.arena.SlabArena { priv guard: SlabGuard, priv head: u64 }
+struct std.arena.SlabArena { .. }
 fn std.arena.SlabArena.new() -> SlabArena
 fn std.arena.SlabArena.with_min_bytes(min_bytes: u64) -> SlabArena
 fn std.arena.SlabArena.alloc_bytes(mut s: SlabArena, bytes: u64, align: u64) -> u64
@@ -68,13 +68,14 @@ layer std.test.RecordAsserts: std.test.Asserts
 fn std.test.fail_msg_tag(label: str) -> str needs { std.test.Asserts }
 fn std.test.assert_msg_tag(ok: bool, label: str) -> str needs { std.test.Asserts }
 fn std.test.fail_msg(label: str) needs { std.test.Asserts }
+fn std.test.skip(reason: str) needs { std.test.Asserts }
 fn std.test.fail_tagged(tag: u64, label: str) needs { std.test.Asserts }
 fn std.test.assert_msg(ok: bool, label: str) needs { std.test.Asserts }
 fn std.test.assert_eq_str(label: str, got: str, want: str) needs { std.test.Asserts }
 fn std.test.assert_eq<T: std.Eq>(label: str, got: T, want: T) needs { std.test.Asserts }
 fn std.test.expect(got: str, content: str) needs { std.test.Asserts }
 fn std.test.expect_at(got: str, content: str, site: u64) needs { std.test.Asserts }
-struct std.bigint.BigInt { priv neg: bool, priv limbs: Vec<u64> }
+struct std.bigint.BigInt { .. }
 const std.bigint.MAX_LIMBS: u64 = 8_388_608
 fn std.bigint.BigInt.zero() -> BigInt
 fn std.bigint.BigInt.one() -> BigInt
@@ -113,11 +114,11 @@ fn std.bigint.BigInt.bit_not(x: BigInt) -> BigInt
 fn std.bigint.BigInt.bit_and(a: BigInt, b: BigInt) -> BigInt
 fn std.bigint.BigInt.bit_or(a: BigInt, b: BigInt) -> BigInt
 fn std.bigint.BigInt.bit_xor(a: BigInt, b: BigInt) -> BigInt
-struct bind.Reader { pub at: u64, pub depth: u64, priv budget: u64, priv empty_budget: u64 }
+struct bind.Reader { at: u64, depth: u64, .. }
 fn bind.reader_with_budget(at: u64, budget: u64, empty_budget: u64) -> Reader
 fn bind.remaining_budget(r: Reader) -> u64
 const bind.MAX_PACK_BYTES: u64 = 16_777_216
-struct bind.TooLarge { pub len: u64, pub limit: u64 }
+struct bind.TooLarge { len: u64, limit: u64 }
 fn bind.reader_with_limit(bytes: [u8], limit: u64) -> Reader fails { TooLarge }
 fn bind.reader(bytes: [u8]) -> Reader fails { TooLarge }
 fn bind.finished(bytes: [u8], r: Reader) fails { Malformed }
@@ -177,7 +178,7 @@ trait std.BitFlags
 fn std.BitFlags.to_mask(flag: Self) -> u64
 fn std.BitFlags.all_mask() -> u64
 fn std.meta.derive_bitflags(s: std.meta.Schema) -> std.meta.DerivePlan
-struct std.Flags<E> { priv raw: u64 }
+struct std.Flags<E> { .. }
 fn std.Flags.empty<E>() -> std.Flags<E>
 fn std.Flags.of<E: std.BitFlags>(flag: E) -> std.Flags<E>
 fn std.Flags.all<E: std.BitFlags>() -> std.Flags<E>
@@ -202,7 +203,7 @@ fn std.Flags.difference<E>(a: std.Flags<E>, b: std.Flags<E>) -> std.Flags<E>
 fn std.Flags.symmetric_difference<E>(a: std.Flags<E>, b: std.Flags<E>) -> std.Flags<E>
 fn std.Flags.complement<E: std.BitFlags>(f: std.Flags<E>) -> std.Flags<E>
 impl<E> std.Default for std.Flags<E>
-struct std.Flags8<E> { priv raw: u8 }
+struct std.Flags8<E> { .. }
 fn std.Flags8.empty<E>() -> std.Flags8<E>
 fn std.Flags8.of<E: std.BitFlags>(flag: E) -> std.Flags8<E>
 fn std.Flags8.all<E: std.BitFlags>() -> std.Flags8<E>
@@ -228,7 +229,7 @@ fn std.Flags8.symmetric_difference<E>(a: std.Flags8<E>, b: std.Flags8<E>) -> std
 fn std.Flags8.complement<E: std.BitFlags>(f: std.Flags8<E>) -> std.Flags8<E>
 fn std.Flags8.to_flags<E>(f: std.Flags8<E>) -> std.Flags<E>
 impl<E> std.Default for std.Flags8<E>
-struct std.Flags16<E> { priv raw: u16 }
+struct std.Flags16<E> { .. }
 fn std.Flags16.empty<E>() -> std.Flags16<E>
 fn std.Flags16.of<E: std.BitFlags>(flag: E) -> std.Flags16<E>
 fn std.Flags16.all<E: std.BitFlags>() -> std.Flags16<E>
@@ -254,7 +255,7 @@ fn std.Flags16.symmetric_difference<E>(a: std.Flags16<E>, b: std.Flags16<E>) -> 
 fn std.Flags16.complement<E: std.BitFlags>(f: std.Flags16<E>) -> std.Flags16<E>
 fn std.Flags16.to_flags<E>(f: std.Flags16<E>) -> std.Flags<E>
 impl<E> std.Default for std.Flags16<E>
-struct std.Flags32<E> { priv raw: u32 }
+struct std.Flags32<E> { .. }
 fn std.Flags32.empty<E>() -> std.Flags32<E>
 fn std.Flags32.of<E: std.BitFlags>(flag: E) -> std.Flags32<E>
 fn std.Flags32.all<E: std.BitFlags>() -> std.Flags32<E>
@@ -280,7 +281,7 @@ fn std.Flags32.symmetric_difference<E>(a: std.Flags32<E>, b: std.Flags32<E>) -> 
 fn std.Flags32.complement<E: std.BitFlags>(f: std.Flags32<E>) -> std.Flags32<E>
 fn std.Flags32.to_flags<E>(f: std.Flags32<E>) -> std.Flags<E>
 impl<E> std.Default for std.Flags32<E>
-struct std.BitMatrix { priv words: std.Vec<u64>, priv rows: u64, priv cols: u64, priv stride: u64 }
+struct std.BitMatrix { .. }
 const std.BitMatrix.MAX_WORDS: u64 = std.BitSet.MAX_WORDS
 fn std.BitMatrix.new(rows: u64, cols: u64) -> std.BitMatrix
 fn std.BitMatrix.rows(m: std.BitMatrix) -> u64
@@ -297,7 +298,7 @@ fn std.BitMatrix.row_is_empty(m: std.BitMatrix, row: u64) -> bool
 fn std.BitMatrix.row_count_ones(m: std.BitMatrix, row: u64) -> u64
 fn std.BitMatrix.row_for_each_set(m: std.BitMatrix, row: u64, f: u64 -> () fails E) fails E
 impl std.Default for std.BitMatrix
-struct std.BitSet64 { priv bits: u64 }
+struct std.BitSet64 { .. }
 fn std.BitSet64.empty() -> std.BitSet64
 fn std.BitSet64.from_bits(bits: u64) -> std.BitSet64
 fn std.BitSet64.bits(s: std.BitSet64) -> u64
@@ -312,7 +313,7 @@ fn std.BitSet64.difference(a: std.BitSet64, b: std.BitSet64) -> std.BitSet64
 fn std.BitSet64.union_changed(mut s: std.BitSet64, other: std.BitSet64) -> bool
 fn std.BitSet64.for_each_set(s: std.BitSet64, f: u64 -> () fails E) fails E
 impl std.Default for std.BitSet64
-struct std.BitSet128 { priv lo: u64, priv hi: u64 }
+struct std.BitSet128 { .. }
 fn std.BitSet128.empty() -> std.BitSet128
 fn std.BitSet128.from_bits(lo: u64, hi: u64) -> std.BitSet128
 fn std.BitSet128.bits(s: std.BitSet128) -> (u64, u64)
@@ -327,7 +328,7 @@ fn std.BitSet128.difference(a: std.BitSet128, b: std.BitSet128) -> std.BitSet128
 fn std.BitSet128.union_changed(mut s: std.BitSet128, other: std.BitSet128) -> bool
 fn std.BitSet128.for_each_set(s: std.BitSet128, f: u64 -> () fails E) fails E
 impl std.Default for std.BitSet128
-struct std.BitSet { priv words: std.Vec<u64> }
+struct std.BitSet { .. }
 const std.BitSet.MAX_WORDS: u64 = 16_777_216u64
 const std.BitSet.MAX_BITS: u64 = 1_073_741_824u64
 fn std.BitSet.new() -> std.BitSet
@@ -425,7 +426,7 @@ fn std.u64.mask_below(n: u64) -> u64
 fn std.u64.clmul(lhs: u64, rhs: u64) -> u64 = @intrinsic("clmul_u64")
 fn std.u64.prefix_xor(x: u64) -> u64
 enum std.Bound<T> { Unbounded, Included { value: T }, Excluded { value: T } }
-struct std.BTreeMap<K, V> { priv nodes: buf<BTreeNode<K>>, priv free: buf<u32>, priv node_vals: buf<u32>, priv node_children: buf<u32>, priv free_children: buf<u32>, priv values: buf<V>, priv val_node: buf<u32>, priv root: u32 }
+struct std.BTreeMap<K, V> { .. }
 fn std.BTreeMap.new<K, V>() -> BTreeMap<K, V>
 fn std.BTreeMap.len<K, V>(m: BTreeMap<K, V>) -> u64
 fn std.BTreeMap.is_empty<K, V>(m: BTreeMap<K, V>) -> bool
@@ -448,7 +449,7 @@ fn std.BTreeMap.entries_cloned<K: std.Clone, V: std.Clone>(m: BTreeMap<K, V>) ->
 impl<K, V> std.Default for std.BTreeMap<K, V>
 impl<K: std.Eq, V: std.Eq> std.Eq for std.BTreeMap<K, V>
 impl<K: std.Show, V: std.Show> std.Show for std.BTreeMap<K, V>
-struct std.BTreeSet<T> { priv map: BTreeMap<T, ()> }
+struct std.BTreeSet<T> { .. }
 fn std.BTreeSet.new<T>() -> BTreeSet<T>
 fn std.BTreeSet.len<T>(s: BTreeSet<T>) -> u64
 fn std.BTreeSet.is_empty<T>(s: BTreeSet<T>) -> bool
@@ -468,7 +469,7 @@ impl<T> std.Default for std.BTreeSet<T>
 impl<T: std.Eq> std.Eq for std.BTreeSet<T>
 impl<T: std.Show> std.Show for std.BTreeSet<T>
 struct std.bytes.Span { off: u32, len: u32 }
-struct std.bytes.Bytes { priv data: buf<u8>, priv len: u64 }
+struct std.bytes.Bytes { .. }
 fn std.bytes.Bytes.new() -> std.bytes.Bytes
 fn std.bytes.Bytes.with_capacity(cap: u64) -> std.bytes.Bytes
 impl std.Default for std.bytes.Bytes
@@ -483,7 +484,7 @@ fn std.bytes.Bytes.zeroize(mut b: std.bytes.Bytes)
 fn std.bytes.Bytes.truncate_zeroize(mut b: std.bytes.Bytes, len: u64)
 fn std.bytes.Bytes.grow(mut b: std.bytes.Bytes, want: u64)
 fn std.bytes.Bytes.reserve(mut b: std.bytes.Bytes, spare: u64)
-struct std.bytes.SpareWriter { priv data: buf<u8>, priv start: u64, priv pos: u64, priv cap: u64 }
+struct std.bytes.SpareWriter { .. }
 fn std.bytes.SpareWriter.written_len(w: std.bytes.SpareWriter) -> u64
 fn std.bytes.SpareWriter.total_len(w: std.bytes.SpareWriter) -> u64
 fn std.bytes.SpareWriter.remaining(w: std.bytes.SpareWriter) -> u64
@@ -647,7 +648,7 @@ fn std.Vec.read_from_borrowed_fd_upto(mut v: Vec<u8>, fd: std.os.BorrowedFd, max
 fn std.Vec.read_from_fd_upto(mut v: Vec<u8>, fd: std.os.Fd, max_bytes: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
 fn std.Vec.recv_from_fd(mut v: Vec<u8>, fd: std.os.Fd, probe: u64) -> std.sys.DatagramInfo needs { std.os.Libc } fails { std.os.Errno }
 fn std.Vec.read_at(mut v: Vec<u8>, raw: i32, at: u64, len: u64) -> u64 needs { std.os.Libc } fails { std.os.Errno }
-struct std.bytes.Reader { priv bytes: [u8], priv pos: u64 }
+struct std.bytes.Reader { .. }
 fn std.bytes.Reader.new(bytes: [u8]) -> std.bytes.Reader
 fn std.bytes.Reader.pos(r: std.bytes.Reader) -> u64
 fn std.bytes.Reader.remaining(r: std.bytes.Reader) -> u64
@@ -672,7 +673,7 @@ fn std.bytes.Reader.i64_be(mut r: std.bytes.Reader) -> Option<i64>
 fn std.bytes.Reader.take(mut r: std.bytes.Reader, n: u64) -> Option<[u8]>
 fn std.bytes.Reader.skip(mut r: std.bytes.Reader, n: u64) -> Option<()>
 fn std.bytes.Reader.seek(mut r: std.bytes.Reader, at: u64) -> Option<()>
-struct std.bytes.Writer { priv out: std.bytes.Bytes }
+struct std.bytes.Writer { .. }
 fn std.bytes.Writer.new() -> std.bytes.Writer
 fn std.bytes.Writer.with_capacity(cap: u64) -> std.bytes.Writer
 impl std.Default for std.bytes.Writer
@@ -715,7 +716,7 @@ fn std.bytes.repeat_lut16_to_64(t: [u8; 16]) -> [u8; 64]
 fn std.bytes.find_stop_nibble(d: [u8], from: u64, to: u64, lo: [u8; 16], hi: [u8; 16]) -> u64 requires from <= to && to <= d.len ensures { r => r >= from && r <= to }
 fn std.bytes.find_stop_nibble_not(d: [u8], from: u64, to: u64, lo: [u8; 16], hi: [u8; 16]) -> u64 requires from <= to && to <= d.len ensures { r => r >= from && r <= to }
 fn std.bytes.find_stop_nibble_or2(d: [u8], from: u64, to: u64, lo: [u8; 16], hi: [u8; 16], a: u8, b: u8) -> u64 requires from <= to && to <= d.len ensures { r => r >= from && r <= to }
-struct std.bytes.Hits { pub c: u8, pub base: u64, pub mask: u64, pub ahead: u64 }
+struct std.bytes.Hits { c: u8, base: u64, mask: u64, ahead: u64 }
 fn std.bytes.hits(c: u8, from: u64) -> std.bytes.Hits
 fn std.bytes.Hits.next(mut h: std.bytes.Hits, d: [u8]) -> Option<u64>
 fn std.bytes.eq_ignore_ascii_case(bytes: [u8], from: u64, to: u64, lit: str) -> bool requires from <= to && to <= bytes.len
@@ -730,7 +731,7 @@ fn std.bytes.find(buf: [u8], from: u64, to: u64, needle: [u8]) -> u64 requires f
 fn std.bytes.find_pair_offsets(needle: [u8]) -> (u64, u64) requires needle.len >= 2
 fn std.bytes.of_str(s: str) -> Vec<u8>
 enum std.bytes.ByteSetMode { Empty, Single, Dual, NibbleLut, Bitmap }
-struct std.bytes.ByteSet { priv bitmap: [u64; 4], priv lo_lut: [u8; 16], priv hi_lut: [u8; 16], priv mode: std.bytes.ByteSetMode, priv has_exact_lo: bool, priv b0: u8, priv b1: u8 }
+struct std.bytes.ByteSet { .. }
 impl std.Eq for std.bytes.ByteSet
 fn std.bytes.ByteSet.mode(set: std.bytes.ByteSet) -> std.bytes.ByteSetMode
 fn std.bytes.ByteSet.bitmap(set: std.bytes.ByteSet) -> [u64; 4]
@@ -763,6 +764,7 @@ fn cli.internal.kebab_name(name: str) -> str
 fn cli.internal.last(texts: Vec<str>) -> str
 fn cli.internal.arg_arity(a: cli.Arg) -> u64
 fn cli.internal.count_positions_of(m: cli.Matches, arg: cli.ArgId) -> u64
+fn cli.internal.count_active_of(m: cli.Matches, arg: cli.ArgId) -> u64
 fn cli.internal.collect_active<T>(m: cli.Matches, cmd: cli.CmdId, field: str, use_fb: bool, push_hit: (u64, mut Vec<T>) -> (), fb: (move str) -> Option<T>,) -> Vec<T>
 fn cli.internal.env_fallback_index(a: cli.Arg, env_vals: Vec<cli.EnvVal>) -> Option<u64>
 fn cli.internal.os_paths(m: cli.Matches, cmd: cli.CmdId, field: str) -> Vec<std.path.OsPath>
@@ -784,9 +786,9 @@ fn cli.internal.count_u16(m: cli.Matches, cmd: cli.CmdId, field: str) -> u16
 fn cli.internal.count_u32(m: cli.Matches, cmd: cli.CmdId, field: str) -> u32
 fn cli.internal.cmd_name(m: cli.Matches, cmd: cli.CmdId) -> str
 fn cli.internal.is_default_cmd(m: cli.Matches, cmd: cli.CmdId) -> bool
-struct cli.Header { pub name: str, pub about: str = "", pub version: str = "", pub after_help: str = "" }
-struct cli.CmdId { priv id: u32 }
-struct cli.ArgId { priv id: u32 }
+struct cli.Header { name: str, about: str = "", version: str = "", after_help: str = "" }
+struct cli.CmdId { .. }
+struct cli.ArgId { .. }
 const cli.ROOT_CMD: cli.CmdId = cli.CmdId { id: 0 }
 struct cli.ArgOptions { default_missing: str = "", delimiter: str = "", negate: Vec<str> = [], expand: Vec<str> = [], allow_hyphen_values: bool = false, allow_non_letter_hyphens: bool = false, trailing_var_arg: bool = false, prescan: bool = false, early_exit: bool = false, require: Vec<str> = [], conflicts: Vec<str> = [], env: str = "", raw_bytes: bool = false, raw_pair_value: bool = false }
 enum cli.ArgRole { Option { short: str = "", long: str = "", aliases: Vec<str> = [], last_wins: bool = false, arity: u8 = 1, value_name: str = "", default: Option<str> = .None, }, Flag { short: str = "", long: str = "", aliases: Vec<str> = [], negatable: bool = false, default: Option<str> = .None, }, Count { short: str = "", long: str = "", aliases: Vec<str> = [], }, Positional { value_name: str = "", default: Option<str> = .None, } }
@@ -857,13 +859,13 @@ fn cli.matches_bytes_target(move spec: cli.Spec, args: [std.bytes.Bytes], os: u8
 fn cli.matches_bytes(move s: cli.Spec, args: [std.bytes.Bytes]) -> cli.Matches fails { cli.Usage }
 fn cli.Spec.find_option(s: cli.Spec, cmd: cli.CmdId, spelling: str) -> Option<cli.ArgId>
 fn cli.next_value_words_bytes(s: cli.Spec, token: [u8]) -> u64
-struct cli.Cmd { name: str, priv help: str, priv parent: u64, priv is_default: bool, priv aliases: Vec<str> = [], hidden: bool = false }
-struct cli.Arg { priv cmd: u64, field: str, priv kind: cli.Kind, priv help: str, priv default: Option<str>, priv form: ArgForm, priv value_name: str = "", priv opts: cli.ArgOptions = cli.ArgOptions {}, priv section: str = "", priv hidden: bool = false, priv short_help: bool = true, priv complete: str = "", priv choices: Vec<str> = [] }
-struct cli.Spec { cmds: Vec<cli.Cmd>, args: Vec<cli.Arg>, version: str = "", priv after_help: str = "", usage_lines: Vec<str> = [], wrap: u64 = 100, error_style: cli.ErrorStyle = cli.ErrorStyle.Clap }
-struct cli.Hit { arg: cli.ArgId, text: Option<str>, priv shown: str, after_double_dash: bool = false, priv extra: Vec<str> = [], priv reset: bool = false, arg_no: u64 = 0, priv raw: Option<std.bytes.Bytes> = .None, priv raw_extra: Vec<std.bytes.Bytes> = [] }
+struct cli.Cmd { name: str, hidden: bool = false, .. }
+struct cli.Arg { field: str, .. }
+struct cli.Spec { cmds: Vec<cli.Cmd>, args: Vec<cli.Arg>, version: str = "", usage_lines: Vec<str> = [], wrap: u64 = 100, error_style: cli.ErrorStyle = cli.ErrorStyle.Clap, .. }
+struct cli.Hit { arg: cli.ArgId, text: Option<str>, after_double_dash: bool = false, arg_no: u64 = 0, .. }
 fn cli.Hit.os_path(h: Hit) -> std.path.OsPath
 struct cli.EnvVal { name: str, value: str }
-struct cli.Matches { spec: cli.Spec, hits: Vec<cli.Hit>, priv path: Vec<u64>, priv index: HitIndex = HitIndex {}, env_vals: Vec<cli.EnvVal> = [] }
+struct cli.Matches { spec: cli.Spec, hits: Vec<cli.Hit>, env_vals: Vec<cli.EnvVal> = [], .. }
 fn cli.root(move name: str, move help: str) -> cli.Spec
 fn cli.with_version(move s: cli.Spec, version: str) -> cli.Spec
 fn cli.with_after_help(move s: cli.Spec, text: str) -> cli.Spec
@@ -893,10 +895,10 @@ const std.compress.deflate.WINDOW: u64 = 32_768
 const std.compress.deflate.BLOCK: u64 = 32_768
 const std.compress.deflate.CHAIN: u64 = 96
 enum std.compress.deflate.Error { Malformed, Truncated, OutputTooLarge, ChecksumMismatch, BlockLimit, UnsupportedDictionary }
-struct std.compress.deflate.Options { pub max_out: u64 = DEFAULT_MAX_OUT, pub max_blocks: u64 = DEFAULT_MAX_BLOCKS, pub size_hint: u64 = 0 }
+struct std.compress.deflate.Options { max_out: u64 = DEFAULT_MAX_OUT, max_blocks: u64 = DEFAULT_MAX_BLOCKS, size_hint: u64 = 0 }
 fn std.compress.deflate.Options.default() -> Options
-struct std.compress.deflate.Inflated { pub bytes: Vec<u8>, pub consumed: u64 }
-struct std.compress.deflate.Bits { pub at: u64, pub buffer: u64, pub count: u64 }
+struct std.compress.deflate.Inflated { bytes: Vec<u8>, consumed: u64 }
+struct std.compress.deflate.Bits { at: u64, buffer: u64, count: u64 }
 fn std.compress.deflate.inflate_prefix_with_scratch_into(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>,) -> InflatePrefix fails { Error }
 fn std.compress.deflate.inflate_prefix_into(input: [u8], options: Options, max_window: u64, mut out: Vec<u8>,) -> InflatePrefix fails { Error }
 fn std.compress.deflate.inflate_consumed_with_scratch_into(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>,) -> InflatedInto fails { Error }
@@ -930,15 +932,15 @@ fn std.compress.deflate.deflate_zlib_into(input: [u8], mut out: Vec<u8>) -> u64
 fn std.compress.deflate.deflate_zlib(input: [u8]) -> Vec<u8>
 fn std.compress.deflate.reverse_bits(code: u32, len: u64) -> u32
 const std.compress.deflate.CL_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-struct std.compress.deflate.BitWriter { pub acc: u64, pub nb: u64 }
+struct std.compress.deflate.BitWriter { acc: u64, nb: u64 }
 fn std.compress.deflate.BitWriter.new() -> BitWriter
-struct std.compress.deflate.CompressScratch { priv sc: EncScratch }
+struct std.compress.deflate.CompressScratch { .. }
 fn std.compress.deflate.CompressScratch.new() -> CompressScratch
 fn std.compress.deflate.CompressScratch.reset(mut s: CompressScratch)
-struct std.compress.deflate.InflateScratch { priv totals: buf<u8>, priv steps: buf<Step>, priv fix_totals: buf<u8>, priv fix_steps: buf<Step>, priv lit_code: Code, priv dist_code: Code, priv lengths: [u8; 328], priv bounce: buf<u8>, priv fix_window: u64, priv fix_ready: bool }
+struct std.compress.deflate.InflateScratch { .. }
 fn std.compress.deflate.InflateScratch.new() -> InflateScratch
 fn std.compress.deflate.InflateScratch.reset(mut s: InflateScratch)
-struct std.compress.deflate.InflatedInto { pub written: u64, pub consumed: u64 }
+struct std.compress.deflate.InflatedInto { written: u64, consumed: u64 }
 enum std.compress.deflate.InflatePrefix { Complete { written: u64, consumed: u64 }, PrefixReached { written: u64, consumed: u64 }, NeedInput { written: u64, consumed: u64 } }
 enum std.compress.deflate.Alphabet { CodeLengths, Literals, Distances }
 fn std.compress.deflate.kraft_counts(lengths: [u8], alphabet: Alphabet) -> ([u16; 16], u32, u64) fails { Error }
@@ -952,12 +954,12 @@ const std.compress.gzip.EMIT_HIGH: u64 = 65_536
 const std.compress.gzip.READ_CHUNK: u64 = 65_536
 const std.compress.gzip.ROOT_BITS: u64 = 10
 enum std.compress.gzip.Error { BadMagic, Corrupt, Truncated, ChecksumMismatch, OutputTooLarge }
-struct std.compress.gzip.Options { pub max_out: u64 = DEFAULT_MAX_OUT }
+struct std.compress.gzip.Options { max_out: u64 = DEFAULT_MAX_OUT }
 fn std.compress.gzip.Options.standard() -> Options
 enum std.compress.gzip.Phase { Magic, Method, Flags, Mtime, Xfl, Os, ExtraLen, Extra, Name, Comment, HeaderCrc, BlockHeader, StoredLen, StoredData, Compressed, Trailer }
-struct std.compress.gzip.Bits { pub at: u64, pub buffer: u64, pub count: u64 }
+struct std.compress.gzip.Bits { at: u64, buffer: u64, count: u64 }
 fn std.compress.gzip.Bits.empty() -> Bits
-struct std.compress.gzip.Decoder { priv opts: Options priv phase: Phase priv bits: Bits priv feed: buf<u8> priv have: u64 priv part: u64 priv flags: u64 priv hcrc: u32 priv extra_rem: u64 priv stored_rem: u64 priv last_block: bool priv fixed_block: bool priv lit: Huffman priv dist: Huffman priv win: buf<u8> priv win_cap: u64 priv win_ring: bool priv win_ring_pos: u64 priv emitted: u64 priv crc_at: u64 priv member_crc: u32 priv total: u64 priv member_out: u64 priv members: u64 priv seen_any: bool priv finished: bool priv pending_err: Option<Error> }
+struct std.compress.gzip.Decoder { .. }
 fn std.compress.gzip.Decoder.new() -> Decoder
 fn std.compress.gzip.Decoder.with_options(opts: Options) -> Decoder
 fn std.compress.gzip.Decoder.bytes_out(d: Decoder) -> u64
@@ -973,13 +975,13 @@ fn std.compress.gzip.compress_level_into(input: [u8], level: u8, mut out: Vec<u8
 fn std.compress.gzip.compress_into(input: [u8], mut out: Vec<u8>) -> u64
 fn std.compress.gzip.compress_level(input: [u8], level: u8) -> Vec<u8>
 fn std.compress.gzip.compress(input: [u8]) -> Vec<u8>
-struct std.compress.gzip.Reader { priv dec: Decoder priv fd: std.os.BorrowedFd priv buf: std.bytes.Bytes priv have: u64 priv at: u64 priv eof: bool priv done: bool }
+struct std.compress.gzip.Reader { .. }
 fn std.compress.gzip.Reader.open(move fd: std.os.BorrowedFd) -> Reader
 fn std.compress.gzip.Reader.with_options(move fd: std.os.BorrowedFd, opts: Options) -> Reader
 fn std.compress.gzip.Reader.next(mut r: Reader, mut out: Vec<u8>, max_step: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno, Error }
 fn std.compress.gzip.Reader.bytes_out(r: Reader) -> u64
 fn std.compress.gzip.decompress_fd(move fd: std.os.BorrowedFd, max_out: u64, sink: [u8] -> bool) -> u64 needs { std.os.Libc } fails { std.os.Errno, Error }
-struct std.compress.gzip.Huffman { pub counts: [u16; 16] pub symbols: buf<u16> pub codes: buf<u32> pub table: buf<u32> pub root_bits: u64 }
+struct std.compress.gzip.Huffman { counts: [u16; 16], symbols: buf<u16>, codes: buf<u32>, table: buf<u32>, root_bits: u64 }
 fn std.compress.gzip.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn std.compress.gzip.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
 const std.compress.zstd.DEFAULT_MAX_OUT: u64 = 67_108_864
@@ -993,25 +995,25 @@ const std.compress.zstd.MAX_DECODE_WINDOW_LOG: u64 = 31
 const std.compress.zstd.MAX_DECODE_WINDOW: u64 = 2_147_483_648
 const std.compress.zstd.BLOCK_MAX: u64 = 131_072
 fn std.compress.zstd.is_skippable_magic(magic: u64) -> bool
-struct std.compress.zstd.EncodeOptions { pub window_log: u64 = 17 pub checksum: bool = true pub content_size: Option<u64> = .None }
+struct std.compress.zstd.EncodeOptions { window_log: u64 = 17, checksum: bool = true, content_size: Option<u64> = .None }
 fn std.compress.zstd.EncodeOptions.standard() -> EncodeOptions
 fn std.compress.zstd.EncodeOptions.small() -> EncodeOptions
 enum std.compress.zstd.EncodeError { ContentSizeMismatch }
-struct std.compress.zstd.DecodeOptions { pub max_out: u64 = DEFAULT_MAX_OUT pub max_window: u64 = 8_388_608 pub reject_large_window: bool = false }
+struct std.compress.zstd.DecodeOptions { max_out: u64 = DEFAULT_MAX_OUT, max_window: u64 = 8_388_608, reject_large_window: bool = false }
 fn std.compress.zstd.DecodeOptions.standard() -> DecodeOptions
 fn std.compress.zstd.DecodeOptions.strict_window(max_out: u64, max_window: u64) -> DecodeOptions
-struct std.compress.zstd.FrameHeaderInfo { pub window: u64 pub content_size: Option<u64> pub dict_id: u32 pub has_checksum: bool pub single_segment: bool = false pub header_len: u64 }
+struct std.compress.zstd.FrameHeaderInfo { window: u64, content_size: Option<u64>, dict_id: u32, has_checksum: bool, single_segment: bool = false, header_len: u64 }
 enum std.compress.zstd.BlockKind { Raw, Rle, Compressed }
-struct std.compress.zstd.BlockHeader { pub last: bool pub kind: BlockKind pub size: u64 }
+struct std.compress.zstd.BlockHeader { last: bool, kind: BlockKind, size: u64 }
 fn std.compress.zstd.BlockHeader.wire_len(h: BlockHeader) -> u64
-struct std.compress.zstd.Dict { priv id: u32 priv raw: Vec<u8> priv content_off: u64 priv has_tables: bool priv r0: u64 priv r1: u64 priv r2: u64 priv huff_log: u64 = 0u64 priv huff_rows: buf<u16> = std.buf.new<u16>() priv ll: SeqTableMeta = seq_meta_new() priv of: SeqTableMeta = seq_meta_new() priv ml: SeqTableMeta = seq_meta_new() priv seq_rows: buf<u64> = std.buf.new<u64>() }
+struct std.compress.zstd.Dict { .. }
 fn std.compress.zstd.Dict.id(d: Dict) -> u32
 fn std.compress.zstd.Dict.raw_content(content: [u8]) -> Dict
 fn std.compress.zstd.Dict.parse(raw: [u8]) -> Dict fails { Error }
 fn std.compress.zstd.Dict.content(d: view Dict) -> [u8] from { d }
-struct std.compress.zstd.DecompressScratch { priv frame: FrameState }
+struct std.compress.zstd.DecompressScratch { .. }
 fn std.compress.zstd.DecompressScratch.new() -> DecompressScratch
-struct std.compress.zstd.CompressScratch { priv sc: CompScratch }
+struct std.compress.zstd.CompressScratch { .. }
 fn std.compress.zstd.CompressScratch.new() -> CompressScratch
 fn std.compress.zstd.frame_header_len(descriptor: u8) -> u64 fails { Error }
 fn std.compress.zstd.parse_block_header(input: [u8], block_limit: u64) -> BlockHeader fails { Error }
@@ -1022,7 +1024,7 @@ fn std.compress.zstd.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>
 fn std.compress.zstd.parse_frame_descriptor(input: [u8]) -> FrameHeaderInfo fails { Error }
 fn std.compress.zstd.inspect_frame_header(input: [u8]) -> FrameHeaderInfo fails { Error }
 fn std.compress.zstd.scan_frame(input: [u8]) -> (FrameHeaderInfo, u64) fails { Error }
-struct std.compress.zstd.Decoder { priv opts: DecodeOptions priv phase: DecodePhase priv hdr: [u8; 16] priv have: u64 priv need: u64 priv body: buf<u8> priv win: buf<u8> priv base: u64 priv hist: u64 priv frame: FrameState priv xh: std.hash.Xxh64 priv has_ck: bool priv has_size: bool priv content_size: u64 priv frame_out_start: u64 priv eff_window: u64 priv block_limit: u64 priv last_block: bool priv block_kind: u64 priv block_size: u64 priv emit_from: u64 priv emit_to: u64 priv skip_rem: u64 priv total: u64 priv frames: u64 priv seen_any: bool priv win_slides: u64 priv dict: Dict priv has_dict: bool priv dict_prefix_len: u64 = 0u64 }
+struct std.compress.zstd.Decoder { .. }
 fn std.compress.zstd.Decoder.new() -> Decoder
 fn std.compress.zstd.Decoder.with_dict(opts: DecodeOptions, dict: Dict) -> Decoder
 fn std.compress.zstd.Decoder.with_options(opts: DecodeOptions) -> Decoder
@@ -1046,7 +1048,7 @@ fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: Compre
 fn std.compress.zstd.compress_with_scratch(input: [u8], mut scratch: CompressScratch) -> Vec<u8>
 fn std.compress.zstd.compress(input: [u8]) -> Vec<u8>
 fn std.compress.zstd.compress_into(input: [u8], mut out: Vec<u8>) -> u64
-struct std.compress.zstd.Encoder { priv opts: EncodeOptions priv window_log: u64 priv win: buf<u8> priv base: u64 priv hist: u64 priv fill: u64 priv origin: u64 priv sc: CompScratch priv xh: std.hash.Xxh64 priv total: u64 priv started: bool priv dict_id: u32 priv dict_len: u64 priv dict_r0: u64 priv dict_r1: u64 priv dict_r2: u64 }
+struct std.compress.zstd.Encoder { .. }
 fn std.compress.zstd.Encoder.new() -> Encoder
 fn std.compress.zstd.Encoder.with_options(opts: EncodeOptions) -> Encoder
 fn std.compress.zstd.Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder
@@ -1098,7 +1100,7 @@ const std.crypto.AES256_KEY_LEN: u64 = 32
 const std.crypto.AES_BLOCK_LEN: u64 = 16
 const std.crypto.AES_GCM_MAX_LEN: u64 = (1u64 << 36) - 32
 const std.crypto.AES_GCM_MAX_AAD: u64 = std.u64.MAX >> 3
-struct std.crypto.AesGcmKey { priv rk: [u8; 240] priv ghash: GhashTable priv rounds: u8 priv ghash_ready: u8 }
+struct std.crypto.AesGcmKey { .. }
 fn std.crypto.AesGcmKey.new(key: [u8]) -> AesGcmKey fails { AeadError }
 fn std.crypto.AesGcmKey.init_in_place(mut k: AesGcmKey, key: [u8]) fails { AeadError }
 fn std.crypto.AesGcmKey.wipe(mut k: AesGcmKey)
@@ -1106,7 +1108,7 @@ fn std.crypto.AesGcmKey.is_wiped(k: AesGcmKey) -> bool
 fn std.crypto.AesGcmKey.rounds(k: AesGcmKey) -> u8
 fn std.crypto.AesGcmKey.planes_len(k: AesGcmKey) -> u64
 fn std.crypto.AesGcmKey.has_hw(k: AesGcmKey) -> bool requires k.rounds == 10u8 || k.rounds == 14u8
-struct std.crypto.AesGcmHoisted { priv key: AesGcmKey priv planes: [u8; 3840] priv tbl: [u8; 4096] priv powers: u64 }
+struct std.crypto.AesGcmHoisted { .. }
 fn std.crypto.AesGcmHoisted.new() -> AesGcmHoisted
 fn std.crypto.AesGcmHoisted.zeroize(mut h: AesGcmHoisted)
 fn std.crypto.AesGcmKey.prepare_hoisted(k: AesGcmKey, mut h: AesGcmHoisted, powers: u64) requires (k.rounds == 10u8 || k.rounds == 14u8) && (powers == 1 || powers == 4 || powers == 8)
@@ -1133,7 +1135,7 @@ const std.crypto.ARGON2_DEFAULT_TAG_LEN: u64 = 32u64
 enum std.crypto.Argon2Variant { Argon2d, Argon2i, Argon2id }
 fn std.crypto.Argon2Variant.type_id(variant: Argon2Variant) -> u32
 enum std.crypto.Argon2Error { InvalidParallelism, InvalidIterations, MemoryTooSmall, PasswordTooLong, SaltTooShort, SaltTooLong, SecretTooLong, AssociatedDataTooLong, TagTooShort, TagTooLong }
-struct std.crypto.Argon2Params { pub mem_kib: u32 pub iterations: u32 pub parallelism: u32 pub variant: Argon2Variant = Argon2Variant.Argon2id }
+struct std.crypto.Argon2Params { mem_kib: u32, iterations: u32, parallelism: u32, variant: Argon2Variant = Argon2Variant.Argon2id }
 fn std.crypto.Argon2Params.rfc9106_first() -> Argon2Params
 fn std.crypto.Argon2Params.rfc9106_second() -> Argon2Params
 fn std.crypto.Argon2Params.validate(params: Argon2Params) fails { Argon2Error }
@@ -1145,7 +1147,7 @@ const std.crypto.BLAKE2B_BLOCK_LEN: u64 = 128
 const std.crypto.BLAKE2B_OUT_LEN: u64 = 64
 const std.crypto.BLAKE2B_MAX_KEY_LEN: u64 = 64
 enum std.crypto.Blake2bError { InvalidOutputLength, InvalidKeyLength }
-struct std.crypto.Blake2b { priv state: [u64; 8] priv block: [u8; 128] priv fill: u64 priv t0: u64 priv t1: u64 priv out_len: u64 priv wiped: bool }
+struct std.crypto.Blake2b { .. }
 fn std.crypto.Blake2b.new() -> Blake2b
 fn std.crypto.Blake2b.new_with_len(out_len: u64) -> Blake2b fails { Blake2bError }
 fn std.crypto.Blake2b.new_keyed(key: [u8], out_len: u64) -> Blake2b fails { Blake2bError }
@@ -1168,7 +1170,7 @@ const std.crypto.BLAKE2S_BLOCK_LEN: u64 = 64
 const std.crypto.BLAKE2S_OUT_LEN: u64 = 32
 const std.crypto.BLAKE2S_MAX_KEY_LEN: u64 = 32
 enum std.crypto.Blake2sError { InvalidOutputLength, InvalidKeyLength }
-struct std.crypto.Blake2s { priv state: [u32; 8] priv block: [u8; 64] priv fill: u64 priv total: u64 priv out_len: u64 priv wiped: bool }
+struct std.crypto.Blake2s { .. }
 fn std.crypto.Blake2s.new() -> Blake2s
 fn std.crypto.Blake2s.new_with_len(out_len: u64) -> Blake2s fails { Blake2sError }
 fn std.crypto.Blake2s.new_keyed(key: [u8], out_len: u64) -> Blake2s fails { Blake2sError }
@@ -1245,7 +1247,7 @@ const std.crypto.HMAC_SHA1_LEN: u64 = 20
 const std.crypto.HMAC_SHA256_LEN: u64 = 32
 const std.crypto.HMAC_SHA384_LEN: u64 = 48
 const std.crypto.HMAC_SHA512_LEN: u64 = 64
-struct std.crypto.HmacSha256 { priv inner: Sha256 priv outer: Sha256 }
+struct std.crypto.HmacSha256 { .. }
 fn std.crypto.HmacSha256.new(key: [u8]) -> HmacSha256
 fn std.crypto.HmacSha256.update(mut m: HmacSha256, data: [u8]) requires !m.inner.is_wiped()
 fn std.crypto.HmacSha256.wipe(mut m: HmacSha256)
@@ -1255,7 +1257,7 @@ fn std.crypto.HmacSha256.fork(m: HmacSha256) -> HmacSha256
 fn std.crypto.HmacSha256.finish_into(m: HmacSha256, mut out: [u8]) requires !m.inner.is_wiped() && !m.outer.is_wiped() && out.len == HMAC_SHA256_LEN
 fn std.crypto.HmacSha256.finish(mut m: HmacSha256) -> [u8; 32] requires !m.inner.is_wiped() && !m.outer.is_wiped()
 impl std.crypto.Wipe for std.crypto.HmacSha256
-struct std.crypto.HmacSha384 { priv inner: Sha384 priv outer: Sha384 }
+struct std.crypto.HmacSha384 { .. }
 fn std.crypto.HmacSha384.new(key: [u8]) -> HmacSha384
 fn std.crypto.HmacSha384.update(mut m: HmacSha384, data: [u8]) requires !m.inner.is_wiped()
 fn std.crypto.HmacSha384.wipe(mut m: HmacSha384)
@@ -1265,7 +1267,7 @@ fn std.crypto.HmacSha384.fork(m: HmacSha384) -> HmacSha384
 fn std.crypto.HmacSha384.finish_into(m: HmacSha384, mut out: [u8]) requires !m.inner.is_wiped() && !m.outer.is_wiped() && out.len == HMAC_SHA384_LEN
 fn std.crypto.HmacSha384.finish(mut m: HmacSha384) -> [u8; 48] requires !m.inner.is_wiped() && !m.outer.is_wiped()
 impl std.crypto.Wipe for std.crypto.HmacSha384
-struct std.crypto.HmacSha512 { priv inner: Sha512 priv outer: Sha512 }
+struct std.crypto.HmacSha512 { .. }
 fn std.crypto.HmacSha512.new(key: [u8]) -> HmacSha512
 fn std.crypto.HmacSha512.update(mut m: HmacSha512, data: [u8]) requires !m.inner.is_wiped()
 fn std.crypto.HmacSha512.wipe(mut m: HmacSha512)
@@ -1300,7 +1302,7 @@ fn std.crypto.pbkdf2_hmac_sha512_into(password: [u8], salt: [u8], iterations: u3
 fn std.crypto.pbkdf2_hmac_sha512(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> fails { Pbkdf2Error }
 fn std.crypto.pbkdf2_hmac_sha1_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) fails { Pbkdf2Error }
 fn std.crypto.pbkdf2_hmac_sha1(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> fails { Pbkdf2Error }
-struct std.Redacted<T> { priv value: T }
+struct std.Redacted<T> { .. }
 fn std.Redacted.new<T>(move value: T) -> std.Redacted<T>
 fn std.Redacted.expose<T>(r: std.Redacted<T>) -> view T from { r }
 fn std.Redacted.into_inner<T>(move r: std.Redacted<T>) -> T
@@ -1315,7 +1317,7 @@ const std.crypto.SCRYPT_MAX_RP: u64 = 1_073_741_823u64
 const std.crypto.SCRYPT_DEFAULT_MAX_MEM: u64 = 134_217_728u64
 const std.crypto.SCRYPT_MAX_OUT_LEN: u64 = PBKDF2_SHA256_MAX_LEN
 enum std.crypto.ScryptError { InvalidLogN, InvalidBlockSize, InvalidParallelism, MemoryLimitExceeded, EmptyOutput, OutputTooLong }
-struct std.crypto.ScryptParams { priv log_n: u8 priv r: u32 priv p: u32 }
+struct std.crypto.ScryptParams { .. }
 fn std.crypto.ScryptParams.new(log_n: u8, r: u32, p: u32, max_mem: u64 = SCRYPT_DEFAULT_MAX_MEM,) -> ScryptParams fails { ScryptError }
 fn std.crypto.ScryptParams.interactive() -> ScryptParams
 fn std.crypto.ScryptParams.owasp() -> ScryptParams
@@ -1332,7 +1334,7 @@ fn std.crypto.Wipe.wipe_transfer(mut src: Self, mut dst: Self)
 trait std.crypto.SecretBytes
 fn std.crypto.SecretBytes.as_secret_bytes(x: Self) -> [u8] from { x }
 trait std.crypto.SecretStruct
-linear struct std.crypto.Secret<T> { priv slot: buf<T> }
+linear struct std.crypto.Secret<T> { .. }
 impl<T: ?Discard> std.Show for std.crypto.Secret<T>
 fn std.crypto.Secret.new<T: Wipe>(move value: T) -> Secret<T>
 fn std.crypto.Secret.init_with<T: Wipe>(move initial: T, init: (mut T) -> () from { init }) -> Secret<T>
@@ -1365,7 +1367,7 @@ impl std.crypto.Wipe for [u8; 48]
 impl std.crypto.Wipe for [u8; 64]
 impl std.crypto.Wipe for std.bytes.Bytes
 impl std.crypto.Wipe for Vec<u8>
-struct std.crypto.Sha1 { priv state: [u32; 5] priv block: [u8; 64] priv fill: u64 priv total: u64 priv wiped: bool }
+struct std.crypto.Sha1 { .. }
 fn std.crypto.Sha1.new() -> Sha1
 fn std.crypto.Sha1.update(mut h: Sha1, data: [u8]) requires !h.wiped
 fn std.crypto.Sha1.wipe(mut h: Sha1)
@@ -1376,7 +1378,7 @@ fn std.crypto.Sha1.finish_into(h: Sha1, mut out: [u8]) requires !h.wiped && out.
 fn std.crypto.Sha1.finish(mut h: Sha1) -> [u8; 20] requires !h.wiped
 fn std.crypto.sha1_into(data: [u8], mut out: [u8]) requires out.len == 20
 fn std.crypto.sha1(data: [u8]) -> [u8; 20] requires data.len < (1u64 << 61)
-struct std.crypto.Sha256 { priv state: [u32; 8] priv block: [u8; 64] priv fill: u64 priv total: u64 priv wiped: bool }
+struct std.crypto.Sha256 { .. }
 fn std.crypto.Sha256.new() -> Sha256
 fn std.crypto.Sha256.update(mut h: Sha256, data: [u8]) requires !h.wiped
 fn std.crypto.Sha256.wipe(mut h: Sha256)
@@ -1399,7 +1401,7 @@ const std.crypto.SHAKE128_RATE: u64 = 168
 const std.crypto.SHAKE256_RATE: u64 = 136
 const std.crypto.KECCAK256_LEN: u64 = 32
 const std.crypto.KECCAK256_RATE: u64 = 136
-struct std.crypto.Sha3_224 { priv inner: KeccakSponge }
+struct std.crypto.Sha3_224 { .. }
 fn std.crypto.Sha3_224.new() -> Sha3_224
 fn std.crypto.Sha3_224.is_wiped(h: Sha3_224) -> bool
 fn std.crypto.Sha3_224.update(mut h: Sha3_224, data: [u8]) requires !h.inner.wiped
@@ -1409,7 +1411,7 @@ fn std.crypto.Sha3_224.finish_into(h: Sha3_224, mut out: [u8]) requires !h.inner
 fn std.crypto.Sha3_224.finish_into_wipe(mut h: Sha3_224, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_224_LEN
 fn std.crypto.Sha3_224.finish(mut h: Sha3_224) -> [u8; 28] requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Sha3_224
-struct std.crypto.Sha3_256 { priv inner: KeccakSponge }
+struct std.crypto.Sha3_256 { .. }
 fn std.crypto.Sha3_256.new() -> Sha3_256
 fn std.crypto.Sha3_256.is_wiped(h: Sha3_256) -> bool
 fn std.crypto.Sha3_256.update(mut h: Sha3_256, data: [u8]) requires !h.inner.wiped
@@ -1419,7 +1421,7 @@ fn std.crypto.Sha3_256.finish_into(h: Sha3_256, mut out: [u8]) requires !h.inner
 fn std.crypto.Sha3_256.finish_into_wipe(mut h: Sha3_256, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_256_LEN
 fn std.crypto.Sha3_256.finish(mut h: Sha3_256) -> [u8; 32] requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Sha3_256
-struct std.crypto.Sha3_384 { priv inner: KeccakSponge }
+struct std.crypto.Sha3_384 { .. }
 fn std.crypto.Sha3_384.new() -> Sha3_384
 fn std.crypto.Sha3_384.is_wiped(h: Sha3_384) -> bool
 fn std.crypto.Sha3_384.update(mut h: Sha3_384, data: [u8]) requires !h.inner.wiped
@@ -1429,7 +1431,7 @@ fn std.crypto.Sha3_384.finish_into(h: Sha3_384, mut out: [u8]) requires !h.inner
 fn std.crypto.Sha3_384.finish_into_wipe(mut h: Sha3_384, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_384_LEN
 fn std.crypto.Sha3_384.finish(mut h: Sha3_384) -> [u8; 48] requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Sha3_384
-struct std.crypto.Sha3_512 { priv inner: KeccakSponge }
+struct std.crypto.Sha3_512 { .. }
 fn std.crypto.Sha3_512.new() -> Sha3_512
 fn std.crypto.Sha3_512.is_wiped(h: Sha3_512) -> bool
 fn std.crypto.Sha3_512.update(mut h: Sha3_512, data: [u8]) requires !h.inner.wiped
@@ -1439,7 +1441,7 @@ fn std.crypto.Sha3_512.finish_into(h: Sha3_512, mut out: [u8]) requires !h.inner
 fn std.crypto.Sha3_512.finish_into_wipe(mut h: Sha3_512, mut out: [u8]) requires !h.inner.wiped && out.len >= SHA3_512_LEN
 fn std.crypto.Sha3_512.finish(mut h: Sha3_512) -> [u8; 64] requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Sha3_512
-struct std.crypto.Shake128 { priv inner: KeccakSponge }
+struct std.crypto.Shake128 { .. }
 fn std.crypto.Shake128.new() -> Shake128
 fn std.crypto.Shake128.is_wiped(h: Shake128) -> bool
 fn std.crypto.Shake128.is_squeezing(h: Shake128) -> bool
@@ -1450,7 +1452,7 @@ fn std.crypto.Shake128.wipe(mut h: Shake128)
 fn std.crypto.Shake128.finish_into(h: Shake128, mut out: [u8]) requires !h.inner.wiped
 fn std.crypto.Shake128.finish_into_wipe(mut h: Shake128, mut out: [u8]) requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Shake128
-struct std.crypto.Shake256 { priv inner: KeccakSponge }
+struct std.crypto.Shake256 { .. }
 fn std.crypto.Shake256.new() -> Shake256
 fn std.crypto.Shake256.is_wiped(h: Shake256) -> bool
 fn std.crypto.Shake256.is_squeezing(h: Shake256) -> bool
@@ -1461,7 +1463,7 @@ fn std.crypto.Shake256.wipe(mut h: Shake256)
 fn std.crypto.Shake256.finish_into(h: Shake256, mut out: [u8]) requires !h.inner.wiped
 fn std.crypto.Shake256.finish_into_wipe(mut h: Shake256, mut out: [u8]) requires !h.inner.wiped
 impl std.crypto.Wipe for std.crypto.Shake256
-struct std.crypto.Keccak256 { priv inner: KeccakSponge }
+struct std.crypto.Keccak256 { .. }
 fn std.crypto.Keccak256.new() -> Keccak256
 fn std.crypto.Keccak256.is_wiped(h: Keccak256) -> bool
 fn std.crypto.Keccak256.update(mut h: Keccak256, data: [u8]) requires !h.inner.wiped
@@ -1485,8 +1487,8 @@ fn std.crypto.shake128(data: [u8], out_len: u64) -> Vec<u8>
 fn std.crypto.shake256(data: [u8], out_len: u64) -> Vec<u8>
 fn std.crypto.keccak256_into(data: [u8], mut out: [u8]) requires out.len == KECCAK256_LEN
 fn std.crypto.keccak256(data: [u8]) -> [u8; 32]
-struct std.crypto.Sha512 { priv state: [u64; 8] priv block: [u8; 128] priv fill: u64 priv total: u64 priv wiped: bool }
-struct std.crypto.Sha384 { priv inner: Sha512 }
+struct std.crypto.Sha512 { .. }
+struct std.crypto.Sha384 { .. }
 fn std.crypto.Sha512.new() -> Sha512
 fn std.crypto.Sha384.new() -> Sha384
 fn std.crypto.Sha384.update(mut h: Sha384, data: [u8]) requires !h.inner.wiped
@@ -1523,7 +1525,7 @@ fn std.crypto.x25519_public(k: [u8; 32]) -> [u8; 32]
 fn std.crypto.x25519_shared_into(k: [u8; 32], peer: [u8; 32], mut out: [u8]) fails { X25519Error } requires out.len == X25519_KEY_LEN
 fn std.crypto.x25519_shared(k: [u8; 32], peer: [u8; 32]) -> [u8; 32] fails { X25519Error }
 const std.draw.MAX_DEPTH: u64 = 8u64
-const std.draw.MAX_STR_LEN: u64 = 32u64
+const std.draw.MAX_STR_SCALARS: u64 = 32
 const std.draw.MAX_VEC_LEN: u64 = 16u64
 fn std.draw.pick_tag(mut tape: std.Tape, total: u64, base: u64) -> u64 requires total >= 1
 fn std.draw.ascii_str(mut tape: std.Tape, max: u64) -> str
@@ -1549,12 +1551,20 @@ impl std.Draw for i8
 impl std.Draw for i16
 impl std.Draw for i32
 impl std.Draw for i64
+impl std.Draw for f16
 impl std.Draw for f32
 impl std.Draw for f64
+impl std.Draw for std.text.Ascii
+impl std.Draw for std.text.Char
 impl std.Draw for str
+impl std.Draw for std.time.Duration
 impl<T: Draw> std.Draw for Option<T>
+impl<T: Draw, E: Draw> std.Draw for std.Result<T, E>
 impl<T: Draw> std.Draw for Vec<T>
 impl<T: Draw> std.Draw for buf<T>
+impl std.Draw for std.bytes.Bytes
+impl<K: Draw + std.Eq + std.Hash, V: Draw> std.Draw for std.Map<K, V>
+impl<T: Draw + std.Eq + std.Hash> std.Draw for std.Set<T>
 impl<T: Draw> std.Draw for [T; 0]
 impl<T: Draw> std.Draw for [T; 1]
 impl<T: Draw> std.Draw for [T; 2]
@@ -1650,8 +1660,8 @@ fn std.ffi.MutPtr.byte_add<T>(p: MutPtr<T>, n: u64) -> MutPtr<T> needs { std.Uns
 fn std.ffi.Ptr.read_at<T: std.Copy>(p: Ptr<T>, i: u64) -> T needs { std.Unsafe }
 fn std.ffi.MutPtr.read_at<T: std.Copy>(p: MutPtr<T>, i: u64) -> T needs { std.Unsafe }
 fn std.ffi.MutPtr.write_at<T: std.Copy>(p: MutPtr<T>, i: u64, move value: T) needs { std.Unsafe }
-struct std.ffi.TextSpan { pub off: u32, pub len: u32 }
-struct std.ffi.StringPool { priv bytes: std.bytes.Bytes }
+struct std.ffi.TextSpan { off: u32, len: u32 }
+struct std.ffi.StringPool { .. }
 fn std.ffi.StringPool.new() -> StringPool
 fn std.ffi.StringPool.with_capacity(cap: u64) -> StringPool
 fn std.ffi.StringPool.len(p: StringPool) -> u64
@@ -1686,7 +1696,7 @@ struct std.fs_ops.WalkEntry { path: str, is_dir: bool, depth: u32 }
 struct std.fs_ops.WalkReport { entries: Vec<std.fs_ops.WalkEntry>, skipped: Vec<str> }
 fn std.fs_ops.walk_dir(root: str) -> Vec<std.fs_ops.WalkEntry> needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.fs_ops.walk_dir_report(root: str) -> std.fs_ops.WalkReport needs { std.sys.Fs } fails { std.sys.IoError }
-linear struct std.fs_ops.TempFile { priv path: str, priv fd: std.os.Fd }
+linear struct std.fs_ops.TempFile { .. }
 fn std.fs_ops.TempFile.create(prefix: str) -> std.fs_ops.TempFile needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
 fn std.fs_ops.TempFile.path(t: std.fs_ops.TempFile) -> str
 fn std.fs_ops.TempFile.write_all(t: std.fs_ops.TempFile, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError }
@@ -1698,7 +1708,7 @@ service std.Gen
 fn std.Gen.take_tape() -> (std.Tape, u64)
 fn std.Gen.put_tape(move tape: std.Tape, token: u64)
 fn std.Gen.sometimes(label: str, cond: bool)
-linear struct std.gen.Handle { priv state: std.sync.Shared<std.sync.Mutex<GenInner>> }
+linear struct std.gen.Handle { .. }
 fn std.gen.open(move state: std.gen.State) -> std.gen.Handle
 fn std.gen.open_from(mut tape: std.Tape) -> std.gen.Handle
 fn std.gen.close_into(move handle: std.gen.Handle, mut tape: std.Tape) -> Vec<std.gen.SometimesEvent>
@@ -1724,7 +1734,7 @@ fn std.gen.ascii(max: u64) -> str needs { std.Gen }
 fn std.gen.utf8(max: u64) -> str needs { std.Gen }
 fn std.gen.bytes_biased(max: u64, palette: [u8], pct: u64) -> Vec<u8> needs { std.Gen } requires pct <= 100u64
 const std.hash.BLAKE3_CHUNK_LEN: u64 = 1_024
-struct std.hash.Blake3 { priv key: [u32; 8], priv flags: u32, priv cv: [u32; 8], priv block: [u8; 64], priv block_len: u64, priv blocks: u64, priv chunks: u64, priv stack: [[u32; 8]; 54], priv depth: u64 }
+struct std.hash.Blake3 { .. }
 fn std.hash.Blake3.new() -> std.hash.Blake3
 fn std.hash.Blake3.keyed(key: [u8; 32]) -> std.hash.Blake3
 fn std.hash.derive_key_cv_short(context: [u8]) -> [u32; 8] requires context.len <= BLOCK_LEN
@@ -1745,7 +1755,7 @@ fn std.hash.blake3(bytes: [u8]) -> [u8; 32]
 fn std.hash.blake3_keyed(key: [u8; 32], bytes: [u8]) -> [u8; 32]
 fn std.hash.blake3_tag(key: [u32; 8], a: u64, b: u64, c: u64, e: u64) -> (u64, u64)
 fn std.hash.blake3_derive_key(context: str, material: [u8]) -> [u8; 32]
-struct std.hash.Xxh64 { priv a: u64, priv seed: u64, priv b: u64, priv total: u64, priv c: u64, priv fill: u64, priv d: u64, priv buf: [u8; 32] }
+struct std.hash.Xxh64 { .. }
 fn std.hash.Xxh64.new(seed: u64) -> std.hash.Xxh64
 fn std.hash.Xxh64.update(mut h: std.hash.Xxh64, data: [u8])
 fn std.hash.Xxh64.finish(h: std.hash.Xxh64) -> u64
@@ -1778,11 +1788,11 @@ fn std.hash.WyHash.update(mut h: std.hash.WyHash, bytes: [u8])
 fn std.hash.WyHash.finish(h: std.hash.WyHash) -> u64
 impl std.hash.Hasher for std.hash.WyHash
 fn std.hash.wyhash(bytes: [u8], seed: u64) -> u64
-struct std.Reverse<T> { pub value: T }
+struct std.Reverse<T> { value: T }
 fn std.Reverse.new<T>(move value: T) -> std.Reverse<T>
 fn std.Reverse.into_inner<T>(move r: std.Reverse<T>) -> T
 impl<T: Ord> Ord for std.Reverse<T>
-struct std.BinaryHeap<T> { priv data: Vec<T>, priv cap: u64 }
+struct std.BinaryHeap<T> { .. }
 fn std.BinaryHeap.new<T>() -> std.BinaryHeap<T>
 fn std.BinaryHeap.with_capacity<T>(n: u64) -> std.BinaryHeap<T>
 fn std.BinaryHeap.from_vec<T: Ord>(move xs: Vec<T>) -> std.BinaryHeap<T>
@@ -1820,10 +1830,10 @@ fn std.hot.try_box_take<T: std.Storable + ?Discard>(raw: u64) -> Option<T>
 fn std.hot.try_box_put<T: std.Storable + ?Discard>(raw: u64, move value: T) -> Option<T>
 enum std.hot.BoxClaim<T> { Claimed { value: T }, Invalid, Busy }
 fn std.hot.try_box_claim<T: std.Storable + ?Discard>(raw: u64) -> BoxClaim<T>
-struct std.hot.BoxKey<T> { priv tag_lo: u64, priv tag_hi: u64, priv id_lo: u64, priv id_hi: u64, priv abi_lo: u64, priv abi_hi: u64 }
+struct std.hot.BoxKey<T> { .. }
 fn std.hot.box_key<T: std.Storable + ?Discard>() -> BoxKey<T>
-linear struct std.hot.BoxTicket<T> { priv entry: u64, priv ptr: u64, priv gen: u64, priv pin: std.Pinned }
-linear struct std.hot.BoxLease<T> { priv entry: u64, priv ptr: u64, priv gen: u64, priv pin: std.Pinned }
+linear struct std.hot.BoxTicket<T> { priv _: std.Pinned, .. }
+linear struct std.hot.BoxLease<T> { priv _: std.Pinned, .. }
 fn std.hot.try_box_ticket<T: std.Storable + ?Discard>(raw: u64, key: BoxKey<T>) -> BoxClaim<BoxTicket<T>>
 fn std.hot.box_open<T: std.Storable + ?Discard>(move ticket: BoxTicket<T>) -> (BoxLease<T>, T)
 fn std.hot.try_box_lease<T: std.Storable + ?Discard>(raw: u64, key: BoxKey<T>) -> BoxClaim<(BoxLease<T>, T)>
@@ -1838,24 +1848,24 @@ fn std.hot.box_into_inner<T: std.Storable + ?Discard>(raw: u64) -> T
 fn std.hot.try_box_into_inner<T: std.Storable + ?Discard>(raw: u64) -> Option<T>
 fn std.hot.box_drop<T: std.Storable>(raw: u64)
 fn std.hot.try_box_drop<T: std.Storable>(raw: u64) -> bool
-struct std.hot.FnToken<F> { priv a: u64, priv b: u64, priv c: u64, priv d: u64 }
+struct std.hot.FnToken<F> { .. }
 fn std.hot.FnToken.of<F>(qualified: str) -> FnToken<F>
 fn std.hot.FnToken.hex<F>(t: FnToken<F>) -> str
 const std.io.DEFAULT_MAX_LINE_BYTES: u64 = 1_048_576
 const std.io.DEFAULT_BUFFER_BYTES: u64 = 8_192
-struct std.io.Options { pub max_line_bytes: u64 = std.io.DEFAULT_MAX_LINE_BYTES, pub buffer_bytes: u64 = std.io.DEFAULT_BUFFER_BYTES }
+struct std.io.Options { max_line_bytes: u64 = std.io.DEFAULT_MAX_LINE_BYTES, buffer_bytes: u64 = std.io.DEFAULT_BUFFER_BYTES }
 fn std.io.Options.default() -> std.io.Options
 fn std.io.Options.bounded(max_line_bytes: u64) -> std.io.Options
-struct std.io.TooLong { pub max: u64 }
+struct std.io.TooLong { max: u64 }
 enum std.io.LineRead { Line { bytes: Vec<u8> }, NeedMore, Eof }
 enum std.io.TransformStatus { Done, DestinationTooSmall, NeedMoreInput, InvalidInput }
-struct std.io.TransformStep { pub status: std.io.TransformStatus, pub read: u64, pub written: u64 }
+struct std.io.TransformStep { status: std.io.TransformStatus, read: u64, written: u64 }
 fn std.io.TransformStep.done(read: u64, written: u64) -> std.io.TransformStep
 fn std.io.TransformStep.destination_too_small(read: u64, written: u64) -> std.io.TransformStep
 fn std.io.TransformStep.need_more_input(read: u64, written: u64) -> std.io.TransformStep
 fn std.io.TransformStep.invalid_input(read: u64, written: u64) -> std.io.TransformStep
 fn std.io.TransformStep.is_done(step: std.io.TransformStep) -> bool
-linear struct std.io.FdLineReader { priv core: LineBuf, priv fd: std.os.Fd, priv label: str }
+linear struct std.io.FdLineReader { .. }
 fn std.io.FdLineReader.new(move fd: std.os.Fd, label: str, opts: std.io.Options) -> std.io.FdLineReader
 fn std.io.FdLineReader.line(r: std.io.FdLineReader) -> u64
 fn std.io.FdLineReader.close(move r: std.io.FdLineReader) needs { std.sys.Fs } fails { std.sys.IoError }
@@ -1864,13 +1874,13 @@ fn std.io.FdLineReader.into_fd(move r: std.io.FdLineReader) -> std.os.Fd
 fn std.io.FdLineReader.next_line(mut r: std.io.FdLineReader) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.io.TooLong }
 fn std.io.FdLineReader.next_line_bytes(mut r: std.io.FdLineReader) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError, std.io.TooLong }
 fn std.io.FdLineReader.try_next_line_bytes(mut r: std.io.FdLineReader) -> std.io.LineRead needs { std.sys.Fs } fails { std.sys.IoError, std.io.TooLong }
-struct std.io.StdinLineReader { priv core: LineBuf }
+struct std.io.StdinLineReader { .. }
 fn std.io.StdinLineReader.new(opts: std.io.Options) -> std.io.StdinLineReader
 fn std.io.StdinLineReader.line(r: std.io.StdinLineReader) -> u64
 fn std.io.StdinLineReader.next_line(mut r: std.io.StdinLineReader) -> Option<str> needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.io.TooLong }
 fn std.io.StdinLineReader.next_line_bytes(mut r: std.io.StdinLineReader) -> Option<Vec<u8>> needs { std.sys.Stdio } fails { std.sys.IoError, std.io.TooLong }
 const std.io.STDOUT_BUFFER_BYTES: u64 = 65_536
-struct std.io.StdoutWriter { priv buf: std.bytes.Bytes, priv cap: u64 }
+struct std.io.StdoutWriter { .. }
 fn std.io.StdoutWriter.new() -> std.io.StdoutWriter
 fn std.io.StdoutWriter.with_capacity(cap: u64) -> std.io.StdoutWriter
 fn std.io.StdoutWriter.len(w: std.io.StdoutWriter) -> u64
@@ -1883,23 +1893,23 @@ fn std.io.StdoutWriter.write_with(mut w: std.io.StdoutWriter, f: (mut std.bytes.
 fn std.io.StdoutWriter.finish(move w: std.io.StdoutWriter) needs { std.sys.Stdio } fails { std.sys.IoError }
 trait std.Iter<T>
 fn std.Iter.next(mut s: Self) -> Option<T> from {}
-struct std.Range { pub cur: u64, pub end: u64 }
+struct std.Range { cur: u64, end: u64 }
 fn std.iter.range(start: u64, end: u64) -> std.Range
 impl std.Iter<u64> for std.Range
 fn std.iter.inclusive_bound<T>(move end: T) -> T
-struct std.InclusiveRange { pub cur: u64, pub end: u64, pub done: bool }
+struct std.InclusiveRange { cur: u64, end: u64, done: bool }
 fn std.iter.range_inclusive(start: u64, end: u64) -> std.InclusiveRange
 impl std.Iter<u64> for std.InclusiveRange
 fn std.iter.filter_map_fold<T, U, Acc>(xs: [T], move init: Acc, keep: T -> bool, transform: T -> U from { transform }, step: (move Acc, move U) -> Acc from { init, transform, step },) -> Acc
 enum std.json.Token { Open, Close, OpenList, CloseList, Comma, Colon, Str, Number, True, False, Null, End, Missing, Other }
-struct std.json.Bad { pub at: u64, pub field: Option<str> = Option.None, pub expected: str, pub found: std.json.Token }
-struct std.json.Location { pub offset: u64, pub line: u64, pub column: u64 }
+struct std.json.Bad { at: u64, field: Option<str> = Option.None, expected: str, found: std.json.Token }
+struct std.json.Location { offset: u64, line: u64, column: u64 }
 fn std.json.Bad.offset(b: std.json.Bad) -> u64
 fn std.json.Bad.path(b: std.json.Bad) -> Option<str>
 fn std.json.Bad.location(b: std.json.Bad, src: [u8]) -> std.json.Location
 fn std.json.Bad.format(b: std.json.Bad) -> str
 fn std.json.Bad.format_in(b: std.json.Bad, src: [u8]) -> str
-struct std.json.Attrs { pub omit_empty: bool = false, pub rename: str = "", pub alias: str = "", pub rename_all: str = "", pub rename_all_fields: str = "", pub default: bool = false, pub flatten: bool = false, pub raw: bool = false, pub transparent: bool = false, pub tag: str = "", pub deny_unknown_fields: bool = false }
+struct std.json.Attrs { omit_empty: bool = false, rename: str = "", alias: str = "", rename_all: str = "", rename_all_fields: str = "", default: bool = false, flatten: bool = false, raw: bool = false, transparent: bool = false, tag: str = "", deny_unknown_fields: bool = false }
 trait std.Json
 fn std.Json.to_json(x: Self, mut out: [u8], mut at: u64)
 fn std.Json.from_json(bytes: [u8], mut at: u64) -> Self from {} fails { std.json.Bad }
@@ -1928,8 +1938,8 @@ fn std.json.decode_bytes<T: std.Json>(bytes: [u8]) -> T fails { std.json.Bad }
 fn std.json.decode<T: std.Json>(text: str) -> T fails { std.json.Bad }
 impl std.Json for std.json.Token
 enum std.json.Kind { Null, Bool, Number, Str, Array, Object }
-struct std.json.Cursor { priv src: [u8], priv at: u64, priv depth: u64, priv state: CursorState, priv valid: bool }
-struct std.json.Field { pub key_raw: [u8], pub value: std.json.Cursor }
+struct std.json.Cursor { .. }
+struct std.json.Field { key_raw: [u8], value: std.json.Cursor }
 fn std.json.key_eq(raw: [u8], want: str) -> bool
 fn std.json.key_str(raw: [u8]) -> str fails { std.json.Bad }
 fn std.json.Field.key_eq(f: std.json.Field, want: str) -> bool
@@ -1967,8 +1977,8 @@ fn std.json.Cursor.index(c: std.json.Cursor, i: u64) -> std.json.Cursor fails { 
 fn std.json.Cursor.next_elem(mut c: std.json.Cursor) -> Option<std.json.Cursor> fails { std.json.Bad }
 fn std.json.Cursor.next_field(mut c: std.json.Cursor) -> Option<std.json.Field> fails { std.json.Bad }
 fn std.json.Cursor.next_doc(mut c: std.json.Cursor) -> Option<std.json.Cursor> fails { std.json.Bad }
-struct std.json.Pull { priv src: [u8], priv at: u64, priv depth: u64, priv obj_lo: u64, priv obj_hi: u64, priv state: PullState, priv kind: u8, priv surrogates: std.json.Surrogates }
-struct std.json.KeyNeedle { priv len: u64, priv head: u64, priv tail: u64, priv plain: bool, priv key: str }
+struct std.json.Pull { .. }
+struct std.json.KeyNeedle { .. }
 fn std.json.Pull.new(src: [u8]) -> std.json.Pull
 fn std.json.Pull.with_surrogates(src: [u8], surrogates: std.json.Surrogates) -> std.json.Pull
 fn std.json.Pull.offset(p: std.json.Pull) -> u64
@@ -1993,12 +2003,12 @@ fn std.json.Pull.decode<T: std.Json>(mut p: std.json.Pull) -> T fails { std.json
 fn std.json.Pull.skip_value(mut p: std.json.Pull) fails { std.json.Bad }
 fn std.json.KeyNeedle.new(want: str) -> std.json.KeyNeedle
 fn std.json.KeyNeedle.eq_raw(n: std.json.KeyNeedle, raw: [u8]) -> bool
-struct std.json.ParseOptions { pub max_depth: u64 = std.json.MAX_DEPTH, pub surrogates: std.json.Surrogates = .Replace }
-struct std.json.DocNode { priv doc: view Doc, priv idx: u64 }
-struct std.json.DocField { priv key: [u8], pub value: DocNode }
-struct std.json.DocFields { priv owner: u64, priv cur: u64, priv rem: u64, priv keys_off: u64, priv shaped: bool }
-struct std.json.DocElems { priv owner: u64, priv cur: u64, priv end: u64 }
-struct std.json.Doc { priv src: [u8], priv src_buf: std.bytes.Bytes, priv nodes: buf<TapeNode>, priv unesc: std.bytes.Bytes, priv shapes: buf<DocShape>, priv shape_spans: buf<DocKeySpan>, priv wires: buf<DocWire>, priv deep: buf<DocFrame> }
+struct std.json.ParseOptions { max_depth: u64 = std.json.MAX_DEPTH, surrogates: std.json.Surrogates = .Replace }
+struct std.json.DocNode { .. }
+struct std.json.DocField { value: DocNode, .. }
+struct std.json.DocFields { .. }
+struct std.json.DocElems { .. }
+struct std.json.Doc { .. }
 fn std.json.Doc.new() -> Doc
 fn std.json.Doc.reset(mut doc: Doc)
 fn std.json.Doc.parse_with(text: str, options: ParseOptions) -> Doc fails { std.json.Bad }
@@ -2039,7 +2049,7 @@ fn std.json.DocField.key_eq(f: DocField, want: str) -> bool
 fn std.json.DocField.key_str(f: DocField) -> str
 fn std.json.DocElems.next(mut it: DocElems, n: DocNode) -> Option<DocNode> from { n }
 fn std.json.DocFields.next(mut it: DocFields, n: DocNode) -> Option<DocField> from { n }
-struct std.json.Number { pub text: str }
+struct std.json.Number { text: str }
 impl std.Json for std.json.Number
 enum std.json.Value { Null, Bool { value: bool }, Number { value: std.json.Number }, Str { value: str }, List { items: buf<std.json.Value> }, Object { keys: buf<str>, values: buf<std.json.Value> } }
 const std.json.MAX_DEPTH: u64 = 128
@@ -2048,7 +2058,7 @@ impl std.Json for std.json.Value
 impl std.Show for std.json.Value
 fn std.json.decode_value_bytes(bytes: [u8], max_depth: u64) -> std.json.Value fails { std.json.Bad }
 fn std.json.Value.get(v: std.json.Value, key: str) -> std.json.Value fails { NotFound }
-struct std.json.ObjectBuilder { pub keys: buf<str>, pub values: buf<std.json.Value> }
+struct std.json.ObjectBuilder { keys: buf<str>, values: buf<std.json.Value> }
 fn std.json.object() -> std.json.ObjectBuilder
 fn std.json.ObjectBuilder.push(mut o: std.json.ObjectBuilder, key: str, value: std.json.Value)
 fn std.json.ObjectBuilder.finish(move o: std.json.ObjectBuilder) -> std.json.Value
@@ -2064,7 +2074,7 @@ fn std.json.put_str(mut out: [u8], mut at: u64, s: str)
 fn std.json.bytes_encoded_len(bytes: [u8]) -> u64
 fn std.json.str_encoded_len(s: str) -> u64
 fn std.json.push_escape_byte(mut out: std.bytes.Bytes, c: u8)
-struct std.json.PutStrOptions { pub escape_del: bool = false pub escape_non_ascii: bool = false }
+struct std.json.PutStrOptions { escape_del: bool = false, escape_non_ascii: bool = false }
 fn std.json.push_escape_byte_with(mut out: std.bytes.Bytes, c: u8, escape_del: bool)
 fn std.json.try_push_str_bytes_spare(mut w: std.bytes.SpareWriter, bytes: [u8]) -> bool
 fn std.json.push_str_bytes(mut out: std.bytes.Bytes, bytes: [u8])
@@ -2073,7 +2083,7 @@ fn std.json.push_str_bytes_with(mut out: std.bytes.Bytes, bytes: [u8], options: 
 fn std.json.push_str_with(mut out: std.bytes.Bytes, s: str, options: std.json.PutStrOptions)
 const std.json.MAX_PRETTY_INDENT: u64 = 256
 const std.json.DEFAULT_MAX_PRETTY_OUTPUT: u64 = 67_108_864
-struct std.json.PrettyOptions { pub indent: u64 = 2 pub max_output: u64 = 0 pub escape_non_ascii: bool = false }
+struct std.json.PrettyOptions { indent: u64 = 2, max_output: u64 = 0, escape_non_ascii: bool = false }
 fn std.json.format_pretty_into(raw: [u8], options: std.json.PrettyOptions, mut out: std.bytes.Bytes) fails { std.json.Bad }
 fn std.json.format_pretty_with(raw: str, options: std.json.PrettyOptions) -> str fails { std.json.Bad }
 fn std.json.format_pretty(raw: str) -> str fails { std.json.Bad }
@@ -2085,10 +2095,10 @@ fn std.json.Doc.encode_into(doc: Doc, mut out: std.bytes.Bytes)
 fn std.json.DocNode.encode(n: DocNode) -> str
 fn std.json.DocNode.encode_into(n: DocNode, mut out: std.bytes.Bytes)
 enum std.json.FramerError { Syntax, Truncated, MaxDepth, ValueTooLarge }
-struct std.json.FramerOptions { pub max_depth: u64 = std.json.MAX_DEPTH, pub max_value_bytes: Option<u64> = .None }
+struct std.json.FramerOptions { max_depth: u64 = std.json.MAX_DEPTH, max_value_bytes: Option<u64> = .None }
 enum std.json.ValueSpan { Chunk { from: u64, to: u64 }, Buffered { len: u64 } }
 enum std.json.FeedResult { Value { span: ValueSpan, consumed: u64 }, NeedMore, Invalid { at: u64, reason: FramerError }, Eof }
-struct std.json.Framer { priv state: FrameState, priv stack_lo: u64, priv stack_hi: u64, priv stack_extra: Vec<u64>, priv depth: u64, priv max_depth: u64, priv max_value_bytes: Option<u64>, priv stream_off: u64, priv buf: std.bytes.Bytes, priv buf_dirty: bool, priv failed: Option<StickyErr> }
+struct std.json.Framer { .. }
 fn std.json.Framer.new() -> Framer
 fn std.json.Framer.with_options(options: FramerOptions) -> Framer
 fn std.json.Framer.reset(mut f: Framer)
@@ -2106,9 +2116,9 @@ fn std.json.skip_ws(bytes: [u8], at: u64) -> u64
 fn std.json.stop_at(bytes: [u8], from: u64) -> u64
 fn std.json.decode_hex4(bytes: [u8], at: u64) -> Option<u32>
 enum std.json.Surrogates { Replace, Reject }
-struct std.json.DecodedEscape { pub cp: u32, pub next: u64 }
+struct std.json.DecodedEscape { cp: u32, next: u64 }
 fn std.json.decode_escape_at(bytes: [u8], at: u64, surrogates: std.json.Surrogates,) -> Option<std.json.DecodedEscape>
-struct std.json.StringSpan { pub end: u64, pub has_escape: bool }
+struct std.json.StringSpan { end: u64, has_escape: bool }
 fn std.json.scan_string_span(bytes: [u8], at: u64, surrogates: std.json.Surrogates,) -> Option<std.json.StringSpan>
 fn std.json.lex(bytes: [u8], mut at: u64) -> std.json.Token
 fn std.json_digits(bytes: [u8], from: u64, nd: u64, w: u64) -> (u64, u64)
@@ -2118,6 +2128,26 @@ fn std.json.raw_value_at(bytes: [u8], mut at: u64, depth: u64) -> str fails { st
 fn std.json.check_depth_at(bytes: [u8], start: u64, base_depth: u64) fails { std.json.Bad }
 impl<T: std.Json> std.Json for std.FieldPatch<T>
 fn std.json.Cursor.patch_field<T: std.Json>(c: Cursor, key: str) -> std.FieldPatch<T> fails { Bad }
+trait std.JsonSchema
+fn std.JsonSchema.json_schema() -> std.json.Value
+impl std.JsonSchema for bool
+impl std.JsonSchema for str
+impl std.JsonSchema for f32
+impl std.JsonSchema for f64
+impl std.JsonSchema for u8
+impl std.JsonSchema for u16
+impl std.JsonSchema for u32
+impl std.JsonSchema for u64
+impl std.JsonSchema for i8
+impl std.JsonSchema for i16
+impl std.JsonSchema for i32
+impl std.JsonSchema for i64
+impl std.JsonSchema for std.json.Number
+impl std.JsonSchema for std.json.Value
+impl<T: std.JsonSchema> std.JsonSchema for Vec<T>
+impl<T: std.JsonSchema> std.JsonSchema for std.Map<str, T>
+impl<T: std.JsonSchema> std.JsonSchema for Option<T>
+impl<T: std.JsonSchema> std.JsonSchema for std.FieldPatch<T>
 fn std.json.Value.parse(text: str) -> Value fails { Bad }
 fn std.json.Value.parse_bytes(bytes: [u8]) -> Value fails { Bad }
 fn std.json.Value.encode(v: Value) -> str
@@ -2141,7 +2171,7 @@ fn std.json.Value.as_f64(v: Value) -> Option<f64>
 fn std.json.Value.get_view(v: Value, key: str) -> Option<view Value>
 fn std.json.Value.get_first_view(v: Value, key: str) -> Option<view Value>
 fn std.json.Value.at_view(v: Value, i: u64) -> Option<view Value>
-struct std.json.Writer { priv out: std.bytes.Bytes, priv depth: u64, priv kind_lo: u64, priv kind_hi: u64, priv kind_extra: Vec<u64>, priv needs_comma: bool, priv after_key: bool, priv scope_depth: u64, priv inline_marks: [WriterMark; 16], priv mark_len: u64, priv spill_marks: Vec<WriterMark> }
+struct std.json.Writer { .. }
 fn std.json.Writer.new() -> Writer
 fn std.json.Writer.with_capacity(cap: u64) -> Writer
 fn std.json.Writer.from_bytes(move out: std.bytes.Bytes) -> Writer
@@ -2189,33 +2219,32 @@ fn std.log.Level.as_str(level: Level) -> str
 fn std.log.Level.severity(level: Level) -> u8
 enum std.log.Field { Str(view str, view str), Int(view str, i64), Uint(view str, u64), Float(view str, f64), Bool(view str, bool) }
 fn std.log.Field.key(f: Field) -> view str
-struct std.log.TraceId { priv hi: u64, priv lo: u64 }
-fn std.log.TraceId.zero() -> TraceId
-fn std.log.TraceId.from_u64s(hi: u64, lo: u64) -> TraceId
-fn std.log.TraceId.from_bytes(b: [u8; 16]) -> TraceId
+struct std.log.TraceId { .. }
+fn std.log.TraceId.from_u64s(hi: u64, lo: u64) -> Option<TraceId>
+fn std.log.TraceId.from_bytes(b: [u8; 16]) -> Option<TraceId>
 fn std.log.TraceId.to_bytes(id: TraceId) -> [u8; 16]
 fn std.log.TraceId.hi(id: TraceId) -> u64
 fn std.log.TraceId.lo(id: TraceId) -> u64
-fn std.log.TraceId.is_valid(id: TraceId) -> bool
 fn std.log.TraceId.to_hex(id: TraceId) -> str
 fn std.log.TraceId.from_hex(s: str) -> Option<TraceId>
-struct std.log.SpanId { priv raw: u64 }
-fn std.log.SpanId.zero() -> SpanId
-fn std.log.SpanId.from_u64(raw: u64) -> SpanId
+struct std.log.SpanId { .. }
+fn std.log.SpanId.from_u64(raw: u64) -> Option<SpanId>
+fn std.log.SpanId.from_bytes(b: [u8; 8]) -> Option<SpanId>
+fn std.log.SpanId.to_bytes(id: SpanId) -> [u8; 8]
 fn std.log.SpanId.as_u64(id: SpanId) -> u64
-fn std.log.SpanId.is_valid(id: SpanId) -> bool
 fn std.log.SpanId.to_hex(id: SpanId) -> str
 fn std.log.SpanId.from_hex(s: str) -> Option<SpanId>
-struct std.log.SpanContext { pub trace_id: TraceId, pub span_id: SpanId, pub flags: u8 }
-fn std.log.SpanContext.is_valid(c: SpanContext) -> bool
+struct std.log.SpanContext { trace_id: TraceId, span_id: SpanId, flags: u8, is_remote: bool = false }
 fn std.log.SpanContext.is_sampled(c: SpanContext) -> bool
-fn std.log.SpanContext.to_traceparent(c: SpanContext) -> Option<str>
-fn std.log.parse_traceparent(raw: str) -> Option<SpanContext>
-linear struct std.log.SpanOpen { pub ctx: SpanContext, pub parent_id: Option<SpanId>, pub start_ns: u64 }
+fn std.log.SpanContext.child(c: SpanContext, span_id: SpanId) -> SpanContext
+fn std.log.SpanContext.to_traceparent_bytes(c: SpanContext) -> [u8; 55]
+fn std.log.SpanContext.to_traceparent(c: SpanContext) -> str
+fn std.log.SpanContext.parse_traceparent(raw: [u8]) -> Option<SpanContext>
+linear struct std.log.SpanOpen { ctx: SpanContext, parent_id: Option<SpanId>, start_ns: u64 }
 fn std.log.SpanOpen.new(ctx: SpanContext, parent_id: Option<SpanId>, start_ns: u64) -> SpanOpen
 fn std.log.SpanOpen.into_parts(move open: SpanOpen) -> (SpanContext, Option<SpanId>, u64)
 enum std.log.SpanStatus { Unset, Ok, Error }
-linear struct std.log.Span { priv open: Option<SpanOpen>, priv status: SpanStatus, priv _pin: std.Pinned }
+linear struct std.log.Span { priv _: std.Pinned, .. }
 fn std.log.Span.context(s: Span) -> Option<SpanContext>
 fn std.log.Span.is_active(s: Span) -> bool
 fn std.log.Span.set_status(mut s: Span, status: SpanStatus)
@@ -2237,7 +2266,7 @@ fn std.Log.error(msg: str, fields: [Field] = EMPTY_FIELDS) needs { std.Log }
 fn std.Log.span_at(level: Level, target: str, parent: Option<SpanContext>, name: str, fields: [Field] = EMPTY_FIELDS) -> Span needs { std.Log }
 fn std.Log.span(name: str, fields: [Field] = EMPTY_FIELDS) -> Span needs { std.Log }
 fn std.Log.with_span<R: ?Discard>(name: str, fields: [Field] = EMPTY_FIELDS, body: () -> R from { body } fails E,) -> R needs { std.Log } fails E
-struct std.Map<K, V> { priv keys: buf<K>, priv values: buf<V>, priv ctrl: buf<u64>, priv idx: buf<u32>, priv hash_lo: buf<u32>, priv growth_left: u64 }
+struct std.Map<K, V> { .. }
 fn std.Map.new<K, V>() -> std.Map<K, V>
 fn std.Map.with_capacity<K, V>(n: u64) -> std.Map<K, V>
 fn std.Map.capacity<K, V>(m: std.Map<K, V>) -> u64
@@ -2280,7 +2309,7 @@ fn std.Map.put<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, move v: V) 
 fn std.Map.replace<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, move k: K, move v: V) -> Option<V>
 fn std.Map.take_or<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K, move fallback: V) -> V
 fn std.Map.take_or_default<K: std.Eq + std.Hash, V: std.Default>(mut m: Map<K, V>, k: K) -> V
-struct std.OrderedMap<K, V> { priv keys: buf<K>, priv values: buf<V>, priv hash_lo: buf<u32>, priv seat: buf<u32>, priv order: buf<u32>, priv rank: buf<u32>, priv ctrl: buf<u64>, priv idx: buf<u32>, priv growth_left: u64 }
+struct std.OrderedMap<K, V> { .. }
 fn std.OrderedMap.new<K, V>() -> std.OrderedMap<K, V>
 fn std.OrderedMap.with_capacity<K, V>(n: u64) -> std.OrderedMap<K, V>
 fn std.OrderedMap.capacity<K, V>(m: std.OrderedMap<K, V>) -> u64
@@ -2323,7 +2352,7 @@ impl std.SipHash for i8
 impl std.SipHash for i16
 impl std.SipHash for i32
 impl std.SipHash for i64
-struct std.SecureMap<K, V> { priv key: std.crypto.SipKey, priv keys: Vec<K>, priv values: Vec<V>, priv hashes: Vec<u64>, priv slots: Vec<u64>, priv ctrl: Vec<u8> }
+struct std.SecureMap<K, V> { .. }
 fn std.SecureMap.new<K, V>() -> SecureMap<K, V> needs { std.sys.Random } fails { std.sys.IoError }
 fn std.SecureMap.with_key<K, V>(key: std.crypto.SipKey) -> SecureMap<K, V>
 fn std.SecureMap.with_capacity<K, V>(cap: u64) -> SecureMap<K, V> needs { std.sys.Random } fails { std.sys.IoError }
@@ -2370,7 +2399,7 @@ fn std.Map.update_or_insert_str<V>(mut m: Map<str, V>, key: view str, make: () -
 fn std.Map.modify<K: std.Eq + std.Hash, V>(mut m: Map<K, V>, k: K, f: (mut V) -> () fails E,) -> bool fails E
 impl<K: std.Eq + std.Hash, V: std.Eq> std.Eq for Map<K, V>
 impl<K: std.Show, V: std.Show> std.Show for Map<K, V>
-struct std.Set<T> { priv map: Map<T, ()> }
+struct std.Set<T> { .. }
 fn std.Set.new<T>() -> Set<T>
 fn std.Set.with_capacity<T>(n: u64) -> Set<T>
 fn std.Set.capacity<T>(s: Set<T>) -> u64
@@ -2511,25 +2540,12 @@ fn std.mem.size_of<T: ?Discard>() -> u64 = @intrinsic("size_of")
 fn std.mem.align_of<T: ?Discard>() -> u64 = @intrinsic("align_of")
 fn std.mem.same_type<A: ?Discard, B: ?Discard>() -> bool
 fn std.mem.volatile_zero(mut bytes: [u8]) = @intrinsic("volatile_zero_bytes")
-trait std.mem.Zeroable
-impl std.mem.Zeroable for u8
-impl std.mem.Zeroable for u16
-impl std.mem.Zeroable for u32
-impl std.mem.Zeroable for u64
-impl std.mem.Zeroable for i8
-impl std.mem.Zeroable for i16
-impl std.mem.Zeroable for i32
-impl std.mem.Zeroable for i64
-impl std.mem.Zeroable for f16
-impl std.mem.Zeroable for f32
-impl std.mem.Zeroable for f64
-impl std.mem.Zeroable for bool
 fn std.mem.volatile_zero_slice<T: std.mem.Zeroable + std.Copy + std.Storable>(mut values: [T]) = @intrinsic("volatile_zero_slice")
 fn std.mem.replace<T: std.Storable + ?Discard>(mut place: T, move value: T) -> T
 fn std.mem.swap<T: std.Storable + ?Discard>(mut a: T, mut b: T)
 fn std.mem.take<T: std.Default + std.Storable + ?Discard>(mut place: T) -> T
 fn std.mem.trim_heap() -> bool
-struct std.Box<T> { priv slot: buf<T> }
+struct std.Box<T> { .. }
 fn std.Box.new<T>(move value: T) -> std.Box<T>
 fn std.Box.is_empty<T>(b: std.Box<T>) -> bool
 fn std.Box.view_of<T>(b: std.Box<T>) -> [T] from { b }
@@ -2546,7 +2562,7 @@ fn std.buf.view_of<T: ?Discard>(b: buf<T>) -> [T]
 fn std.Vec.view_of<T: ?Discard>(v: std.Vec<T>) -> [T]
 fn std.buf.view_of_mut<T>(mut b: buf<T>) -> [T]
 fn std.Vec.view_of_mut<T>(mut v: std.Vec<T>) -> [T]
-linear struct std.ReadMap { priv is_mapped: bool, priv addr: u64, priv bytes: u64, priv mem: std.bytes.Bytes }
+linear struct std.ReadMap { .. }
 fn std.ReadMap.empty() -> std.ReadMap
 fn std.ReadMap.from_bytes(move mem: std.bytes.Bytes) -> std.ReadMap
 fn std.ReadMap.from_vec(bytes: Vec<u8>) -> std.ReadMap
@@ -2560,12 +2576,12 @@ enum std.MmapAdvice { Normal, Random, Sequential, WillNeed, DontNeed }
 fn std.ReadMap.advise(m: std.ReadMap, advice: std.MmapAdvice) fails { std.os.Errno }
 fn std.ReadMap.close(move m: std.ReadMap) fails { std.os.Errno }
 enum std.MmapTableError { Truncated { have: u64, need: u64 }, BadMagic, UnsupportedVersion { version: u32 }, BadReserved { value: u64 }, TooManyEntries { count: u64 }, SizeMismatch { have: u64, expected: u64 }, BadFanout { bucket: u64 }, BadOffsets, ChecksumMismatch, DuplicateKey { index: u64 } }
-struct std.MmapTableHeader { pub count: u64, pub keys_off: u64, pub offsets_off: u64, pub values_off: u64, pub values_len: u64, pub total_len: u64 }
-struct std.MmapTableValue { pub index: u64, pub off: u64, pub len: u64 }
+struct std.MmapTableHeader { count: u64, keys_off: u64, offsets_off: u64, values_off: u64, values_len: u64, total_len: u64 }
+struct std.MmapTableValue { index: u64, off: u64, len: u64 }
 enum std.MmapTableBacking { Mapped { rv: std.rt.ReadView }, Mem { bytes: std.bytes.Bytes } }
 fn std.MmapTableBacking.from_map(move m: std.ReadMap) -> std.MmapTableBacking
-linear struct std.MmapTable { priv is_mapped: bool, priv map: std.ReadMap, priv mem: std.bytes.Bytes, header: std.MmapTableHeader }
-struct std.MmapTableBuilder { pub keys: Vec<[u8; 32]>, pub val_offs: Vec<u64>, pub val_lens: Vec<u64>, pub val_data: std.bytes.Bytes }
+linear struct std.MmapTable { header: std.MmapTableHeader, .. }
+struct std.MmapTableBuilder { keys: Vec<[u8; 32]>, val_offs: Vec<u64>, val_lens: Vec<u64>, val_data: std.bytes.Bytes }
 fn std.mmap_table.open_slice(bytes: [u8]) -> std.MmapTableHeader fails { std.MmapTableError }
 fn std.mmap_table.verify_slice(bytes: [u8], hdr: std.MmapTableHeader) fails { std.MmapTableError }
 fn std.mmap_table.lookup_slice(bytes: [u8], hdr: std.MmapTableHeader, key: [u8; 32],) -> Option<std.MmapTableValue>
@@ -2594,6 +2610,19 @@ fn std.MmapTableBuilder.add(mut b: std.MmapTableBuilder, key: [u8; 32], value: [
 fn std.MmapTableBuilder.add_u64(mut b: std.MmapTableBuilder, key: [u8; 32], value: u64)
 fn std.MmapTableBuilder.add_hash(mut b: std.MmapTableBuilder, key: [u8; 32], value: [u8; 32])
 fn std.MmapTableBuilder.finish(b: std.MmapTableBuilder) -> std.bytes.Bytes fails { std.MmapTableError }
+trait std.mem.Zeroable
+impl std.mem.Zeroable for u8
+impl std.mem.Zeroable for u16
+impl std.mem.Zeroable for u32
+impl std.mem.Zeroable for u64
+impl std.mem.Zeroable for i8
+impl std.mem.Zeroable for i16
+impl std.mem.Zeroable for i32
+impl std.mem.Zeroable for i64
+impl std.mem.Zeroable for f16
+impl std.mem.Zeroable for f32
+impl std.mem.Zeroable for f64
+impl std.mem.Zeroable for bool
 struct std.meta.Def { id: u64 }
 struct std.meta.Ty { id: u64 }
 struct std.meta.Pat { id: u64 }
@@ -2621,7 +2650,7 @@ const std.meta.MAX_ATTR_TEXT_BYTES: u64 = 65536u64
 struct std.meta.ParamSig { name: str, ty: std.meta.Ty, convention: std.meta.Convention, attrs: std.Vec<std.meta.AttrArg>, refined: std.Option<std.meta.Refined> }
 struct std.meta.FnSig { name: str, params: std.Vec<std.meta.ParamSig>, return_type: std.meta.Ty, fails: std.Vec<std.meta.Def>, needs: std.Vec<std.meta.Def>, export_name: std.Option<str> = std.Option.None }
 struct std.meta.Attr { by: std.meta.Def, args: std.Vec<std.meta.AttrArg> }
-struct std.meta.OpSig { sig: std.meta.FnSig, suspends: bool, attrs: std.Vec<std.meta.Attr>, doc: str, symbol: std.Option<str> = std.Option.None }
+struct std.meta.OpSig { sig: std.meta.FnSig, suspends: bool, attrs: std.Vec<std.meta.Attr>, doc: str, symbol: std.Option<str> = std.Option.None, variadic_from: std.Option<u32> = .None, ptr_params: std.Vec<u32> = [] }
 struct std.meta.Mount { name: str, service: std.meta.Def, attrs: std.Vec<std.meta.Attr> }
 enum std.meta.DefShape { Struct { linear: bool, fields: std.Vec<std.meta.Field> }, Enum { linear: bool, variants: std.Vec<std.meta.Variant> }, Trait { fns: std.Vec<std.meta.FnSig> }, Fn { sig: std.meta.FnSig, doc: str }, Other, Service { ops: std.Vec<std.meta.OpSig>, mounts: std.Vec<std.meta.Mount>, attrs: std.Vec<std.meta.Attr>, doc: str }, Refined { refined: std.meta.Refined } }
 struct std.meta.DefInfo { name: str, has_origin: bool, shape: std.meta.DefShape, path: str, generic_path: str, type_args: std.Vec<std.meta.Ty>, doc: str = "" }
@@ -2647,7 +2676,8 @@ struct std.meta.ForwardAttr { owner: std.meta.Def, keep: std.Vec<str> = [], refu
 struct std.meta.StructField { name: str, ty: std.meta.Ty, attrs: std.Vec<std.meta.Attr> = [], private: bool = false, default: std.Option<std.meta.Expr> = std.Option.None, source_field: std.Option<str> = std.Option.None }
 enum std.meta.Item { Layer { name: str, params: std.Vec<std.meta.ParamSig>, needs: std.Vec<std.meta.Ty>, ops: std.Vec<std.meta.ImplFn>, target: std.Option<std.meta.Def> = std.Option.None, }, Fn { name: str, params: std.Vec<std.meta.ParamSig>, return_type: std.meta.Ty, needs: std.Vec<std.meta.Ty>, overflow: std.meta.OverflowMode, body: std.meta.Expr, }, Type { name: str, linear: bool, variants: std.Vec<std.meta.Variant>, }, Struct { name: str, linear: bool = false, inherit_copy: bool = false, fields: std.Vec<std.meta.StructField>, attrs: std.Vec<std.meta.Attr> = [], forward_attrs: std.Vec<std.meta.ForwardAttr> = [], }, Impl { trait_def: std.meta.Def, self_type: std.meta.Ty, fns: std.Vec<std.meta.ImplFn>, }, Const { name: str, ty: std.meta.Ty, value: std.meta.Expr, } }
 const std.meta.EMITTED_DEF_BIT: u64 = 0x8000_0000_0000_0000u64
-fn std.meta.emitted_def(item: u64) -> std.meta.Def requires item < std.meta.EMITTED_DEF_BIT
+const std.meta.BUILTIN_CLONE_DEF_ID: u64 = std.u64.MAX
+fn std.meta.emitted_def(item: u64) -> std.meta.Def requires item < std.meta.EMITTED_DEF_BIT - 1
 fn std.meta.emitted_def_index(d: std.meta.Def) -> std.Option<u64>
 enum std.meta.DerivePlan { Emit { types: std.Vec<std.meta.TyNode>, pats: std.Vec<std.meta.PatNode>, exprs: std.Vec<std.meta.ExprNode>, fns: std.Vec<std.meta.ImplFn>, }, Refuse { field: str, reason: str, }, Define { types: std.Vec<std.meta.TyNode>, pats: std.Vec<std.meta.PatNode>, exprs: std.Vec<std.meta.ExprNode>, params: std.Vec<std.meta.ParamSig>, return_type: std.meta.Ty, overflow: std.meta.OverflowMode, body: std.meta.Expr, }, Items { types: std.Vec<std.meta.TyNode>, pats: std.Vec<std.meta.PatNode>, exprs: std.Vec<std.meta.ExprNode>, items: std.Vec<std.meta.Item>, } }
 struct std.meta.Builder { types: std.Vec<std.meta.TyNode>, pats: std.Vec<std.meta.PatNode>, exprs: std.Vec<std.meta.ExprNode> }
@@ -2704,7 +2734,7 @@ fn std.meta.seq(mut b: std.meta.Builder, steps: std.Vec<std.meta.Step>, tail: st
 fn std.meta.numbered(prefix: str, i: u64) -> str
 fn std.meta.def_info(s: std.meta.Schema, d: std.meta.Def) -> std.meta.DefInfo
 fn std.meta.instantiated_shape(mut b: std.meta.Builder, s: std.meta.Schema, def: std.meta.Def, args: std.Vec<std.meta.Ty>) -> std.meta.DefShape
-struct std.meta.Stack { pub name: str, pub elem: std.meta.Ty }
+struct std.meta.Stack { name: str, elem: std.meta.Ty }
 fn std.meta.job_stack(mut b: std.meta.Builder) -> std.meta.Stack
 fn std.meta.job_push(mut b: std.meta.Builder, pc: std.meta.Expr, flag: bool) -> std.meta.Expr
 fn std.meta.job_pop(mut b: std.meta.Builder, pc: str, flag: str, body: std.meta.Expr) -> std.meta.Expr
@@ -2715,6 +2745,7 @@ fn std.meta.stack_empty(mut b: std.meta.Builder, s: std.meta.Stack) -> std.meta.
 fn std.meta.tuple_bind(mut b: std.meta.Builder, names: std.Vec<str>, scrut: std.meta.Expr, body: std.meta.Expr) -> std.meta.Expr
 fn std.meta.Schema.fields(s: std.meta.Schema) -> std.Vec<std.meta.Field>
 fn std.meta.Schema.variants(s: std.meta.Schema) -> std.Vec<std.meta.Variant>
+fn std.meta.is_instance(s: std.meta.Schema, ty: std.meta.Ty, generic_path: str, arity: u64) -> bool
 fn std.meta.instance_item(s: std.meta.Schema, ty: std.meta.Ty, generic_path: str) -> std.Option<std.meta.Ty>
 fn std.meta.ty_node(s: std.meta.Schema, t: std.meta.Ty) -> std.meta.TyNode
 fn std.meta.is_self(s: std.meta.Schema, t: std.meta.Ty) -> bool
@@ -2745,9 +2776,10 @@ fn std.meta.derive_show(s: std.meta.Schema) -> std.meta.DerivePlan
 enum std.meta.TagAnswer { Eq, Ord { ordering: std.meta.Def } }
 fn std.meta.derive_dispatch(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 fn std.meta.derive_json(s: std.meta.Schema) -> std.meta.DerivePlan
+fn std.meta.derive_json_schema(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 trait std.Name
 fn std.Name.name(x: Self) -> str from {}
-struct std.NameAttrs { pub text: str = "" }
+struct std.NameAttrs { text: str = "" }
 fn std.meta.derive_name(s: std.meta.Schema) -> std.meta.DerivePlan
 trait std.FromName
 fn std.FromName.from_name(text: str) -> std.Option<Self> from {}
@@ -2784,15 +2816,17 @@ enum std.meta.OnFail { Default { fallback: std.meta.Expr }, Result { result: std
 fn std.meta.is_positional(fields: [std.meta.Field]) -> bool
 fn std.meta.positional_variant(mut b: std.meta.Builder, target: std.meta.Def, variant: str, inits: Vec<std.meta.FieldInit>) -> std.meta.Expr
 fn std.meta.has_unit_variants(variants: Vec<std.meta.Variant>, names: Vec<str>) -> bool
+fn std.meta.has_type_param(s: std.meta.Schema, ty: std.meta.Ty) -> bool
+fn std.meta.check_target_non_generic(s: std.meta.Schema, trait_name: str) fails { std.meta.Refused }
 fn std.meta.read_jobs(mut b: std.meta.Builder) -> std.meta.Stack
 fn std.meta.schedule_read(mut b: std.meta.Builder, pc: std.meta.Expr, returning: bool, label: std.meta.Expr,) -> std.meta.Expr
 fn std.meta.self_value_stack(mut b: std.meta.Builder) -> std.meta.Stack
 fn std.meta.read_walk(mut b: std.meta.Builder, step: std.meta.Expr, bad: std.meta.Expr,) -> std.meta.Expr
-struct std.meta.ReadChild { pub name: str, pub pos: str, pub label: str, pub absent: std.meta.Expr }
+struct std.meta.ReadChild { name: str, pos: str, label: str, absent: std.meta.Expr }
 fn std.meta.read_build(s: std.meta.Schema, mut b: std.meta.Builder, kids: Vec<std.meta.ReadChild>, record: std.meta.Expr,) -> std.meta.Expr fails { std.meta.Refused }
 fn std.meta.declared_use(s: std.meta.Schema, path: str) -> std.meta.Def fails { std.meta.Refused }
 enum std.meta.Zip { Eq, Ord { ordering: std.meta.Def } }
-struct std.meta.Zipper { pub kind: std.meta.Zip, pub sig: std.meta.FnSig }
+struct std.meta.Zipper { kind: std.meta.Zip, sig: std.meta.FnSig }
 fn std.meta.target_field(s: std.meta.Schema, field: std.meta.Field) -> bool
 fn std.meta.is_target_ty(s: std.meta.Schema, t: std.meta.Ty) -> bool
 fn std.meta.named_ty(mut b: std.meta.Builder, def: std.meta.Def) -> std.meta.Ty
@@ -2801,7 +2835,7 @@ fn std.meta.walks(s: std.meta.Schema) -> bool
 fn std.meta.zip_walk(mut b: std.meta.Builder, s: std.meta.Schema, z: std.meta.Zipper, variants: std.Vec<std.meta.Variant>) -> std.meta.Expr fails { std.meta.Refused }
 fn std.mime.from_extension(ext: str) -> Option<str> from {}
 fn std.mime.from_path(path: str) -> Option<str> from {}
-struct std.mime.SniffOptions { pub scriptable: bool = false }
+struct std.mime.SniffOptions { scriptable: bool = false }
 fn std.mime.sniff(bytes: [u8]) -> str from {}
 fn std.mime.sniff_with(bytes: [u8], options: SniffOptions) -> str from {}
 struct std.Overflow {}
@@ -2817,7 +2851,8 @@ trait std.Hash
 fn std.Hash.hash(v: Self) -> u64
 trait std.Default
 fn std.Default.default() -> Self from {}
-struct std.DefaultAttrs { pub default: bool }
+struct std.DefaultAttrs { default: bool }
+impl Hash for ()
 impl Hash for bool
 impl Hash for u8
 impl Hash for u16
@@ -2832,6 +2867,7 @@ impl Hash for f64
 const std.hash.FNV_BASIS: u64 = 14695981039346656037
 const std.hash.FNV_PRIME: u64 = 1099511628211
 impl Hash for str
+impl Eq for ()
 impl Eq for bool
 impl Eq for u8
 impl Eq for u16
@@ -2856,7 +2892,9 @@ impl Ord for i64
 impl Ord for f32
 impl Ord for f64
 impl Ord for str
+impl Ord for ()
 impl Ord for bool
+impl Default for ()
 impl Default for bool
 impl Default for u8
 impl Default for u16
@@ -3123,6 +3161,8 @@ fn std.f32.to_bits(x: f32) -> u32 = @intrinsic("bitcast")
 fn std.f32.from_bits(x: u32) -> f32 = @intrinsic("bitcast")
 fn std.f64.to_bits(x: f64) -> u64 = @intrinsic("bitcast")
 fn std.f64.from_bits(x: u64) -> f64 = @intrinsic("bitcast")
+const std.f16.SIGN: u16 = 0x8000
+const std.f16.INF: u16 = 0x7c00
 const std.f32.SIGN: u32 = 2_147_483_648
 const std.f32.MANTISSA: u32 = 8_388_607
 const std.f32.EXP: u32 = 8_388_608
@@ -3182,7 +3222,7 @@ fn std.os.target() -> std.os.Os = @intrinsic("target_os_enum")
 fn std.os.target_os() -> u8 = @intrinsic("target_os")
 fn std.os.macos() -> bool
 fn std.os.windows() -> bool
-struct std.os.OsNames { pub exe_suffix: str, pub test_bin_suffix: str, pub dll_prefix: str, pub dll_suffix: str, pub null_device: str }
+struct std.os.OsNames { exe_suffix: str, test_bin_suffix: str, dll_prefix: str, dll_suffix: str, null_device: str }
 fn std.os.os_names(os: std.os.Os) -> std.os.OsNames
 const std.os.EXE_SUFFIX: str = std.os.os_names(std.os.target()).exe_suffix
 const std.os.TEST_BIN_SUFFIX: str = std.os.os_names(std.os.target()).test_bin_suffix
@@ -3193,7 +3233,7 @@ struct std.os.Errno { code: i32 }
 enum std.os.Attempt<T> { Done { value: T }, Again, Err { code: i32 } }
 fn std.os.settle<T>(move got: std.os.Attempt<T>) -> Option<T> fails { std.os.Errno }
 fn std.os.interrupted<T>(code: i32) -> std.os.Attempt<T>
-linear struct std.os.Fd { priv raw: i32 }
+linear struct std.os.Fd { .. }
 struct std.os.SockAddrIn { len: u8, family: u8, port: u16, addr: u32, zero: [u8; 120] }
 struct std.os.SockLen { len: u32 }
 struct std.os.SockOpt { value: i32 }
@@ -3310,7 +3350,8 @@ const std.os.EFBIG: i32 = os_errno(46)
 const std.os.EROFS: i32 = os_errno(47)
 const std.os.ERANGE: i32 = os_errno(48)
 const std.os.ENOTTY: i32 = os_errno(49)
-struct std.os.FileTimes { pub access: std.os.Timespec, pub modified: std.os.Timespec }
+const std.os.ECANCELED: i32 = os_errno(50)
+struct std.os.FileTimes { access: std.os.Timespec, modified: std.os.Timespec }
 shareable extern service std.os.FdAtSys
 fn std.os.FdAtSys.open(path: str, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open"
 fn std.os.FdAtSys.openat(dirfd: i32, name: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat"
@@ -3338,7 +3379,7 @@ const std.os.SEEK_CUR: i32 = 1
 const std.os.SEEK_END: i32 = 2
 fn std.os.getdents64(fd: i32, mut buf: [u8]) -> i64 needs { std.os.FdAtSys } fails { std.os.Errno }
 fn std.os.write_stderr(bytes: [u8]) needs { std.os.Libc }
-struct std.os.BorrowedFd { priv raw: i32 }
+struct std.os.BorrowedFd { .. }
 fn std.os.Fd.borrow(f: view std.os.Fd) -> std.os.BorrowedFd from { f }
 fn std.os.borrow_fd_opt(opt: std.Option<std.os.Fd>) -> std.Option<std.os.BorrowedFd> from { opt }
 fn std.os.BorrowedFd.raw_fd(fd: std.os.BorrowedFd) -> i32
@@ -3363,8 +3404,8 @@ fn std.os.o_nofollow_for(is_linux: bool, arch: std.os.CpuArch) -> i32
 fn std.os.o_nofollow() -> i32
 fn std.os.o_directory_for(is_linux: bool, arch: std.os.CpuArch) -> i32
 fn std.os.o_directory() -> i32
-linear struct std.os.DirFd { priv raw: i32 }
-struct std.os.BorrowedDirFd { priv inner: std.os.BorrowedFd }
+linear struct std.os.DirFd { .. }
+struct std.os.BorrowedDirFd { .. }
 fn std.os.DirFd.borrow_dir(d: view std.os.DirFd) -> std.os.BorrowedDirFd from { d }
 fn std.os.BorrowedDirFd.as_fd(dir: std.os.BorrowedDirFd) -> std.os.BorrowedFd from { dir }
 fn std.os.BorrowedDirFd.raw_fd(dir: std.os.BorrowedDirFd) -> i32
@@ -3427,8 +3468,8 @@ fn std.os.BorrowedDirFd.is_linux_kernfs(dir: std.os.BorrowedDirFd) -> bool needs
 fn std.os.DirFd.is_linux_kernfs(dir: std.os.DirFd) -> bool needs { std.os.Libc }
 fn std.os.BorrowedDirFd.fstatat(dir: std.os.BorrowedDirFd, rel: str, flags: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.DirFd.fstatat(dir: std.os.DirFd, rel: str, flags: i32) -> std.sys.CStat needs { std.os.Libc } fails { std.os.Errno }
-struct std.os.RawDirent { pub name_off: u64, pub name_len: u64, pub dtype: u8, pub hidden: bool = false, pub ino: u64 = 0u64 }
-struct std.os.DirCursor { priv seek: i64, priv filled: u64, priv at: u64, priv layout: std.sys.DirentLayout }
+struct std.os.RawDirent { name_off: u64, name_len: u64, dtype: u8, hidden: bool = false, ino: u64 = 0u64 }
+struct std.os.DirCursor { .. }
 fn std.os.DirCursor.new() -> std.os.DirCursor
 fn std.os.DirCursor.chunk_bytes(cur: std.os.DirCursor) -> u64
 fn std.os.DirCursor.over(filled: u64, at: u64) -> std.os.DirCursor
@@ -3466,8 +3507,8 @@ fn std.os.futimens(raw_fd: i32, times: std.os.FileTimes) needs { std.os.Libc } f
 fn std.os.BorrowedDirFd.utimensat(dir: std.os.BorrowedDirFd, name: str, times: std.os.FileTimes, flags: i32) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.utimensat(dir: std.os.DirFd, name: str, times: std.os.FileTimes, flags: i32) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.utimens(path: str, times: std.os.FileTimes, flags: i32) needs { std.os.Libc } fails { std.os.Errno }
-struct std.os.DirPin { priv pool_id: u64, priv slot: u32, priv gen: u32 }
-linear struct std.os.DirPinPool { priv cell: std.sync.Mutex<DirPinInner> }
+struct std.os.DirPin { .. }
+linear struct std.os.DirPinPool { .. }
 fn std.os.DirPinPool.new(budget: u32) -> std.os.DirPinPool
 fn std.os.DirPinPool.pinned_count(pool: std.os.DirPinPool) -> u32
 fn std.os.DirPinPool.pin_or_close(pool: std.os.DirPinPool, move dir: std.os.DirFd, refs: u32,) -> std.Option<std.os.DirPin> needs { std.os.Libc }
@@ -3476,7 +3517,7 @@ fn std.os.DirPinPool.fstatat_in(pool: std.os.DirPinPool, pin: std.os.DirPin, buf
 fn std.os.DirPinPool.statx_in(pool: std.os.DirPinPool, pin: std.os.DirPin, buf: std.bytes.Bytes, off: u64, len: u64, flags: i32, mask: u32, mut stx: std.os.StatxBuf,) needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.DirPinPool.release(pool: std.os.DirPinPool, pin: std.os.DirPin) needs { std.os.Libc }
 fn std.os.DirPinPool.close(move pool: std.os.DirPinPool) needs { std.os.Libc }
-struct std.os.StatxBuf { pub mask: u32, pub blksize: u32, pub attributes: u64, pub nlink: u32, pub uid: u32, pub gid: u32, pub mode: u16, pub pad0: u16, pub ino: u64, pub size: u64, pub blocks: u64, pub attributes_mask: u64, pub atime_sec: i64, pub atime_nsec: u32, pub atime_pad: i32, pub btime_sec: i64, pub btime_nsec: u32, pub btime_pad: i32, pub ctime_sec: i64, pub ctime_nsec: u32, pub ctime_pad: i32, pub mtime_sec: i64, pub mtime_nsec: u32, pub mtime_pad: i32, pub rdev_major: u32, pub rdev_minor: u32, pub dev_major: u32, pub dev_minor: u32, pub spare: [u64; 14] }
+struct std.os.StatxBuf { mask: u32, blksize: u32, attributes: u64, nlink: u32, uid: u32, gid: u32, mode: u16, pad0: u16, ino: u64, size: u64, blocks: u64, attributes_mask: u64, atime_sec: i64, atime_nsec: u32, atime_pad: i32, btime_sec: i64, btime_nsec: u32, btime_pad: i32, ctime_sec: i64, ctime_nsec: u32, ctime_pad: i32, mtime_sec: i64, mtime_nsec: u32, mtime_pad: i32, rdev_major: u32, rdev_minor: u32, dev_major: u32, dev_minor: u32, spare: [u64; 14] }
 fn std.os.zero_statx() -> std.os.StatxBuf
 fn std.os.linux_makedev(major: u32, minor: u32) -> u64
 fn std.os.StatxBuf.dev(stx: std.os.StatxBuf) -> u64
@@ -3486,6 +3527,7 @@ const std.os.STATX_MTIME: u32 = 64u32
 const std.os.STATX_INO: u32 = 256u32
 const std.os.STATX_SIZE: u32 = 512u32
 const std.os.STATX_BLOCKS: u32 = 1024u32
+const std.os.STATX_BTIME: u32 = 2048u32
 const std.os.STATX_LITE: u32 = std.os.STATX_TYPE | std.os.STATX_NLINK | std.os.STATX_INO | std.os.STATX_SIZE | std.os.STATX_BLOCKS
 const std.os.STATX_LITE_MTIME: u32 = std.os.STATX_LITE | std.os.STATX_MTIME
 fn std.os.is_linux_kernfs_magic(magic: u64) -> bool
@@ -3529,6 +3571,7 @@ const std.os.SOCK_CLOEXEC: i32 = if std.os.linux() { 524288 } else { 0 }
 const std.os.SOCK_NONBLOCK: i32 = if std.os.linux() { 2048 } else { 0 }
 const std.os.SOL_SOCKET: i32 = net_consts_for_os(std.os.target()).sol_socket
 const std.os.SO_REUSEADDR: i32 = net_consts_for_os(std.os.target()).so_reuseaddr
+const std.os.SO_BROADCAST: i32 = net_consts_for_os(std.os.target()).so_broadcast
 const std.os.SO_EXCLUSIVEADDRUSE: i32 = -5
 const std.os.SO_REUSEPORT: i32 = match std.os.target() { .Linux => 15, .MacOs => 512, .Windows | .Wasm => 0 }
 const std.os.SO_ERROR: i32 = net_consts_for_os(std.os.target()).so_error
@@ -3540,6 +3583,8 @@ const std.os.SHUT_WR: i32 = 1
 const std.os.SO_NWRITE: i32 = 4132
 const std.os.SIGPIPE: i32 = 13
 const std.os.IPPROTO_TCP: i32 = 6
+const std.os.IPPROTO_IPV6: i32 = 41
+const std.os.IPV6_V6ONLY: i32 = match std.os.target() { .Linux => 26i32, .MacOs | .Windows => 27i32, .Wasm => 0i32 }
 const std.os.IPPROTO_UDP: i32 = 17
 const std.os.TCP_NODELAY: i32 = 1
 const std.os.TCP_CORK: i32 = if std.os.linux() { 3 } else { 0 }
@@ -3633,11 +3678,11 @@ const std.os.SIGUSR1: i32 = if std.os.linux() { 10 } else { 30 }
 const std.os.SIGUSR2: i32 = if std.os.linux() { 12 } else { 31 }
 const std.os.SIG_DFL: u64 = 0
 const std.os.SIG_IGN: u64 = 1
-struct std.os.DarwinSigaction { pub handler: u64, pub mask: u32, pub flags: i32 }
-struct std.os.LinuxSigaction { pub handler: u64, pub mask: [u64; 16], pub flags: i32, pub pad: i32, pub restorer: u64 }
+struct std.os.DarwinSigaction { handler: u64, mask: u32, flags: i32 }
+struct std.os.LinuxSigaction { handler: u64, mask: [u64; 16], flags: i32, pad: i32, restorer: u64 }
 const std.os.SIG_UNBLOCK: i32 = if std.os.linux() { 1 } else { 2 }
-struct std.os.KeventBatch8 { pub items: [std.os.Kevent64; 8] }
-struct std.os.KeventBatch64 { pub items: [std.os.Kevent64; 64] }
+struct std.os.KeventBatch8 { items: [std.os.Kevent64; 8] }
+struct std.os.KeventBatch64 { items: [std.os.Kevent64; 64] }
 const std.os.KEVENT_FLAG_ERROR_EVENTS: u32 = 2
 shareable extern service std.os.KqueueSys
 fn std.os.KqueueSys.kqueue() -> i32 fails { std.os.Errno } = "kqueue"
@@ -3645,7 +3690,7 @@ fn std.os.KqueueSys.kevent64_8(kq: i32, changes: std.os.KeventBatch8, nchanges: 
 fn std.os.KqueueSys.kevent64_64(kq: i32, changes: Option<std.os.KeventBatch8>, nchanges: i32, mut events: std.os.KeventBatch64, nevents: i32, flags: u32, timeout: Option<std.os.Timespec>) -> i32 fails { std.os.Errno } = "kevent64"
 fn std.os.KqueueSys.kevent64_one(kq: i32, change: std.os.Kevent64, nchanges: i32, mut receipt: std.os.Kevent64, nevents: i32, flags: u32, timeout: Option<std.os.Timespec>) -> i32 fails { std.os.Errno } = "kevent64"
 enum std.os.CpuArch { X86_64, Aarch64 }
-struct std.os.UtsName { pub bytes: [u8; 1536] }
+struct std.os.UtsName { bytes: [u8; 1536] }
 shareable extern service std.os.UnameSys
 fn std.os.UnameSys.uname(mut name: std.os.UtsName) -> i32 = "uname"
 const std.os.MACHINE_X86_64: [str; 2] = ["x86_64", "amd64"]
@@ -3656,13 +3701,13 @@ fn std.os.host_arch_raw() -> Option<std.os.CpuArch>
 fn std.os.uname_arch() -> Option<std.os.CpuArch> needs { std.sys.Env }
 fn std.os.host_arch() -> Option<std.os.CpuArch> needs { std.sys.Env }
 fn std.os.host_cpu() -> std.os.CpuArch
-struct std.os.EpollEntry { pub words: [u32; 4] }
-struct std.os.EpollEvents { pub words: [u32; 256] }
-struct std.os.EpollEvents512 { pub words: [u32; 2048] }
-struct std.os.EpollLayout { pub stride: u64, pub data_at: u64 }
+struct std.os.EpollEntry { words: [u32; 4] }
+struct std.os.EpollEvents { words: [u32; 256] }
+struct std.os.EpollEvents512 { words: [u32; 2048] }
+struct std.os.EpollLayout { stride: u64, data_at: u64 }
 fn std.os.epoll_layout(arch: std.os.CpuArch) -> std.os.EpollLayout
-struct std.os.EventFdBuf { pub value: u64 }
-struct std.os.SignalfdSiginfo { pub words: [u32; 32] }
+struct std.os.EventFdBuf { value: u64 }
+struct std.os.SignalfdSiginfo { words: [u32; 32] }
 const std.os.SYS_EPOLL_PWAIT2: i64 = 441
 const std.os.LINUX_SIGSET_BYTES: i64 = 8
 shareable extern service std.os.EpollSys
@@ -3719,7 +3764,7 @@ fn std.os.PollFd.new(fd: std.os.BorrowedFd, events: i16) -> std.os.PollFd
 fn std.os.poll_batch_fd(fd: std.os.BorrowedFd, events: i16) -> std.os.PollBatch
 const std.os.AF_UNIX: i32 = 1
 const std.os.UNIX_PATH_MAX: u64 = match std.os.target() { .Linux => 107, .MacOs => 103, .Windows | .Wasm => 0 }
-struct std.os.UnixPeer { priv pid: Option<i32>, priv uid: u32, priv gid: u32 }
+struct std.os.UnixPeer { .. }
 fn std.os.UnixPeer.pid(peer: std.os.UnixPeer) -> Option<i32>
 fn std.os.UnixPeer.uid(peer: std.os.UnixPeer) -> u32
 fn std.os.UnixPeer.gid(peer: std.os.UnixPeer) -> u32
@@ -3818,7 +3863,7 @@ fn std.path.resolve_next(mut w: ResolveWalk) -> std.Option<str>
 fn std.path.resolve_link(mut w: ResolveWalk, target: str, raw_path: str,) fails { std.sys.IoError }
 fn std.path.resolve_finish(w: ResolveWalk) -> str
 fn std.path.resolve(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError }
-struct std.path.OsPath { priv raw: std.bytes.Bytes }
+struct std.path.OsPath { .. }
 fn std.path.OsPath.new() -> OsPath
 fn std.path.OsPath.with_capacity(cap: u64) -> OsPath
 fn std.path.OsPath.from_str(s: str) -> OsPath
@@ -3873,6 +3918,7 @@ impl std.Show for std.path.OsPath
 const std.path.ROOTS: [str; 2] = ["/", "."]
 fn std.path.is_root(p: str) -> bool
 fn std.path.is_abs(p: str) -> bool
+fn std.path.is_normalized(p: str) -> bool
 fn std.path.trim_slashes(p: str) -> u64
 fn std.path.join(base: str, child: str) -> str
 fn std.path.file_name(p: str) -> str fails { NotFound }
@@ -3900,10 +3946,10 @@ fn std.perf.HwSample.diff(after: std.perf.HwSample, before: std.perf.HwSample) -
 fn std.perf.mux_residency_pct(enabled: Option<u64>, running: Option<u64>) -> Option<f64>
 fn std.perf.is_full_mux(enabled: Option<u64>, running: Option<u64>) -> bool
 struct std.perf.HwExtended { instructions: Option<u64> = Option.None, cycles: Option<u64> = Option.None, branch_misses: Option<u64> = Option.None, cache_misses: Option<u64> = Option.None, l1d_misses: Option<u64> = Option.None, dtlb_misses: Option<u64> = Option.None, llc_misses: Option<u64> = Option.None, fe_stalls: Option<u64> = Option.None, be_stall_slots: Option<u64> = Option.None, stlf_stalls: Option<u64> = Option.None, be_dispatch_width: u8 = 0u8, time_enabled: Option<u64> = Option.None, time_running: Option<u64> = Option.None }
-struct std.perf.HwExtSnap { priv instructions: Option<PerfScaledCount>, priv cycles: Option<PerfScaledCount>, priv branch_misses: Option<PerfScaledCount>, priv cache_misses: Option<PerfScaledCount>, priv l1d_misses: Option<PerfScaledCount>, priv dtlb_misses: Option<PerfScaledCount>, priv llc_misses: Option<PerfScaledCount>, priv fe_stalls: Option<PerfScaledCount>, priv be_stall_slots: Option<PerfScaledCount>, priv stlf_stalls: Option<PerfScaledCount>, priv be_dispatch_width: u8 }
+struct std.perf.HwExtSnap { .. }
 fn std.perf.HwExtended.empty() -> std.perf.HwExtended
 fn std.perf.HwExtended.diff(after: std.perf.HwExtSnap, before: std.perf.HwExtSnap) -> std.perf.HwExtended
-linear struct std.perf.HwCounters { priv fd_inst: i32, priv fd_cycles: i32, priv fd_branch_misses: i32, priv fd_cache_misses: i32, priv slot_cycles: u8, priv slot_branch_misses: u8, priv slot_cache_misses: u8, priv group_count: u8, priv darwin_fp: u64, priv fd_stlf: i32 = -1i32, priv fd_l1d_misses: i32 = -1i32, priv fd_dtlb_misses: i32 = -1i32, priv fd_llc_misses: i32 = -1i32, priv fd_fe_stalls: i32 = -1i32, priv fd_be_stalls: i32 = -1i32, priv be_dispatch_width: u8 = 0u8, priv self_budget_fds: u8 = 0u8 }
+linear struct std.perf.HwCounters { .. }
 fn std.perf.HwCounters.none() -> std.perf.HwCounters
 fn std.perf.HwCounters.open() -> std.perf.HwCounters
 fn std.perf.HwCounters.open_inherited() -> std.perf.HwCounters needs { std.sys.Process }
@@ -3916,13 +3962,13 @@ fn std.perf.HwCounters.available(hw: std.perf.HwCounters) -> bool
 fn std.perf.HwCounters.read(hw: std.perf.HwCounters) -> std.perf.HwSample
 fn std.perf.HwCounters.span(hw: std.perf.HwCounters) -> std.perf.Span
 fn std.perf.HwCounters.close(move hw: std.perf.HwCounters)
-linear struct std.perf.InstCounter { priv fd: i32 }
+linear struct std.perf.InstCounter { .. }
 fn std.perf.InstCounter.open() -> std.perf.InstCounter
 fn std.perf.InstCounter.try_read(c: std.perf.InstCounter) -> Option<u64>
 fn std.perf.InstCounter.read(c: std.perf.InstCounter) -> u64
 fn std.perf.InstCounter.close(move c: std.perf.InstCounter)
 struct std.perf.SpanDelta { elapsed_ns: u64, allocs: u64, rss_delta: Option<i64>, hw: std.perf.HwSample, heap_bytes: u64 = 0u64, buffer_copies: u64 = 0u64 }
-linear struct std.perf.Span { priv start_ns: u64, priv start_allocs: u64, priv start_heap_bytes: u64, priv start_buffer_copies: u64, priv start_rss: Option<u64>, priv start_hw: std.perf.HwSample }
+linear struct std.perf.Span { .. }
 fn std.perf.Span.begin() -> std.perf.Span
 fn std.perf.Span.begin_with(hw: std.perf.HwCounters) -> std.perf.Span
 fn std.perf.Span.begin_with_rss() -> std.perf.Span needs { std.sys.Process }
@@ -3931,7 +3977,7 @@ fn std.perf.Span.end_with(move s: std.perf.Span, hw: std.perf.HwCounters) -> std
 struct std.perf.PerfMmap { addr: u64, len: u64, pgoff: u64, path: str }
 struct std.perf.PerfIpSample { ip: u64, callchain: Vec<u64> }
 struct std.perf.PerfTrace { freq_hz: u64, samples: Vec<std.perf.PerfIpSample>, mmaps: Vec<std.perf.PerfMmap>, lost: u64 }
-linear struct std.perf.PerfSampler { priv fd: i32, priv base: u64, priv total_bytes: u64, priv data_offset: u64, priv data_size: u64, priv freq_hz: u64 }
+linear struct std.perf.PerfSampler { .. }
 fn std.perf.PerfSampler.open(pid: i32, freq_hz: u64, ring_pages: u64) -> Option<std.perf.PerfSampler> needs { std.sys.Process }
 fn std.perf.PerfSampler.drain(s: std.perf.PerfSampler, mut out: std.perf.PerfTrace)
 fn std.perf.PerfSampler.close(move s: std.perf.PerfSampler)
@@ -3948,7 +3994,7 @@ fn std.perf.BenchSample.with_hw(move s: std.perf.BenchSample, hw: std.perf.HwSam
 fn std.perf.BenchSample.to_json(s: std.perf.BenchSample) -> str
 fn std.perf.BenchStats.from_batches(batch_ns: [u64], batch_allocs: [u64], iters_per_sample: u64,) -> std.perf.BenchStats
 fn std.perf.BenchHwStats.from_samples(samples: [std.perf.HwSample], iters_per_sample: u64,) -> Option<std.perf.BenchHwStats>
-struct std.perf.Bencher { priv rem: u64, priv name: str, priv cfg: std.perf.BenchConfig, priv bytes_per_iter: Option<u64>, priv phase: BenchPhase, priv batch_ns: Vec<u64>, priv batch_allocs: Vec<u64>, priv batch_heap_bytes: Vec<u64>, priv batch_buffer_copies: Vec<u64>, priv batch_hw: Vec<std.perf.HwSample> }
+struct std.perf.Bencher { .. }
 const std.perf.BENCH_MAX_SAMPLES: u64 = 100_000u64
 const std.perf.BENCH_MAX_WARMUP_BATCHES: u64 = 10_000u64
 fn std.perf.Bencher.new(name: str) -> std.perf.Bencher
@@ -3960,11 +4006,11 @@ fn std.perf.Bencher.finish(b: std.perf.Bencher) -> std.perf.BenchReport
 struct std.perf.RatioCi { ci_lo: f64, median: f64, ci_hi: f64 }
 fn std.perf.ratio_ci_95(cur_ns: [u64], cur_ips: u64, prev_ns: [u64], prev_ips: u64, scale: f64,) -> Option<std.perf.RatioCi>
 enum std.perf.EpochState { Held Released }
-struct std.perf.EpochRecord { pub epoch: u64 pub owner: str pub since_ns: u64 pub state: std.perf.EpochState }
-struct std.perf.EpochLockConfig { pub stale_after_ns: u64 = 600_000_000_000 }
-linear struct std.perf.EpochLock { priv dir: str priv epoch: u64 priv owner: str }
-struct std.perf.LockBusy { pub holder: std.perf.EpochRecord }
-struct std.perf.LockLost { pub epoch: u64 pub top: Option<u64> }
+struct std.perf.EpochRecord { epoch: u64, owner: str, since_ns: u64, state: std.perf.EpochState }
+struct std.perf.EpochLockConfig { stale_after_ns: u64 = 600_000_000_000 }
+linear struct std.perf.EpochLock { .. }
+struct std.perf.LockBusy { holder: std.perf.EpochRecord }
+struct std.perf.LockLost { epoch: u64, top: Option<u64> }
 fn std.perf.EpochRecord.is_live(r: std.perf.EpochRecord, now_ns: u64, cfg: std.perf.EpochLockConfig) -> bool
 fn std.perf.epoch_lock_name(epoch: u64) -> str
 fn std.perf.EpochLock.try_acquire(dir: str, owner: str, cfg: std.perf.EpochLockConfig) -> std.perf.EpochLock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, std.perf.LockBusy }
@@ -3976,29 +4022,29 @@ fn std.perf.EpochLock.release_quiet(move l: std.perf.EpochLock) needs { std.sys.
 enum std.perf.PairOrder { BaseFirst CandFirst }
 fn std.perf.PairOrder.of(pair_idx: u64) -> std.perf.PairOrder
 enum std.perf.PairPhase { Warmup Timed }
-struct std.perf.PairSlot { pub phase: std.perf.PairPhase pub pair_idx: u64 pub order: std.perf.PairOrder }
-struct std.perf.PairedConfig { pub pairs: u64 = 20 pub warmup_pairs: u64 = 2 pub checkpoint: Option<str> = .None }
-struct std.perf.PairedSample { pub pair_idx: u64 pub order: std.perf.PairOrder pub base_ns: u64 pub cand_ns: u64 }
+struct std.perf.PairSlot { phase: std.perf.PairPhase, pair_idx: u64, order: std.perf.PairOrder }
+struct std.perf.PairedConfig { pairs: u64 = 20, warmup_pairs: u64 = 2, checkpoint: Option<str> = .None }
+struct std.perf.PairedSample { pair_idx: u64, order: std.perf.PairOrder, base_ns: u64, cand_ns: u64 }
 fn std.perf.PairedSample.to_jsonl(s: std.perf.PairedSample) -> str
 fn std.perf.paired_encode_log(samples: [std.perf.PairedSample]) -> str
 fn std.perf.paired_decode_log(text: str, pairs: u64) -> (Vec<std.perf.PairedSample>, bool) fails { std.Malformed }
-struct std.perf.PairedRun { priv cfg: std.perf.PairedConfig priv samples: Vec<std.perf.PairedSample> priv done: Set<u64> priv warmed: u64 priv cursor: u64 }
+struct std.perf.PairedRun { .. }
 fn std.perf.PairedRun.open(move cfg: std.perf.PairedConfig) -> std.perf.PairedRun needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
 fn std.perf.PairedRun.next(run: std.perf.PairedRun) -> Option<std.perf.PairSlot>
 fn std.perf.PairedRun.record(mut run: std.perf.PairedRun, base_ns: u64, cand_ns: u64) -> Option<std.perf.PairedSample> needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.perf.PairedRun.samples(run: std.perf.PairedRun) -> Vec<std.perf.PairedSample>
 fn std.perf.PairedRun.report(run: std.perf.PairedRun, verdict: std.perf.stats.VerdictConfig) -> std.perf.PairedReport
-struct std.perf.PairedReport { pub pairs: u64 pub cand_faster_pairs: u64 pub base: std.perf.BenchStats pub cand: std.perf.BenchStats pub median_delta_ns: f64 pub p95_delta_ns: f64 pub ratio_ci: Option<std.perf.RatioCi> pub verdict: std.perf.stats.PerfVerdict }
+struct std.perf.PairedReport { pairs: u64, cand_faster_pairs: u64, base: std.perf.BenchStats, cand: std.perf.BenchStats, median_delta_ns: f64, p95_delta_ns: f64, ratio_ci: Option<std.perf.RatioCi>, verdict: std.perf.stats.PerfVerdict }
 fn std.perf.PairedReport.from_samples(samples: [std.perf.PairedSample], verdict: std.perf.stats.VerdictConfig) -> std.perf.PairedReport
 fn std.perf.PairedReport.to_json(r: std.perf.PairedReport) -> str
 fn std.perf.PairedReport.to_table(r: std.perf.PairedReport) -> str
 const std.perf.stats.MAX_BOOTSTRAP_RESAMPLES: u64 = 100_000u64
 const std.perf.stats.MAX_CONFIDENCE_PERMILLE: u32 = 999u32
 const std.perf.stats.MAX_SCHEDULE_SLOTS: u64 = 1_000_000u64
-struct std.perf.stats.Sample { pub candidate_ns: u64 pub baseline_ns: u64 }
+struct std.perf.stats.Sample { candidate_ns: u64, baseline_ns: u64 }
 enum std.perf.stats.InconclusiveReason { InsufficientSamples InvalidSamples OverlappingCi BelowThreshold Noisy Bimodal }
 enum std.perf.stats.PerfVerdict { Faster { ratio: f64, ci_lo: f64, ci_hi: f64 } Slower { ratio: f64, ci_lo: f64, ci_hi: f64 } Inconclusive { ratio: f64, ci_lo: f64, ci_hi: f64, reason: InconclusiveReason } }
-struct std.perf.stats.VerdictConfig { pub bootstrap_resamples: u64 = 2000 pub confidence_permille: u32 = 950 pub min_effect_permille: u32 = 20 pub min_samples: u64 = 6 pub max_relative_iqr: f64 = 0.10 pub max_relative_mad: f64 = 0.08 pub max_relative_gap: f64 = 0.10 }
+struct std.perf.stats.VerdictConfig { bootstrap_resamples: u64 = 2000, confidence_permille: u32 = 950, min_effect_permille: u32 = 20, min_samples: u64 = 6, max_relative_iqr: f64 = 0.10, max_relative_mad: f64 = 0.08, max_relative_gap: f64 = 0.10 }
 fn std.perf.stats.VerdictConfig.default() -> VerdictConfig
 fn std.perf.stats.VerdictConfig.with_confidence(cfg: VerdictConfig, confidence_permille: u32) -> VerdictConfig
 fn std.perf.stats.VerdictConfig.with_min_effect(cfg: VerdictConfig, min_effect_permille: u32) -> VerdictConfig
@@ -4014,9 +4060,9 @@ fn std.perf.stats.PerfVerdict.reason(v: PerfVerdict) -> Option<InconclusiveReaso
 fn std.perf.stats.analyze(samples: [Sample], cfg: VerdictConfig) -> PerfVerdict
 fn std.perf.stats.analyze_ns(candidate_ns: [u64], baseline_ns: [u64], cfg: VerdictConfig) -> PerfVerdict
 fn std.perf.stats.is_bimodal(samples: [Sample], config: VerdictConfig) -> bool
-struct std.perf.stats.SpreadSummary { pub count: u64 pub median: f64 pub relative_mad: f64 pub relative_iqr: f64 }
+struct std.perf.stats.SpreadSummary { count: u64, median: f64, relative_mad: f64, relative_iqr: f64 }
 fn std.perf.stats.summarize_spread_ns(samples: [u64]) -> Option<SpreadSummary>
-struct std.perf.stats.AbbaSlot { pub round: u64 pub index: u64 }
+struct std.perf.stats.AbbaSlot { round: u64, index: u64 }
 fn std.perf.stats.abba_order(round: u64) -> (u64, u64)
 fn std.perf.stats.build_abba_schedule(num_cmds: u64, rounds: u64) -> Vec<AbbaSlot>
 struct std.rand.Rng { state: u64 }
@@ -4062,9 +4108,9 @@ fn std.dbg<T: std.Show + ?Discard>(move x: T, site: u64) -> T
 struct std.os.Timespec { sec: i64, nsec: i64 }
 fn std.os.term_exit_enter_raw(input: i32, output: i32) -> i32 needs { std.os.Libc }
 fn std.os.term_exit_abort_enter() -> i32 needs { std.os.Libc }
-fn std.os.term_exit_write_bounded(fd: i32, buf: [u8], budget_ms: u64) -> i32 needs { std.os.Libc }
+fn std.os.term_exit_write_bounded(fd: i32, buf: [u8], budget_ms: u64,) -> i32 needs { std.os.Libc }
 fn std.os.term_exit_write_owned_once(fd: i32, buf: [u8]) -> (i64, i32) needs { std.os.Libc }
-fn std.os.term_exit_read_owned_once(fd: i32, mut buf: [u8]) -> (i64, i32) needs { std.os.Libc }
+fn std.os.term_exit_read_owned_once(fd: i32, mut buf: [u8],) -> (i64, i32) needs { std.os.Libc }
 fn std.os.term_exit_step_for(fd: i32, allow_raw: i32, on: [u8], off: [u8]) -> i32 needs { std.os.Libc }
 fn std.os.term_exit_set_prop_for(fd: i32, id: i32, allow_raw: i32, on: [u8], off: [u8]) -> i32 needs { std.os.Libc }
 fn std.os.term_exit_finish_for(fd: i32, allow_raw: i32) -> i32 needs { std.os.Libc }
@@ -4141,7 +4187,7 @@ fn std.sim.ClockCtrl.reset()
 layer std.sim.SimClockStore(): ClockCtrl
 layer std.sim.SimClock: std.sys.Clock needs { ClockCtrl }
 layer std.sim.SimRandom: std.sys.Random needs { TapeCtrl }
-struct std.sim.EnvState { priv vars: std.sys.EnvMap, priv args: Vec<str>, priv host: str }
+struct std.sim.EnvState { .. }
 shareable service std.sim.EnvCtrl
 fn std.sim.EnvCtrl.set(name: str, value: str)
 fn std.sim.EnvCtrl.push_arg(a: str)
@@ -4159,7 +4205,7 @@ struct std.sim.Env {}
 fn std.sim.Env.seed(seed: u64) needs { TapeCtrl, ClockCtrl, NetCtrl }
 fn std.sim.Env.replay(draws: Vec<u64>) needs { TapeCtrl, ClockCtrl, NetCtrl }
 fn std.sim.Env.replay_strict(draws: Vec<u64>) needs { TapeCtrl, ClockCtrl, NetCtrl }
-linear struct std.sim.GenLease { priv prev_sim: std.Tape, priv lease_id: u64, priv gen_token: u64 }
+linear struct std.sim.GenLease { .. }
 fn std.sim.Env.open_gen() -> GenLease needs { TapeCtrl, std.Gen }
 fn std.sim.Env.close_gen(move lease: GenLease) needs { TapeCtrl, std.Gen }
 fn std.sim.Env.draws() -> Vec<u64> needs { TapeCtrl }
@@ -4189,7 +4235,7 @@ struct std.sim.SimRename { from: str, id: u64, seq: u64 = 0u64, from_origin: boo
 struct std.sim.SimExchange { id_a: u64, id_b: u64, dir_a: str, dir_b: str, seq: u64 = 0u64 }
 struct std.sim.SimOrigin { from: str, cur: str, id: u64, seq: u64 = 0u64 }
 struct std.sim.SimBarrier { epoch: u64, live: std.sim.MemTree, ino: Map<str, u64>, pending: Vec<std.sim.SimRename>, pending_exchanges: Vec<std.sim.SimExchange> = Vec.new<std.sim.SimExchange>(), same_parent_origins: Vec<std.sim.SimOrigin> = Vec.new<std.sim.SimOrigin>(), next_seq: u64 = 1u64, dir: str, id: u64, bytes: Vec<u8>, mtime_by_id: Map<u64, i64> = Map.new<u64, i64>(), dir_mtime: Option<i64> = Option.None, mtime: Option<i64> = Option.None }
-struct std.sim.SimFs { live: std.sim.MemTree, disk: std.sim.MemTree, ino: Map<str, u64>, disk_ino: Map<str, u64>, disk_link_ino: Map<str, u64> = Map.new<str, u64>(), disk_dir_ino: Map<str, u64> = Map.new<str, u64>(), synced: Map<u64, Vec<u8>>, files_by_id: Map<u64, Vec<u8>>, mtime_by_id: Map<u64, i64> = Map.new<u64, i64>(), disk_mtime: Map<u64, i64> = Map.new<u64, i64>(), clock_ns: i64 = 0i64, pending: Vec<std.sim.SimRename>, pending_exchanges: Vec<std.sim.SimExchange> = Vec.new<std.sim.SimExchange>(), same_parent_origins: Vec<std.sim.SimOrigin> = Vec.new<std.sim.SimOrigin>(), next_seq: u64 = 1u64, fds: Vec<Option<std.sim.SimFd>>, free_fds: Vec<u64> = Vec.new<u64>(), diverged_inodes: Set<u64> = Set.new<u64>(), has_unlinked_open: bool = false, ranges: Vec<std.sim.SimRangeLock> = Vec.new(), next_id: u64, ops: u64, faults: std.sim.SimFsFaults, read_ops: u64 = 0, meta_ops: u64 = 0, eintr_ops: u64 = 0, write_ops: u64 = 0, ordered_epoch: u64 = 0, barriers: Vec<std.sim.SimBarrier> = Vec.new<std.sim.SimBarrier>(), edges: u64 = 0, cut_at: u64 = 0, cut_before: bool = false, cut_hit: bool = false }
+struct std.sim.SimFs { live: std.sim.MemTree, disk: std.sim.MemTree, ino: Map<str, u64>, disk_ino: Map<str, u64>, disk_link_ino: Map<str, u64> = Map.new<str, u64>(), disk_dir_ino: Map<str, u64> = Map.new<str, u64>(), synced: Map<u64, Vec<u8>>, files_by_id: Map<u64, Vec<u8>>, mtime_by_id: Map<u64, i64> = Map.new<u64, i64>(), disk_mtime: Map<u64, i64> = Map.new<u64, i64>(), clock_ns: i64 = 0i64, pending: Vec<std.sim.SimRename>, pending_exchanges: Vec<std.sim.SimExchange> = Vec.new<std.sim.SimExchange>(), same_parent_origins: Vec<std.sim.SimOrigin> = Vec.new<std.sim.SimOrigin>(), next_seq: u64 = 1u64, fds: Vec<Option<std.sim.SimFd>>, free_fds: Vec<u64> = Vec.new<u64>(), diverged_inodes: Set<u64> = Set.new<u64>(), has_unlinked_open: bool = false, ranges: Vec<std.sim.SimRangeLock> = Vec.new(), next_id: u64, ops: u64, faults: std.sim.SimFsFaults, read_ops: u64 = 0, meta_ops: u64 = 0, eintr_ops: u64 = 0, write_ops: u64 = 0, ordered_epoch: u64 = 0, barriers: Vec<std.sim.SimBarrier> = Vec.new<std.sim.SimBarrier>(), edges: u64 = 0, cut_at: u64 = 0, cut_before: bool = false, cut_hit: bool = false, .. }
 fn std.sim.sim_fs(faults: std.sim.SimFsFaults) -> std.sim.SimFs
 enum std.sim.SimOp { Read { path: str }, Write { path: str, bytes: Vec<u8> }, List { path: str }, Stat { path: str }, Remove { path: str }, Rename { from: str, to: str }, Exchange { from: str, to: str }, Link { from: str, to: str }, Symlink { target: str, link: str }, SetTimes { path: str, atime: std.sys.FileTime, mtime: std.sys.FileTime, follow: bool }, CreateDir { path: str }, ReadLink { path: str }, Resolve { path: str }, Exists { path: str }, MakeDirAll { path: str }, RemoveTree { path: str }, Open { path: str, how: std.sys.OpenHow }, ReadSome { fd: i32 }, ReadSomeMax { fd: i32, max_bytes: u64 }, ReadAt { fd: i32, at: u64, len: u64 }, WriteAt { fd: i32, at: u64, bytes: Vec<u8> }, WriteFd { fd: i32, bytes: Vec<u8> }, Sync { fd: i32 }, SyncAs { fd: i32, mode: std.os.SyncMode }, OrderedVolatile, Lock { fd: i32, how: std.os.FlockMode }, StatFd { fd: i32 }, Truncate { fd: i32, len: u64 }, SetTimesFd { fd: i32, atime: std.sys.FileTime, mtime: std.sys.FileTime }, Close { fd: i32 }, Reset, Cut { at: u64, before: bool }, CutState, CutCrash { seed: u64 }, Dump }
 enum std.sim.SimOut { Done, Bytes { bytes: Vec<u8> }, Text { text: str }, Entries { entries: Vec<std.sys.DirEntry> }, Meta { stat: std.sys.Stat }, Flag { yes: bool }, Fd { raw: i32 }, Cut { edges: u64, hit: bool }, Files { files: Vec<(str, Vec<u8>)> } }
@@ -4277,7 +4323,7 @@ struct std.sim.Partition { from: Endpoint, to: Endpoint }
 struct std.sim.NetFaults { short_io: bool = false, eagain_one_in: u64 = 0, reset_one_in: u64 = 0, base_delay_ns: u64 = 0, max_jitter_ns: u64 = 0, drop_one_in: u64 = 0, connect_timeout_one_in: u64 = 0 }
 fn std.sim.NetFaults.none() -> NetFaults
 struct std.sim.NetDecision { short_limit: u64 = 0, inject_eagain: bool = false, inject_reset: bool = false, drop_chunk: bool = false, delay_ns: u64 = 0 }
-struct std.sim.NetState { priv sockets: Vec<Option<SimSocket>>, priv first_free: u64 = 0, priv in_flight: Vec<InFlightChunk>, priv min_deliver_at_ns: u64 = std.u64.MAX, priv partitions: Vec<Partition>, priv poll_regs: Vec<SimPollReg>, priv edge_marks: Vec<EdgeMark>, priv live_pollers: Vec<u64>, priv next_ephemeral: u16, priv next_ephemeral_v6: u16, priv next_udp_ephemeral: u16, priv next_udp_v6_ephemeral: u16, priv next_seq: u64, priv next_gen: u64, priv next_poller_id: u64, priv faults: NetFaults }
+struct std.sim.NetState { .. }
 fn std.sim.simnet_slot_gen(st: NetState, fd: i32) -> Option<u64>
 fn std.sim.simnet_track_poll_reg_op(mut st: NetState, poller_id: u64, fd: i32)
 fn std.sim.simnet_untrack_poll_reg_op(mut st: NetState, poller_id: u64, fd: i32)
@@ -4898,13 +4944,13 @@ fn std.slice.sort_u32_stable(mut xs: [u32])
 fn std.slice.sort_i32_stable(mut xs: [i32])
 fn std.slice.sort_f64_stable(mut xs: [f64])
 fn std.slice.sort_f32_stable(mut xs: [f32])
-struct std.SlotMap.Key<T> { priv word: u64 }
+struct std.SlotMap.Key<T> { .. }
 impl<T: ?Discard> std.Eq for SlotMap.Key<T>
 impl<T: ?Discard> std.Hash for SlotMap.Key<T>
 impl<T: ?Discard> std.Show for SlotMap.Key<T>
 fn std.SlotMap.Key.raw<T: ?Discard>(k: SlotMap.Key<T>) -> u64
 fn std.SlotMap.Key.from_raw<T: ?Discard>(raw: u64) -> Option<SlotMap.Key<T>>
-struct std.SlotMap<T> { priv values: buf<T>, priv keys: Vec<SlotMap.Key<T>>, priv slots: Vec<SlotMap.Slot>, priv free: u32 }
+struct std.SlotMap<T> { .. }
 fn std.SlotMap.new<T: ?Discard>() -> SlotMap<T>
 fn std.SlotMap.with_capacity<T: ?Discard>(cap: u64) -> SlotMap<T>
 fn std.SlotMap.len<T: ?Discard>(m: SlotMap<T>) -> u64
@@ -4931,7 +4977,7 @@ fn std.sort.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fai
 fn std.slice.sort_by_key<T, K: std.Ord>(mut xs: [T], key: T -> K from { key } fails E) fails E
 fn std.Vec.sort_by_key<T, K: std.Ord>(mut v: Vec<T>, key: T -> K from { key } fails E) fails E
 enum std.sync.Ordering { Relaxed, Acquire, Release, AcqRel, SeqCst }
-struct std.sync.Atomic<T> { priv cell: T }
+struct std.sync.Atomic<T> { .. }
 fn std.sync.Atomic.new<T: std.Copy>(move v: T) -> Atomic<T>
 fn std.sync.Atomic.into_inner<T: std.Copy>(move a: Atomic<T>) -> T = @intrinsic("atomic_into_inner")
 fn std.sync.Atomic.load<T: std.Copy>(a: Atomic<T>, order: Ordering) -> T = @intrinsic("atomic_load")
@@ -4947,7 +4993,7 @@ fn std.sync.next_unique_id() -> u64
 fn std.sync.latch_process_seed(initial: u64) -> u64
 fn std.Vec.zeroed_atomic_u32(n: u64) -> Vec<std.sync.Atomic<u32>>
 fn std.Vec.zeroed_atomic_u64(n: u64) -> Vec<std.sync.Atomic<u64>>
-struct std.sync.Barrier { priv num_parties: u64, priv arrived: Atomic<u64>, priv gen: Atomic<u64>, priv wake: Atomic<u32>, priv poison: Atomic<u32>, priv poison_owner: Atomic<u64> }
+struct std.sync.Barrier { .. }
 fn std.sync.Barrier.new(parties: u64) -> Barrier requires parties > 0u64
 fn std.sync.Barrier.parties(b: Barrier) -> u64
 fn std.sync.Barrier.wait(b: Barrier) -> bool
@@ -4955,7 +5001,7 @@ const std.sync.CACHE_LINE_BYTES: u64 = 128u64
 struct std.sync.CachePadded<T> { value: T }
 fn std.sync.CachePadded.new<T: ?Discard>(move value: T) -> CachePadded<T>
 fn std.sync.CachePadded.into_inner<T: ?Discard>(move p: CachePadded<T>) -> T
-struct std.cell.Cell<T> { priv value: T }
+struct std.cell.Cell<T> { .. }
 fn std.cell.Cell.new<T: std.Copy + std.Storable>(move value: T) -> Cell<T>
 fn std.cell.Cell.get<T: std.Copy + std.Storable>(c: Cell<T>) -> T
 fn std.cell.Cell.set<T: std.Copy + std.Storable>(c: Cell<T>, move value: T)
@@ -4966,9 +5012,9 @@ enum std.sync.TryRecvError { Empty, Closed }
 enum std.sync.RecvTimeoutError { Timeout, Closed }
 struct std.sync.ChannelClosed {}
 struct std.sync.SinkRaw { priv chan_a: u64 }
-linear struct std.sync.Channel<T> { priv ptr: u64 }
-linear struct std.sync.Sink<T> { priv ptr: u64 }
-linear struct std.sync.Receiver<T> { priv ptr: u64 }
+linear struct std.sync.Channel<T> { .. }
+linear struct std.sync.Sink<T> { .. }
+linear struct std.sync.Receiver<T> { .. }
 fn std.sync.Channel.new<T: ?Discard + std.Portable>(cap: u64) -> Channel<T>
 fn std.sync.Channel.unbounded<T: ?Discard + std.Portable>() -> Channel<T>
 fn std.sync.Channel.sink<T: ?Discard + std.Portable>(ch: Channel<T>) -> Sink<T>
@@ -4999,7 +5045,7 @@ fn std.sync.Channel.into_vec<T: ?Discard + std.Portable>(move ch: Channel<T>) ->
 fn std.sync.Channel.close_drain<T: ?Discard + std.Portable>(move ch: Channel<T>, drop_item: (move T) -> () from { drop_item })
 fn std.sync.Channel.release<T: std.Portable>(move ch: Channel<T>)
 impl std.Hash for std.sync.FlightName
-struct std.sync.SingleFlight<K, V, E> { priv flying: Shared<Mutex<Map<FlightName, ()>>> }
+struct std.sync.SingleFlight<K, V, E> { .. }
 fn std.sync.SingleFlight.new<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>() -> SingleFlight<K, V, E>
 fn std.sync.SingleFlight.share<K, V, E>(sf: SingleFlight<K, V, E>) -> SingleFlight<K, V, E>
 fn std.sync.SingleFlight.release<K, V, E>(move sf: SingleFlight<K, V, E>)
@@ -5007,9 +5053,9 @@ fn std.sync.SingleFlight.in_flight<K, V, E>(sf: SingleFlight<K, V, E>) -> u64
 fn std.sync.SingleFlight.forget<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, key: K) -> bool
 fn std.sync.SingleFlight.run_shared<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Portable + std.Shareable, E: std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, move key: K, work: () -> Result<V, E>,) -> Result<Shared<V>, Shared<E>> fails { std.tasks.Cancelled }
 fn std.sync.SingleFlight.run_cloned<K: std.Eq + std.Hash + std.Portable + std.Shareable, V: std.Clone + std.Portable + std.Shareable, E: std.Clone + std.Portable + std.Shareable>(sf: SingleFlight<K, V, E>, move key: K, work: () -> Result<V, E>,) -> Result<V, E> fails { std.tasks.Cancelled }
-linear struct std.sync.IoSlot { priv rows: Vec<IoRow>, priv free: Vec<u32>, priv timers: std.sys.TimerHeap, priv poller: std.sys.Poller, priv has_poller: bool, priv events: Vec<std.sys.PollEvent>, priv backlog: Vec<WaitSource>, priv head: u64, priv qbase: u64, priv core: u64, priv io_n: u64, priv inbox_n: u64, priv chan_n: u64, priv page: u64, priv pslot: u64 }
-linear struct std.sync.ChanSource<T> { priv src: WaitSource, priv rx: Receiver<T> }
-struct std.sync.InboxSignal { priv cell: std.rt.AtomicCell }
+linear struct std.sync.IoSlot { .. }
+linear struct std.sync.ChanSource<T> { .. }
+struct std.sync.InboxSignal { .. }
 fn std.sync.IoSlot.new() -> IoSlot
 fn std.sync.IoSlot.len(s: IoSlot) -> u64
 fn std.sync.IoSlot.contains(s: IoSlot, src: WaitSource) -> bool
@@ -5031,7 +5077,7 @@ fn std.sync.IoSlot.close(move s: IoSlot) needs { std.sys.Poll } fails { std.sys.
 fn std.sync.IoSlot.unbind(mut s: IoSlot)
 fn std.sync.IoSlot.is_bound(s: IoSlot) -> bool
 fn std.sync.IoSlot.turn(mut s: IoSlot, mut out: Vec<WaitSource>) -> u64 needs { std.sys.Poll } fails { std.sys.IoError }
-struct std.sync.Latch { priv remaining: Atomic<u64>, priv done: WaitFlag, priv poison: Atomic<u32>, priv poison_owner: Atomic<u64> }
+struct std.sync.Latch { .. }
 fn std.sync.Latch.new(count: u64) -> Latch
 fn std.sync.Latch.count(l: Latch) -> u64
 fn std.sync.Latch.try_wait(l: Latch) -> bool
@@ -5053,7 +5099,7 @@ const std.sync.MUTEX_NODE_DEPTH: u64 = 24u64
 const std.sync.MUTEX_NODE_WAKE_A: u64 = 32u64
 const std.sync.MUTEX_NODE_WAKE_B: u64 = 40u64
 const std.sync.MUTEX_NODE_BYTES: u64 = 48u64
-linear struct std.sync.Mutex<T> { priv slot: MutexSlot<T>, priv state: Atomic<u32>, priv ld_id: Atomic<u32>, priv owner_tid: Atomic<u64> }
+linear struct std.sync.Mutex<T> { .. }
 fn std.sync.Mutex.new<T: ?Discard + std.Portable>(move value: T) -> Mutex<T>
 fn std.sync.Mutex.into_inner<T: ?Discard + std.Portable>(move m: Mutex<T>) -> T
 fn std.sync.Mutex.is_locked<T: ?Discard + std.Portable>(m: Mutex<T>) -> bool
@@ -5062,7 +5108,7 @@ fn std.sync.Mutex.is_held_by_current_task<T: ?Discard + std.Portable>(m: Mutex<T
 fn std.sync.Mutex.with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: (mut T) -> R from { body } fails E) -> R fails E
 fn std.sync.Mutex.try_with<T: ?Discard + std.Portable, R: ?Discard>(m: view Mutex<T>, body: (mut T) -> R from { body } fails E) -> Option<R> fails E
 struct std.Pinned {}
-struct std.sync.Semaphore { priv permits: Atomic<u64>, priv seq: Atomic<u32>, priv waiters: Atomic<u64>, priv poison: Atomic<u32>, priv poison_owner: Atomic<u64> }
+struct std.sync.Semaphore { .. }
 fn std.sync.Semaphore.new(permits: u64) -> Semaphore
 fn std.sync.Semaphore.available_permits(s: Semaphore) -> u64
 fn std.sync.Semaphore.try_acquire(s: Semaphore, n: u64) -> bool
@@ -5072,7 +5118,7 @@ fn std.sync.Semaphore.acquire_timeout(s: Semaphore, n: u64, timeout: std.time.Du
 fn std.sync.Semaphore.release(s: Semaphore, n: u64)
 fn std.sync.Semaphore.with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: () -> R from { body } fails E) -> R fails E
 fn std.sync.Semaphore.try_with_permit<R: ?Discard>(s: view Semaphore, n: u64, body: () -> R from { body } fails E) -> Option<R> fails E
-linear struct std.sync.Shared<T> { priv ptr: u64 }
+linear struct std.sync.Shared<T> { .. }
 fn std.sync.Shared.new<T: ?Discard + std.Portable + std.Shareable>(move value: T) -> Shared<T>
 fn std.sync.Shared.share<T: ?Discard + std.Portable + std.Shareable>(s: Shared<T>) -> Shared<T>
 fn std.sync.Shared.strong_count<T: ?Discard + std.Portable + std.Shareable>(s: Shared<T>) -> u64
@@ -5090,13 +5136,13 @@ fn std.sync.Shared.new_atomic<T: std.Copy + std.Portable + std.Shareable>(init: 
 fn std.sync.Shared.try_unwrap_atomic<T: std.Copy + std.Portable + std.Shareable>(move s: Shared<Atomic<T>>) -> Result<T, Shared<Atomic<T>>>
 fn std.sync.Shared.release_atomic<T: std.Copy + std.Portable + std.Shareable>(move s: Shared<Atomic<T>>)
 enum std.sync.WaitKind { Io, Timer, Inbox, Chan }
-struct std.sync.WaitSource { priv raw: u64 }
+struct std.sync.WaitSource { .. }
 fn std.sync.WaitSource.none() -> WaitSource
 fn std.sync.WaitSource.is_valid(src: WaitSource) -> bool
 fn std.sync.WaitSource.kind(src: WaitSource) -> WaitKind
 fn std.sync.wait_clock_ns() -> u64
 fn std.sync.wait_any(mut s: IoSlot, sources: [WaitSource], deadline_ns: Option<u64>) -> Option<u32> needs { std.sys.Poll } fails { std.sys.IoError, std.tasks.Cancelled }
-struct std.sync.WaitFlag { priv state: Atomic<u32>, priv wake: Atomic<u32>, priv line: Atomic<u64>, priv line_lock: Atomic<u32> }
+struct std.sync.WaitFlag { .. }
 fn std.sync.WaitFlag.new() -> WaitFlag
 fn std.sync.WaitFlag.close(move f: WaitFlag)
 fn std.sync.WaitFlag.notify_all(f: WaitFlag)
@@ -5113,7 +5159,7 @@ shareable extern service std.sys.SleepSys
 fn std.sys.SleepSys.usleep(us: i32) -> i32 = "usleep"
 fn std.sys.sleep_step_us(ns: u64, elapsed: u64) -> i32
 layer std.sys.Clock.Live: std.sys.Clock
-enum std.sys.IoKind { NotFound, Denied, Exists, NotDir, IsDir, Invalid, Other { code: i32 }, NotEmpty, TimedOut, BrokenPipe, UnexpectedEof, WouldBlock }
+enum std.sys.IoKind { NotFound, Denied, Exists, NotDir, IsDir, Invalid, Other { code: i32 }, NotEmpty, TimedOut, BrokenPipe, UnexpectedEof, WouldBlock, NotPermitted }
 fn std.sys.IoKind.message(kind: std.sys.IoKind) -> str
 impl std.Show for std.sys.IoKind
 struct std.sys.IoError { kind: std.sys.IoKind, path: str }
@@ -5136,7 +5182,7 @@ struct std.sys.Output { status: std.sys.Exit, stdout: str, stderr: str, timed_ou
 struct std.sys.Nonzero { output: std.sys.Output }
 fn std.sys.io(kind: std.sys.IoKind, path: str) -> std.sys.IoError
 fn std.sys.io_of(code: i32, path: str) -> std.sys.IoError
-struct std.sys.NativeSpawnToken { priv _sealed: u8, priv _pin: std.Pinned }
+struct std.sys.NativeSpawnToken { priv _: std.Pinned, .. }
 shareable service std.sys.Process default std.sys.SystemProcess
 fn std.sys.Process.run_status(cmd: std.sys.Command) -> std.sys.Output from {} fails { std.sys.IoError }
 fn std.sys.Process.self_path() -> str fails { std.sys.IoError }
@@ -5153,7 +5199,7 @@ enum std.sys.Cap { IoUring, IoUringDeferTaskrun, IoUringNoSqarray, MembarrierPri
 fn std.sys.Cap.name(c: std.sys.Cap) -> str
 fn std.sys.Cap.fallback(c: std.sys.Cap) -> str
 fn std.sys.cap_all() -> [std.sys.Cap; 9]
-struct std.sys.CapSnapshot { priv bits: u64 = 0u64 }
+struct std.sys.CapSnapshot { .. }
 fn std.sys.CapSnapshot.all_no() -> std.sys.CapSnapshot
 fn std.sys.CapSnapshot.all_denied() -> std.sys.CapSnapshot
 fn std.sys.CapSnapshot.get(s: std.sys.CapSnapshot, c: std.sys.Cap) -> std.sys.CapState
@@ -5209,9 +5255,9 @@ enum std.sys.EnvCase { Exact, AsciiFold }
 fn std.sys.EnvCase.host() -> std.sys.EnvCase
 struct std.sys.EnvEntryBytes { key: std.bytes.Bytes, value: std.bytes.Bytes }
 impl std.Eq for std.sys.EnvEntryBytes
-struct std.sys.EnvMap { priv case_mode: std.sys.EnvCase, priv entries: Vec<std.sys.EnvEntryBytes> }
+struct std.sys.EnvMap { .. }
 impl std.Eq for std.EnvPatchOp
-struct std.sys.EnvPatch { priv ops: Vec<EnvPatchOp> }
+struct std.sys.EnvPatch { .. }
 enum std.sys.ChildEnv { Inherit, InheritWith { patch: std.sys.EnvPatch }, Exact { env: std.sys.EnvMap } }
 fn std.sys.ChildEnv.clear() -> std.sys.ChildEnv
 fn std.sys.EnvMap.empty() -> std.sys.EnvMap
@@ -5246,12 +5292,12 @@ layer std.sys.Env.Overlay(move patch: std.sys.EnvPatch): std.sys.Env needs { std
 enum std.sys.FileKind { File, Dir, Symlink, Other }
 impl std.Show for std.sys.FileKind
 struct std.sys.FileId { dev: u64, low: u64, high: u64 = 0 }
-struct std.sys.Stat { kind: std.sys.FileKind, len: u64, modified: std.time.Timestamp, inode: u64, inode_hi: u64 = 0, mode: u16 = 0u16, dev: u64 = 0u64, changed: std.time.Timestamp = std.time.Timestamp { ns: 0 }, pub nlink: u64 = 0 }
+struct std.sys.Stat { kind: std.sys.FileKind, len: u64, modified: std.time.Timestamp, inode: u64, inode_hi: u64 = 0, mode: u16 = 0u16, dev: u64 = 0u64, changed: std.time.Timestamp = std.time.Timestamp { ns: 0 }, nlink: u64 = 0 }
 fn std.sys.Stat.file_id(st: std.sys.Stat) -> Option<std.sys.FileId>
 struct std.sys.DirEntry { name: str, kind: std.sys.FileKind, hidden: bool = false }
 enum std.sys.FileTime { Omit, Now, At { value: std.time.Timestamp } }
-struct std.sys.NativeFileFd { priv inner: std.os.BorrowedFd }
-struct std.sys.NativeWatchToken { priv _sealed: u8, priv _pin: std.Pinned }
+struct std.sys.NativeFileFd { .. }
+struct std.sys.NativeWatchToken { priv _: std.Pinned, .. }
 fn std.sys.allows_native_watch() -> bool needs { std.sys.Fs }
 shareable service std.sys.Fs default std.sys.SystemFs
 fn std.sys.Fs.read(path: str) -> std.Vec<u8> fails { std.sys.IoError }
@@ -5321,7 +5367,7 @@ fn std.sys.Fs.read_os(path: std.path.OsPath) -> std.Vec<u8> needs { std.sys.Fs }
 fn std.sys.Fs.read_text_os(path: std.path.OsPath) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed }
 fn std.sys.Fs.create_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.create_dir_os(path: std.path.OsPath) needs { std.sys.Fs } fails { std.sys.IoError }
-linear struct std.sys.AtomicFile { priv fd: std.os.Fd, priv tmp: std.path.OsPath, priv target: std.path.OsPath, priv dir: std.path.OsPath, priv shown: str }
+linear struct std.sys.AtomicFile { .. }
 fn std.sys.AtomicFile.create_os(path: std.path.OsPath, mode: u32) -> std.sys.AtomicFile needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.AtomicFile.create(path: str, mode: u32) -> std.sys.AtomicFile needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.AtomicFile.borrow_fd(f: std.sys.AtomicFile) -> std.os.BorrowedFd
@@ -5352,6 +5398,12 @@ fn std.sys.Fs.close_quiet(move fd: std.os.Fd) needs { std.sys.Fs }
 fn std.sys.Fs.read_regular_bounded_fd(fd: std.os.Fd, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.read_regular_bounded(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.Fs.read_regular_bounded_nofollow(path: str, max_bytes: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError }
+linear struct std.sys.Fs.Lock { .. }
+enum std.sys.Fs.Lock.Kind { Shared, Exclusive }
+fn std.sys.Fs.lock_path(path: str, kind: Fs.Lock.Kind = .Exclusive) -> Fs.Lock needs { std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.Fs.try_lock_path(path: str, kind: Fs.Lock.Kind = .Exclusive) -> Option<Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError }
+fn std.sys.Fs.lock_path_within(path: str, timeout: std.time.Duration, kind: Fs.Lock.Kind = .Exclusive,) -> Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError }
+fn std.sys.Fs.Lock.release(move lock: Fs.Lock) needs { std.sys.Fs }
 shareable extern service std.sys.FsSys
 fn std.sys.FsSys.mkdir(path: str, mode: u32) -> i32 fails { std.os.Errno } = "mkdir"
 fn std.sys.FsSys.rmdir(path: str) -> i32 fails { std.os.Errno } = "rmdir"
@@ -5441,6 +5493,7 @@ fn std.os.clone_unsupported(code: i32) -> bool
 fn std.os.copy_range_unsupported(code: i32) -> bool
 fn std.os.clone_file_fd_to_path(src_fd: std.os.Fd, dst_path: str) -> bool needs { std.os.Libc } fails { std.os.Errno }
 fn std.os.copy_file_range_all(src_fd: std.os.Fd, dst_fd: std.os.Fd) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno }
+fn std.os.physical_path(path: str) -> str needs { std.os.Libc } fails { std.os.Errno }
 struct std.sys.CStat { words: [i64; 18] }
 struct std.sys.StatLayout { dev_mask: u64, rdev_at: u64, rdev_mask: u64, mode_at: u64, mode_shift: i64, nlink_at: u64, nlink_shift: u64, nlink_mask: u64, size_at: u64, blocks_at: u64, atime_at: u64, mtime_at: u64, ctime_at: u64, ino_at: u64, uid_at: u64, uid_shift: u64, gid_at: u64, gid_shift: u64, flags_at: u64, flags_shift: u64, birth_at: Option<u64> }
 fn std.sys.stat_layout() -> std.sys.StatLayout
@@ -5523,6 +5576,7 @@ fn std.sys.Stdio.write_err_bytes(bytes: [u8]) fails { std.sys.IoError }
 fn std.sys.Stdio.eprintln(s: str)
 fn std.sys.Stdio.is_tty(fd: i32) -> bool
 fn std.sys.Stdio.read_in_max(mut _into: std.bytes.Bytes, _max_bytes: u64) -> u64 fails { std.sys.IoError }
+fn std.sys.Stdio.write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError }
 fn std.sys.Stdio.write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError }
 layer std.sys.SystemStdio: std.sys.Stdio
 fn std.sys.IoError.with_path(e: std.sys.IoError, label: str) -> std.sys.IoError
@@ -5587,7 +5641,7 @@ fn std.sys.IpAddr.parse(s: str) -> std.sys.IpAddr fails { std.Malformed }
 enum std.sys.SockKind { Stream, Datagram }
 fn std.sys.sock_type(kind: std.sys.SockKind) -> i32
 struct std.sys.DatagramInfo { addr: std.sys.SocketAddr, len: u64 }
-struct std.sys.NativeSocketFd { priv inner: std.os.BorrowedFd }
+struct std.sys.NativeSocketFd { .. }
 shareable service std.sys.Net default std.sys.Net.Live
 fn std.sys.Net.socket(family: std.sys.IpFamily, kind: std.sys.SockKind) -> std.os.Fd from {} fails { std.sys.IoError }
 fn std.sys.Net.listen(addr: std.sys.SocketAddr, options: std.sys.ListenOptions) -> std.os.Fd from {} fails { std.sys.IoError }
@@ -5612,12 +5666,13 @@ fn std.sys.Net.recv_from(fd: std.os.Fd, mut into: std.bytes.Bytes, max: u64) -> 
 fn std.sys.Net.local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError }
 fn std.sys.Net.join_multicast_v4(_fd: std.os.Fd, _multiaddr: std.sys.Ipv4Addr, _interface: std.sys.Ipv4Addr) fails { std.sys.IoError }
 fn std.sys.Net.set_mark(_fd: std.os.Fd, _mark: u32) fails { std.sys.IoError }
+fn std.sys.Net.set_broadcast(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError }
 fn std.sys.Net.connect_fd(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError }
 fn std.sys.Net.close(move fd: std.os.Fd) fails { std.sys.IoError }
 fn std.sys.Net.recv(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
 fn std.sys.Net.sendfile(fd: std.os.Fd, file: std.os.Fd, offset: u64, len: u64,) -> u64 needs { std.sys.Net, std.sys.Fs } fails { std.sys.IoError }
 layer std.sys.Net.Live: std.sys.Net
-struct std.sys.ListenOptions { pub reuse_addr: bool = true, pub reuse_port: bool = false, pub backlog: i32 = 128 }
+struct std.sys.ListenOptions { reuse_addr: bool = true, reuse_port: bool = false, backlog: i32 = 128, v6_only: Option<bool> = .None }
 fn std.sys.Net.close_quiet(move fd: std.os.Fd) needs { std.sys.Net }
 fn std.sys.bind_udp(addr: std.sys.SocketAddr) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError }
 fn std.sys.dial_udp(addr: std.sys.SocketAddr) -> std.os.Fd from {} needs { std.sys.Net } fails { std.sys.IoError }
@@ -5641,9 +5696,9 @@ enum std.sys.LinuxWatchHandoffKind { Transferred, Pinned, Displaced, Ambiguous }
 struct std.sys.LinuxWatchHandoff { wd: i32, pin_fd: i32, kind: std.sys.LinuxWatchHandoffKind }
 enum std.sys.LinuxPinResult { Pinned { fd: i32 }, Displaced, Unavailable }
 enum std.sys.LinuxWatchLive { Live, Missing, Unavailable }
-struct std.sys.WinWatchPort { priv raw: u64 }
-struct std.sys.WinWatchDir { priv raw: u64 }
-struct std.sys.WinWatchCell { priv addr: u64 }
+struct std.sys.WinWatchPort { .. }
+struct std.sys.WinWatchDir { .. }
+struct std.sys.WinWatchCell { .. }
 fn std.sys.WinWatchCell.owns(cell: std.sys.WinWatchCell, ov_ptr: u64) -> bool
 const std.sys.PAL_WATCH_DARWIN_RING_SLOTS: u64 = 4096u64
 const std.sys.PAL_WATCH_DARWIN_CTX_ALIGN: u64 = 64u64
@@ -5666,8 +5721,8 @@ const std.sys.PAL_WATCH_DARWIN_ITEM_CHANGE_OWNER: u32 = 0x0000_4000u32
 const std.sys.PAL_WATCH_DARWIN_ITEM_XATTR_MOD: u32 = 0x0000_8000u32
 const std.sys.PAL_WATCH_DARWIN_ITEM_IS_DIR: u32 = 0x0002_0000u32
 struct std.sys.DarwinWatchRecord { flags: u32, event_id: u64 }
-struct std.sys.DarwinWatchHandles { priv read_fd: i32, priv write_fd: i32, priv queue: u64, priv services: u64, priv foundation: u64, priv state: u64, priv array_callbacks: u64, priv fp_create: u64, priv fp_set_queue: u64, priv fp_start: u64, priv fp_stop: u64, priv fp_invalidate: u64, priv fp_release: u64, priv fp_flush: u64, priv fp_cf_string: u64, priv fp_cf_array: u64, priv fp_cf_release: u64 }
-struct std.sys.DarwinWatchCtx { priv addr: u64 }
+struct std.sys.DarwinWatchHandles { .. }
+struct std.sys.DarwinWatchCtx { .. }
 fn std.sys.pal_watch_darwin_open() -> std.sys.DarwinWatchHandles needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.pal_watch_darwin_close(move h: std.sys.DarwinWatchHandles) needs { std.sys.Fs }
 fn std.sys.pal_watch_darwin_canonical(path: str) -> Option<str> needs { std.sys.Fs }
@@ -5842,7 +5897,7 @@ struct std.sys.Token { raw: u64 }
 const std.sys.WAKE_TOKEN: std.sys.Token = std.sys.Token { raw: 18446744073709551615u64 }
 const std.sys.WAKE_CHANNEL_TOKEN: std.sys.Token = std.sys.Token { raw: 18446744073709551360u64 }
 enum std.sys.InterestFlag { Readable, Writable, Edge }
-struct std.sys.Interest { priv inner: std.Flags8<std.sys.InterestFlag> }
+struct std.sys.Interest { .. }
 fn std.sys.Interest.empty() -> std.sys.Interest
 fn std.sys.Interest.of(flag: std.sys.InterestFlag) -> std.sys.Interest
 fn std.sys.Interest.with(i: std.sys.Interest, flag: std.sys.InterestFlag) -> std.sys.Interest
@@ -5851,7 +5906,7 @@ fn std.sys.Interest.is_empty(i: std.sys.Interest) -> bool
 fn std.sys.Interest.union(a: std.sys.Interest, b: std.sys.Interest) -> std.sys.Interest
 fn std.sys.Interest.intersection(a: std.sys.Interest, b: std.sys.Interest) -> std.sys.Interest
 enum std.sys.Ready { Readable, Writable, Hangup, Failed }
-struct std.sys.ReadySet { priv inner: std.Flags8<std.sys.Ready> }
+struct std.sys.ReadySet { .. }
 fn std.sys.ReadySet.empty() -> std.sys.ReadySet
 fn std.sys.ReadySet.of(flag: std.sys.Ready) -> std.sys.ReadySet
 fn std.sys.ReadySet.with(r: std.sys.ReadySet, flag: std.sys.Ready) -> std.sys.ReadySet
@@ -5860,11 +5915,11 @@ fn std.sys.ReadySet.is_empty(r: std.sys.ReadySet) -> bool
 fn std.sys.ReadySet.union(a: std.sys.ReadySet, b: std.sys.ReadySet) -> std.sys.ReadySet
 fn std.sys.ReadySet.intersection(a: std.sys.ReadySet, b: std.sys.ReadySet) -> std.sys.ReadySet
 struct std.sys.PollEvent { token: std.sys.Token, readable: bool, writable: bool, hangup: bool, error: bool }
-struct std.sys.EpollShape { priv stride: u8, priv data_word: u8 }
+struct std.sys.EpollShape { .. }
 enum std.sys.LinuxWaitMode { Pwait2, WaitMs }
-struct std.sys.PollReg { priv fd: i32, priv token: std.sys.Token, priv interest: std.sys.Interest, priv ready: std.sys.ReadySet }
-struct std.sys.Poller { priv fd: i32, priv shape: std.sys.EpollShape, priv regs: std.Vec<std.sys.PollReg>, priv darwin_regs: Map<i32, std.sys.PollReg> = Map.new<i32, std.sys.PollReg>(), priv waits: u64, priv last_timeout: std.Option<u64>, priv test_tag: std.Option<u64> = std.Option.None, priv wake_cell: u64 = 0u64, priv wait_mode: std.sys.LinuxWaitMode = std.sys.LinuxWaitMode.Pwait2, priv win_fds: std.Vec<std.sys.WsaPollFd> = std.Vec.new<std.sys.WsaPollFd>(), priv win_meta: std.Vec<std.sys.WinPollMeta> = std.Vec.new<std.sys.WinPollMeta>(), priv win_cursor: u64 = 0u64, priv interrupted: bool = false }
-struct std.sys.Waker { priv cell: std.rt.AtomicCell }
+struct std.sys.PollReg { .. }
+struct std.sys.Poller { .. }
+struct std.sys.Waker { .. }
 const std.sys.MOCK_QUEUE: i32 = -1
 const std.sys.CLOSED_QUEUE: i32 = -2
 const std.sys.POLL_BATCH: u64 = 64
@@ -5918,9 +5973,9 @@ struct std.sys.SpawnAttrs { words: [u64; 48] }
 struct std.sys.SigSet { words: [u64; 16] }
 struct std.sys.SpawnPid { value: i32 }
 struct std.sys.SpawnStatus { value: i32 }
-struct std.sys.WaitSigInfo { pub signo: i32, pub errno_val: i32, pub code: i32, pub word3: i32, pub word4: i32, pub word5: i32, pub word6: i32, pub word7: i32, pub tail: [u64; 12] }
+struct std.sys.WaitSigInfo { signo: i32, errno_val: i32, code: i32, word3: i32, word4: i32, word5: i32, word6: i32, word7: i32, tail: [u64; 12] }
 fn std.sys.WaitSigInfo.zero() -> std.sys.WaitSigInfo
-struct std.sys.WaitIdInfo { pub pid: i32, pub exit: std.sys.Exit }
+struct std.sys.WaitIdInfo { pid: i32, exit: std.sys.Exit }
 struct std.sys.PipePair { read: i32, write: i32 }
 enum std.sys.PipeEnd { Open { raw: i32 }, Closed }
 struct std.sys.PipeEnds { read: std.sys.PipeEnd, write: std.sys.PipeEnd }
@@ -6006,13 +6061,13 @@ fn std.sys.which(prog: str, mode: std.sys.WhichMode) -> Option<str> needs { std.
 fn std.sys.shell_command_for(flavor: std.path.PathFlavor, script: str) -> std.sys.Command needs { std.sys.Env }
 fn std.sys.shell_command(script: str) -> std.sys.Command needs { std.sys.Env }
 fn std.sys.raw_shell_command_for(flavor: std.path.PathFlavor, script: [u8]) -> std.sys.RawCommand needs { std.sys.Env } fails { std.sys.IoError }
-struct std.sys.PipeChild { priv guard: PipeChildGuard, priv child: std.sys.Child, priv stdin: std.sys.PipeEnds, priv nonblock_in: bool, priv poller: std.Vec<std.sys.Poller>, priv events: std.Vec<std.sys.PollEvent>, priv scratch: buf<u8>, priv program: str, priv out_bytes: std.Vec<u8>, priv err_bytes: std.Vec<u8>, priv win: WinPipeChild }
+struct std.sys.PipeChild { .. }
 fn std.sys.spawn_stdin(cmd: std.sys.Command) -> std.sys.PipeChild needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.PipeChild.close(move c: std.sys.PipeChild) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.PipeChild.close_exit(move c: std.sys.PipeChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.PipeChild.abort(move c: std.sys.PipeChild) needs { std.sys.Process }
 fn std.sys.spawn_stdin_raw(cmd: std.sys.RawCommand, opts: std.sys.SpawnOptions) -> std.sys.PipeChild needs { std.sys.Process } fails { std.sys.IoError }
-struct std.sys.IoChild { priv guard: PipeChildGuard, priv child: std.sys.Child, priv stdin: std.sys.PipeEnds, priv poller: std.Vec<std.sys.Poller>, priv events: std.Vec<std.sys.PollEvent>, priv scratch: buf<u8>, priv program: str, priv out_bytes: std.Vec<u8>, priv err_bytes: std.Vec<u8>, priv win: WinPipeChild, priv sigpipe: std.Option<std.sys.SigpipeGuard> }
+struct std.sys.IoChild { .. }
 fn std.sys.SpawnOptions.piped() -> std.sys.SpawnOptions
 fn std.sys.spawn_io(cmd: std.sys.Command, options: std.sys.SpawnOptions) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.IoChild.pid(c: std.sys.IoChild) -> u32
@@ -6029,7 +6084,7 @@ fn std.sys.IoChild.close(move c: std.sys.IoChild) -> std.sys.Output needs { std.
 fn std.sys.IoChild.close_exit(move c: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.IoChild.wait(move c: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.IoChild.abort(move c: std.sys.IoChild) needs { std.sys.Process }
-struct std.sys.IoDetachError { pub child: std.sys.IoChild, pub error: std.sys.IoError }
+struct std.sys.IoDetachError { child: std.sys.IoChild, error: std.sys.IoError }
 fn std.sys.IoChild.detach(move c: std.sys.IoChild) -> std.Result<u32, std.sys.IoDetachError> needs { std.sys.Process }
 fn std.sys.IoChild.abort_if_cancelled(move c: std.sys.IoChild) -> std.Option<std.sys.IoChild> needs { std.sys.Process }
 fn std.sys.decode_utf8_lossy(bytes: std.Vec<u8>) -> str
@@ -6042,7 +6097,7 @@ fn std.sys.PipeChild.read_some(mut c: std.sys.PipeChild, mut into: std.bytes.Byt
 fn std.sys.PipeChild.read_within(mut c: std.sys.PipeChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.PipeChild.read_stderr_some(mut c: std.sys.PipeChild, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.PipeChild.close_stdin(mut c: std.sys.PipeChild) needs { std.sys.Process }
-linear struct std.sys.ReadPipeChild { priv child: std.sys.Child, priv stdout: std.sys.PipeEnd, priv program: str, priv eof: bool, priv win: WinReadPipeChild }
+linear struct std.sys.ReadPipeChild { .. }
 fn std.sys.spawn_stdout_raw(cmd: std.sys.RawCommand, opts: std.sys.SpawnOptions) -> std.sys.ReadPipeChild needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.ReadPipeChild.read_some(mut c: std.sys.ReadPipeChild, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Process } fails { std.sys.IoError }
 fn std.sys.ReadPipeChild.close(move c: std.sys.ReadPipeChild) -> std.sys.Exit needs { std.sys.Process } fails { std.sys.IoError }
@@ -6057,7 +6112,7 @@ fn std.sys.ReadPipeChild.pid(c: std.sys.ReadPipeChild) -> u32
 fn std.sys.read_fd_within(fd: i32, program: str, mut into: std.bytes.Bytes, timeout_ns: u64, eio_is_eof: bool,) -> u64 needs { std.os.Libc } fails { std.sys.IoError }
 fn std.sys.ReadPipeChild.read_within(mut c: std.sys.ReadPipeChild, mut into: std.bytes.Bytes, timeout_ns: u64) -> u64 needs { std.sys.Process } fails { std.sys.IoError }
 enum std.sys.ShError { EmptyCommand, UnclosedQuote { at: u64 }, UnsupportedEscape { at: u64 }, ShellMetachar { at: u64, byte: u8 }, EmbeddedNul { arg: u64 } }
-struct std.sys.ShBuilder { priv has_program: bool, priv program: str, priv args: Vec<str>, priv cur: str, priv in_token: bool, priv mode: ShMode, priv esc_next: bool, priv lit_pos: u64, priv quote_at: u64, priv err: Option<std.sys.ShError> }
+struct std.sys.ShBuilder { .. }
 trait std.sys.ToShArg
 fn std.sys.ToShArg.write_sh_arg(v: Self, mut b: std.sys.ShBuilder)
 fn std.sys.ShBuilder.begin(holes: u64, static_bytes: u64) -> std.sys.ShBuilder
@@ -6075,7 +6130,7 @@ impl std.sys.ToShArg for i8
 impl std.sys.ToShArg for i16
 impl std.sys.ToShArg for i32
 impl std.sys.ToShArg for i64
-linear struct std.SharedReadMap { priv is_mapped: bool, priv addr: u64, priv bytes: u64, priv mem: std.bytes.Bytes }
+linear struct std.SharedReadMap { .. }
 fn std.SharedReadMap.empty() -> std.SharedReadMap
 fn std.SharedReadMap.from_bytes(move mem: std.bytes.Bytes) -> std.SharedReadMap
 fn std.SharedReadMap.from_vec(bytes: Vec<u8>) -> std.SharedReadMap
@@ -6085,13 +6140,14 @@ fn std.SharedReadMap.load_u32_le(m: std.SharedReadMap, offset: u64) -> u32
 fn std.SharedReadMap.load_u64_le(m: std.SharedReadMap, offset: u64) -> u64
 fn std.SharedReadMap.copy_out(m: std.SharedReadMap, offset: u64, mut dst: [u8]) -> u64
 fn std.SharedReadMap.close(move m: std.SharedReadMap) fails { std.os.Errno }
-linear struct std.SharedReadWriteMap { priv addr: u64, priv bytes: u64, priv slot: u64, priv gen: u64 }
-struct std.SharedRwHandle { priv slot: u64, priv gen: u64 }
-linear struct std.SharedRwPin { priv entry: u64, priv addr: u64, priv bytes: u64 }
+linear struct std.SharedReadWriteMap { .. }
+struct std.SharedRwHandle { .. }
+linear struct std.SharedRwPin { .. }
 fn std.SharedReadWriteMap.empty() -> std.SharedReadWriteMap
 fn std.SharedReadWriteMap.is_live(m: std.SharedReadWriteMap) -> bool
 fn std.SharedReadWriteMap.len(m: std.SharedReadWriteMap) -> u64
 fn std.SharedReadWriteMap.load_u32_le(m: std.SharedReadWriteMap, offset: u64) -> u32
+fn std.SharedReadWriteMap.copy_out(m: std.SharedReadWriteMap, offset: u64, mut dst: [u8]) -> u64
 fn std.SharedReadWriteMap.handle(m: std.SharedReadWriteMap) -> std.SharedRwHandle
 fn std.SharedReadWriteMap.close(move m: std.SharedReadWriteMap) fails { std.os.Errno }
 fn std.SharedRwHandle.empty() -> std.SharedRwHandle
@@ -6114,7 +6170,7 @@ const std.sys.WATCHED_SIGNALS: [std.sys.Signal; 6]
 fn std.sys.Signal.number(s: std.sys.Signal) -> i32
 fn std.sys.Signal.from_number(n: i32) -> std.Option<std.sys.Signal>
 fn std.sys.Signal.mask_bit(s: std.sys.Signal) -> u8
-linear struct std.sys.SignalWatcher { priv fd: std.Option<std.os.Fd>, priv mask: u8, priv mock_id: u64, priv owner_tid: u64, priv win_cursor: u64 }
+linear struct std.sys.SignalWatcher { .. }
 service std.sys.Signals default std.sys.Signals.Live
 fn std.sys.Signals.open(signals: std.Vec<std.sys.Signal>) -> std.sys.SignalWatcher fails { std.sys.IoError }
 fn std.sys.Signals.poll_fd(w: view std.sys.SignalWatcher) -> std.Option<std.os.BorrowedFd> from { w }
@@ -6122,10 +6178,10 @@ fn std.sys.Signals.try_recv(w: std.sys.SignalWatcher) -> std.Option<std.sys.Sign
 fn std.sys.Signals.wait(w: std.sys.SignalWatcher, timeout_ns: std.Option<u64>) -> std.Option<std.sys.Signal> fails { std.sys.IoError }
 fn std.sys.Signals.close(move w: std.sys.SignalWatcher) fails { std.sys.IoError }
 fn std.sys.SignalWatcher.close(move w: std.sys.SignalWatcher) needs { std.sys.Signals } fails { std.sys.IoError }
-linear struct std.sys.WatchedSpawn { priv tbl: u64, sigdef: u64, unblock: u64 }
+linear struct std.sys.WatchedSpawn { sigdef: u64, unblock: u64, .. }
 fn std.sys.WatchedSpawn.hold() -> std.sys.WatchedSpawn
 fn std.sys.WatchedSpawn.release(move held: std.sys.WatchedSpawn)
-linear struct std.sys.SigpipeGuard { priv active: bool, priv is_owned: bool }
+linear struct std.sys.SigpipeGuard { .. }
 fn std.sys.SigpipeGuard.owned(g: std.sys.SigpipeGuard) -> bool
 layer std.sys.Signals.Live: std.sys.Signals needs { std.sys.Process }
 fn std.sys.ignore_sigpipe_scoped() -> std.sys.SigpipeGuard needs { std.sys.Process } fails { std.os.Errno }
@@ -6165,8 +6221,6 @@ const std.sys.TELEMETRY_DEFAULT_PERIOD_US: u64 = 100_000
 const std.sys.TELEMETRY_MAX_CPUS: u64 = 256
 const std.sys.TELEMETRY_MEM_PRESSURE_BP: u32 = 1000
 const std.sys.TELEMETRY_READ_MAX: u64 = 4096
-const std.sys.TELEMETRY_CLOCK_PROCESS_CPUTIME_LINUX: i32 = 2
-const std.sys.TELEMETRY_CLOCK_PROCESS_CPUTIME_DARWIN: i32 = 12
 struct std.sys.TelemetrySnapshot { now_ns: u64 = 0, logical_cpus: u32 = 1, perf_cpus: u32 = 0, quota_us: u64 = 0, period_us: u64 = 100_000, nr_periods: u64 = 0, nr_throttled: u64 = 0, throttled_us: u64 = 0, psi_some_avg10_bp: u32 = 0, pids_max: u64 = 0, pids_current: u64 = 0, proc_cpu_ns: u64 = 0, cpu_total_ticks: u64 = 0, cpu_steal_ticks: u64 = 0, cpu_steal_pm: u32 = 0, mem_pressure_high: bool = false, jobserver_ceiling: u32 = 0 }
 service std.sys.HostTelemetry default std.sys.HostTelemetry.Live
 fn std.sys.HostTelemetry.sample() -> std.sys.TelemetrySnapshot
@@ -6202,9 +6256,20 @@ fn std.sys.telemetry_cgroup_dir() -> str needs { std.os.Libc }
 fn std.sys.telemetry_last_slash(s: str, end: u64) -> u64
 fn std.sys.telemetry_sample_linux(mut snap: std.sys.TelemetrySnapshot) needs { std.os.Libc }
 fn std.sys.telemetry_sample_host() -> std.sys.TelemetrySnapshot needs { std.os.Libc }
+shareable service std.sys.Threads default Threads.Live
+layer std.sys.Threads.Live: Threads
+layer std.sys.Threads.Denied: Threads
+struct std.sys.ThreadId { .. }
+struct std.sys.Thread.Options { name: std.Option<str> = .None, stack_bytes: std.Option<u64> = .None }
+struct std.sys.Thread.SpawnError<A> { arg: A, error: std.sys.IoError }
+linear struct std.sys.Thread<T> { .. }
+fn std.sys.Thread.spawn<A: ?Discard + std.Portable, T: ?Discard + std.Portable>(move arg: A, options: Thread.Options = Thread.Options {}, entry: (move A) -> T,) -> std.Result<Thread<T>, Thread.SpawnError<A>> needs { Threads }
+fn std.sys.Thread.join<T: ?Discard + std.Portable>(move t: Thread<T>) -> T
+fn std.sys.Thread.id<T: ?Discard + std.Portable>(t: Thread<T>) -> ThreadId
+fn std.sys.Thread.is_finished<T: ?Discard + std.Portable>(t: Thread<T>) -> bool
 const std.sys.TIMER_SLOTS: u64 = 4294967294u64
 const std.sys.TIMER_TOKEN_TAG: u64 = 0xffff_fffe_0000_0000u64
-struct std.sys.TimerHeap { priv heap: Vec<TimerEntry>, priv pos: Vec<u32> }
+struct std.sys.TimerHeap { .. }
 fn std.sys.TimerHeap.new() -> std.sys.TimerHeap
 fn std.sys.TimerHeap.set(mut h: std.sys.TimerHeap, slot: u64, due: Option<u64>) requires slot < std.sys.TIMER_SLOTS
 fn std.sys.TimerHeap.next(h: std.sys.TimerHeap) -> Option<u64>
@@ -6238,12 +6303,12 @@ const std.sys.URING_PBUF_BYTES: u64 = 16_384u64
 const std.sys.URING_USER_DATA_MAX: u64 = 0x1fff_ffff_ffff_ffffu64
 struct std.sys.UringCqe { ok: bool = false, user_data: u64 = 0, res: i32 = 0, flags: u32 = 0, has_send_buf: bool = false }
 enum std.sys.UringSendPush { Queued, Empty { buf: std.bytes.Bytes }, Full { buf: std.bytes.Bytes } }
-struct std.sys.UringWake { priv fd: std.sync.Atomic<i32> }
+struct std.sys.UringWake { .. }
 fn std.sys.UringWake.open(listener: std.sys.NativeSocketFd) -> std.Option<std.sys.UringWake> needs { std.sys.Net }
 fn std.sys.UringWake.signal(w: std.sys.UringWake)
 fn std.sys.UringWake.drain(w: std.sys.UringWake)
 fn std.sys.UringWake.close(move w: std.sys.UringWake)
-linear struct std.sys.Uring { priv fd: i32 = -1, priv single_mmap: bool = false, priv sq_ring: u64 = 0, priv sq_ring_sz: u64 = 0, priv cq_ring: u64 = 0, priv cq_ring_sz: u64 = 0, priv sqes: u64 = 0, priv sqes_sz: u64 = 0, priv sq_head_ptr: u64 = 0, priv sq_tail_ptr: u64 = 0, priv sq_flags_ptr: u64 = 0, priv sq_mask: u32 = 0, priv sq_entries: u32 = 0, priv sq_tail_local: u32 = 0, priv sq_head_cached: u32 = 0, priv sq_pending: u32 = 0, priv cq_head_ptr: u64 = 0, priv cq_tail_ptr: u64 = 0, priv cq_mask: u32 = 0, priv cqes: u64 = 0, priv cq_head_local: u32 = 0, priv cq_tail_cached: u32 = 0, priv pbuf_ring: u64 = 0, priv pbuf_ring_sz: u64 = 0, priv pbuf_pool: u64 = 0, priv pbuf_pool_sz: u64 = 0, priv pbuf_tail_local: u32 = 0, priv pbuf_bid0: u16 = 0u16, priv pbuf_dirty: bool = false, priv scratch_page: u64 = 0, priv ts_scratch: u64 = 0, priv ts_scratch_sz: u64 = 0, priv pbuf_registered: bool = false, priv pbuf_resv: u64 = 0u64, priv defer_taskrun: bool = false, priv has_submitted: bool = false, priv accept_uds: std.Vec<u64> = std.Vec.new<u64>(), priv recvs_inflight: u32 = 0u32, priv sends: UringSendTable = UringSendTable {}, priv cancel_wake_cell: u64 = 0u64, priv cancel_poll_gen: u64 = 0u64, priv cancel_poll_armed: bool = false }
+linear struct std.sys.Uring { .. }
 fn std.sys.Uring.open(listener: std.sys.NativeSocketFd) -> std.Option<std.sys.Uring> needs { std.sys.Net }
 fn std.sys.Uring.try_close(move u: std.sys.Uring) -> std.Result<(), std.sys.Uring>
 fn std.sys.Uring.close(move u: std.sys.Uring)
@@ -6296,6 +6361,7 @@ fn std.Tape.replaying_strict(draws: Vec<u64>) -> std.Tape
 fn std.tape.check_exact(t: std.Tape) -> Option<str>
 fn std.Tape.pick(mut t: std.Tape, n: u64) -> u64 requires n >= 1
 fn std.Tape.drift(mut t: std.Tape, width: u64)
+fn std.Tape.pick_any(mut t: std.Tape) -> u64
 fn std.Tape.uint_span(mut t: std.Tape, lo: u64, hi: u64) -> u64 requires lo <= hi
 fn std.Tape.int_span(mut t: std.Tape, lo: i64, hi: i64) -> i64 requires lo <= hi
 fn std.Tape.enter(mut t: std.Tape) -> bool
@@ -6316,32 +6382,37 @@ struct std.tape.Replay { suite: str, seed: u64, draws: Vec<u64> }
 fn std.tape.replay_token(name: str, seed: u64, draws: Vec<u64>) -> str
 fn std.parse_token_u64(token: str, start: u64, end: u64) -> u64 fails { std.Malformed, std.Overflow }
 fn std.tape.decode_token(token: str) -> std.tape.Replay fails { std.Malformed, std.Overflow }
-const std.tape.PROP_SLOT_MAGIC: u64 = 0x544f_4c53_5044_4c42u64
-const std.tape.PROP_SLOT_VERSION: u32 = 1u32
-const std.tape.PROP_SLOT_BYTES: u64 = 64u64
-const std.tape.PROP_SLOT_KIND_ACTIVE: u8 = 1u8
-const std.tape.PROP_SLOT_KIND_DONE: u8 = 2u8
-const std.tape.PROP_SLOT_FLAG_ZERO_PROBE: u8 = 1u8
-enum std.tape.PropSlotKind { Active, Done }
-struct std.tape.PropSlot { kind: std.tape.PropSlotKind, zero_probe: bool = false, nonce: u64, trial: u64, seed: u64, accepted: u64, rejected: u64 }
-fn std.tape.prop_slot_encode(slot: std.tape.PropSlot) -> [u8; 64]
-fn std.tape.prop_slot_decode(bytes: [u8]) -> std.tape.PropSlot fails { std.Malformed }
-struct std.tasks.NoError { priv _uninhabited: () }
+struct std.tape.ShrinkCursor.Stats { steps: u64, accepted: u64, exhausted: bool }
+enum std.tape.ShrinkCursor.Stage { Seed, Reduce, Reframe, Done }
+struct std.tape.ShrinkCursor { .. }
+fn std.tape.ShrinkCursor.new(move failing_tape: std.Tape, max_steps: u64) -> ShrinkCursor
+fn std.tape.ShrinkCursor.for_frames(move failing_tape: std.Tape, max_steps: u64, max_frame_steps: u64) -> ShrinkCursor
+fn std.tape.ShrinkCursor.set_max_planned(mut c: ShrinkCursor, limit: Option<u64>)
+fn std.tape.ShrinkCursor.stage(c: ShrinkCursor) -> ShrinkCursor.Stage
+fn std.tape.ShrinkCursor.best(c: ShrinkCursor) -> view std.Tape
+fn std.tape.ShrinkCursor.stats(c: ShrinkCursor) -> ShrinkCursor.Stats
+fn std.tape.ShrinkCursor.next_candidate(mut c: ShrinkCursor) -> Option<std.Tape>
+fn std.tape.ShrinkCursor.record_tape(mut c: ShrinkCursor, move t: std.Tape) -> bool
+fn std.tape.ShrinkCursor.record_reject(mut c: ShrinkCursor)
+fn std.tape.ShrinkCursor.cancel_pending(mut c: ShrinkCursor)
+fn std.tape.ShrinkCursor.trim_tail(mut c: ShrinkCursor)
+fn std.tape.ShrinkCursor.repair_drift(mut c: ShrinkCursor, drift: std.tape.Drift, mut candidate: Vec<u64>, observed: [u64],) -> bool
+struct std.tasks.NoError { .. }
 struct std.tasks.Cancelled {}
 struct std.tasks.Timeout {}
-struct std.tasks.CancelToken { priv cancel_addr: u64, priv parent_addr: u64 }
+struct std.tasks.CancelToken { .. }
 fn std.tasks.CancelToken.cancel(tok: CancelToken) needs { Tasks }
 fn std.tasks.CancelToken.is_cancelled(tok: CancelToken) -> bool needs { Tasks }
 fn std.tasks.job_id() -> u64
-struct std.tasks.CancelWaitNode { priv inner: CancelWaitCore }
-struct std.tasks.ScopeFrame { priv on_exit: std.rt.ScopeExit = .Cancel priv outer_mask: u64 = 0u64 priv parent_cancel_addr: u64, max_concurrency: std.Option<u64> priv cancel_cell: ScopeCell, priv task_seq: ScopeCell, priv rng_cell: ScopeCell, priv live: ScopeCell priv owner: u64 priv node: ScopeNode priv hub: CancelHubSlot priv _pin: std.Pinned }
+struct std.tasks.CancelWaitNode { .. }
+struct std.tasks.ScopeFrame { max_concurrency: std.Option<u64>, priv _: std.Pinned, .. }
 fn std.tasks.ScopeFrame.token(f: ScopeFrame) -> CancelToken
-struct std.tasks.TaskCell { priv addr: u64 }
+struct std.tasks.TaskCell { .. }
 const std.tasks.TASK_BOX_DONE: u64 = 1u64
 const std.tasks.TASK_BOX_CANCELLED: u64 = 2u64
 const std.tasks.TASK_BOX_INTERRUPTED: u64 = 8u64
 const std.tasks.TASK_BOX_PAYLOAD: u64 = 16u64
-linear struct std.tasks.Task<T, E> { priv inner: TaskInner<T, E> }
+linear struct std.tasks.Task<T, E> { .. }
 fn std.tasks.Task.id<T: ?Discard, E>(t: Task<T, E>) -> u64
 fn std.tasks.Task.join<T: ?Discard, E>(move t: Task<T, E>) -> std.Result<T, E> needs { Tasks }
 fn std.tasks.Task.join_ok<T: ?Discard>(move t: Task<T, NoError>) -> T needs { Tasks }
@@ -6365,7 +6436,7 @@ fn std.tasks.scope_watches(tok: CancelToken) -> bool
 fn std.tasks.CancelToken.wait(tok: CancelToken) needs { Tasks }
 fn std.tasks.CancelToken.wait_timeout(tok: CancelToken, timeout_ns: u64) -> bool needs { Tasks }
 fn std.tasks.sleep(d: std.time.Duration) needs { Tasks } fails { Cancelled }
-struct std.tasks.CancelSource { priv cell: std.rt.AtomicCell }
+struct std.tasks.CancelSource { .. }
 fn std.tasks.CancelSource.new() -> CancelSource
 fn std.tasks.CancelSource.share(s: CancelSource) -> CancelSource
 fn std.tasks.CancelSource.token(s: CancelSource) -> CancelToken from { s }
@@ -6398,7 +6469,7 @@ fn std.test.verify_write_at_contract(root: str) needs { std.sys.Fs, std.test.Ass
 fn std.test.verify_range_lock_contract(root: str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError }
 fn std.test.find_clang_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env, std.sys.Fs }
 fn std.test.find_clang() -> str needs { std.sys.Env, std.sys.Fs }
-struct std.test.ClangFile { pub name: str, pub text: str }
+struct std.test.ClangFile { name: str, text: str }
 fn std.test.assert_clang_c11(prefix: str, files: [ClangFile], checks: [str], extra_flags: [str],) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero }
 fn std.test.make_dir_link_in(flavor: std.path.PathFlavor, link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
 fn std.test.make_dir_link(link_path: str, target: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError }
@@ -6467,7 +6538,7 @@ layer std.sys.TlsRoots.Test: std.sys.TlsRoots, std.sys.TlsRoots.TestControl
 fn std.sys.TlsRoots.Test.set_pem(bytes: [u8]) needs { std.sys.TlsRoots.TestControl }
 fn std.sys.TlsRoots.Test.set_der(certs: Vec<Vec<u8>>) needs { std.sys.TlsRoots.TestControl }
 fn std.sys.TlsRoots.Test.set_error(kind: std.sys.IoKind, path: str) needs { std.sys.TlsRoots.TestControl }
-struct std.test.MemFs { pub tree: std.sim.MemTree }
+struct std.test.MemFs { tree: std.sim.MemTree }
 fn std.test.MemFs.new() -> MemFs
 fn std.test.MemFs.symlink(mut fs: MemFs, link_path: str, target: str) fails { std.sys.IoError }
 fn std.test.MemFs.read(fs: MemFs, path: str) -> Vec<u8> fails { std.sys.IoError }
@@ -6485,13 +6556,13 @@ fn std.test.MemFs.make_dir_all(mut fs: MemFs, path: str) fails { std.sys.IoError
 fn std.test.MemFs.remove_tree(mut fs: MemFs, path: str) fails { std.sys.IoError }
 fn std.test.MemFs.read_link(fs: MemFs, path: str) -> str fails { std.sys.IoError }
 fn std.test.MemFs.resolve(fs: MemFs, path: str) -> str fails { std.sys.IoError }
-linear struct std.sys.MemoryVolume { priv state: MemFsBox }
+linear struct std.sys.MemoryVolume { .. }
 fn std.sys.MemoryVolume.new() -> std.sys.MemoryVolume
 fn std.sys.MemoryVolume.close(move v: std.sys.MemoryVolume)
 service std.sys.VolumeSwap
 fn std.sys.VolumeSwap.swap(mut v: std.sys.MemoryVolume)
 layer std.sys.MemFs(): std.sys.Fs, std.sys.VolumeSwap
-linear struct std.test.TempDir { priv path: str, priv root: str }
+linear struct std.test.TempDir { .. }
 fn std.test.tmp_base_in(flavor: std.path.PathFlavor) -> str needs { std.sys.Env }
 fn std.test.tmp_root() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
 fn std.test.TempDir.new() -> std.test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError }
@@ -6570,7 +6641,7 @@ fn std.text.push_windows_1252(mut s: str, bytes: [u8])
 fn std.text.parse_u64(s: str) -> u64 fails { std.Malformed, std.Overflow }
 fn std.text.parse_i64(s: str) -> i64 fails { std.Malformed, std.Overflow }
 fn std.text.damerau_levenshtein(a: str, b: str, cap: u64) -> Option<u64>
-struct std.text.Builder { priv out: std.bytes.Bytes }
+struct std.text.Builder { .. }
 fn std.text.Builder.new() -> std.text.Builder
 fn std.text.Builder.with_capacity(cap: u64) -> std.text.Builder
 fn std.text.Builder.from_str(s: str) -> std.text.Builder
@@ -6606,6 +6677,7 @@ fn std.text.Builder.push_u64(mut b: std.text.Builder, x: u64)
 fn std.text.Builder.push_i64(mut b: std.text.Builder, x: i64)
 fn std.text.Builder.push_hex(mut b: std.text.Builder, x: u64, width: u64, case: std.enc.Case)
 fn std.text.Builder.push_show<T: std.Show + ?Discard>(mut b: std.text.Builder, x: T)
+fn std.text.into_bytes(move s: str) -> std.bytes.Bytes
 fn std.text.from_utf8(bs: Vec<u8>) -> str fails { std.Malformed }
 fn std.text.to_hex(bs: Vec<u8>) -> str
 fn std.text.from_hex(s: str) -> Vec<u8> fails { std.Malformed }
@@ -6666,7 +6738,7 @@ fn std.text.fmt_hex_u64_upper(x: u64, width: u64) -> str
 fn std.text.push_row(mut s: str, cells: Vec<str>, widths: Vec<u64>)
 fn std.text.column_widths(rows: Vec<Vec<str>>) -> Vec<u64>
 fn std.text.next_field(s: str, sep: str, mut at: u64) -> str fails { NotFound } requires sep.len > 0
-struct std.text.Pair { pub before: str, pub after: str }
+struct std.text.Pair { before: str, after: str }
 fn std.text.split_once(s: str, sep: str) -> std.text.Pair fails { NotFound }
 fn std.text.rsplit_once(s: str, sep: str) -> std.text.Pair fails { NotFound }
 fn std.text.split(s: str, sep: str) -> Vec<str>
@@ -6682,14 +6754,14 @@ fn std.text.is_char_boundary(s: str, at: u64) -> bool
 fn std.text.get_view(s: str, from: u64, to: u64) -> Option<view str>
 fn std.text.floor_char_boundary(s: str, at: u64) -> u64
 fn std.text.char_count(s: str) -> u64
-struct std.text.Decoded { pub c: std.text.Char, pub len: u64 }
+struct std.text.Decoded { c: std.text.Char, len: u64 }
 fn std.text.scalar_char(want: u64, len: u64, c: u32, whole: bool) -> std.text.Char
 fn std.text.decode_char(s: str, at: u64) -> std.text.Decoded requires at < s.len && s.is_char_boundary(at)
 fn std.text.decode_char_bounded(s: str, at: u64, limit: u64) -> std.text.Decoded
-struct std.text.Chars { pub s: view str, pub at: u64 }
+struct std.text.Chars { s: view str, at: u64 }
 fn std.text.chars(s: view str) -> std.text.Chars
 impl std.Iter<std.text.Char> for std.text.Chars
-struct std.text.CharIndices { pub s: view str, pub at: u64 }
+struct std.text.CharIndices { s: view str, at: u64 }
 fn std.text.char_indices(s: view str) -> std.text.CharIndices
 impl std.Iter<(u64, std.text.Char)> for std.text.CharIndices
 type std.time.Month = u8 where self >= 1 && self <= 12
@@ -6790,7 +6862,7 @@ fn std.text.is_alphanumeric(c: std.text.Char) -> bool
 struct std.url.Param { key: str, value: str }
 struct std.url.Url { text: str, scheme: str, userinfo: str, host: str, port: Option<u16>, path: str, query: Option<str>, fragment: Option<str> }
 struct std.url.View { text: view str, scheme: view str, userinfo: view str, host: view str, port: Option<u16>, path: view str, query: Option<view str>, fragment: Option<view str> }
-struct std.url.Builder { priv inline: str, priv heap: buf<u8>, priv heap_len: u64, priv is_heap: bool, priv st: UrlScanState, priv err: Option<std.Malformed> }
+struct std.url.Builder { .. }
 trait std.url.ToPart
 fn std.url.ToPart.write_url_part(v: Self, mut b: std.url.Builder)
 fn std.url.begin(holes: u64, static_bytes: u64) -> std.url.Builder
@@ -6819,8 +6891,9 @@ fn std.url.encode_form(mut s: str, x: str)
 fn std.url.encode_form_bytes(mut s: str, bytes: [u8])
 fn std.url.next_param(query: str, mut at: u64) -> std.url.Param fails { NotFound, std.Malformed }
 fn std.url.query_param(query: str, key: str) -> str fails { NotFound, std.Malformed }
-fn std.url.push_query(mut s: str, key: str, value: str)
-fn std.url.push_with_query(mut s: str, base: str, key: str, value: str)
+enum std.url.QueryEncoding { Form, Percent }
+fn std.url.push_query(mut s: str, key: str, value: str, encoding: std.url.QueryEncoding = .Form,)
+fn std.url.push_with_query(mut s: str, base: str, key: str, value: str, encoding: std.url.QueryEncoding = .Form,)
 struct std.url.IdnaOptions { verify_dns_length: bool = true, use_std3_ascii_rules: bool = false, check_hyphens: bool = true }
 fn std.url.IdnaOptions.default() -> std.url.IdnaOptions
 fn std.url.punycode_encode(input: str) -> str fails { std.Malformed }
@@ -6957,7 +7030,7 @@ fn std.Vec.map<T: ?Discard, U: ?Discard>(v: std.Vec<T>, f: T -> U from { f }) ->
 fn std.Vec.filter<T: std.Clone>(v: std.Vec<T>, keep: (T) -> bool) -> std.Vec<T>
 fn std.Vec.find_index<T: ?Discard>(v: std.Vec<T>, pred: (T) -> bool) -> std.Option<u64>
 fn std.Vec.insert_top_k<T>(mut v: std.Vec<T>, move cand: T, limit: u64, beats: (T, T) -> bool)
-struct std.VecDeque<T> { priv ends: [buf<T>; 2], priv cap: u64, priv mode: u8 }
+struct std.VecDeque<T> { .. }
 fn std.VecDeque.new<T>() -> std.VecDeque<T>
 fn std.VecDeque.with_capacity<T>(n: u64) -> std.VecDeque<T>
 fn std.VecDeque.len<T>(d: std.VecDeque<T>) -> u64
@@ -6980,7 +7053,7 @@ fn std.Vec.is_empty<T: ?Discard>(v: Vec<T>) -> bool
 fn std.Vec.extend<T, I: std.Iter<T>>(mut v: Vec<T>, move it: I)
 fn std.Vec.sort_u64(mut v: Vec<u64>)
 fn std.Vec.append_move<T>(mut v: Vec<T>, move more: Vec<T>)
-struct std.IdSet { priv inner: DenseSparse<u32> }
+struct std.IdSet { .. }
 const std.IdSet.DEFAULT_CAP: u32 = 4096u32
 fn std.IdSet.new() -> std.IdSet
 fn std.IdSet.with_dense_cap(cap: u32) -> std.IdSet
@@ -6991,7 +7064,7 @@ fn std.IdSet.len(s: std.IdSet) -> u64
 fn std.IdSet.is_empty(s: std.IdSet) -> bool
 fn std.IdSet.clear(mut s: std.IdSet)
 impl std.Default for std.IdSet
-struct std.Worklist { priv queue: std.VecDeque<u64>, priv seen: DenseSparse<u64> }
+struct std.Worklist { .. }
 fn std.Worklist.new() -> std.Worklist
 fn std.Worklist.with_capacity(cap: u64) -> std.Worklist
 fn std.Worklist.push(mut w: std.Worklist, id: u64) -> bool
@@ -7005,9 +7078,9 @@ fn std.Worklist.clear(mut w: std.Worklist)
 impl std.Default for std.Worklist
 enum ws.Severity { Error, Warning, Advice }
 enum ws.Stage { Load, Sig, Check, Contract, Expand, Access, Lower, Solve, Lint }
-struct ws.FileSpan { pub file: Option<str> = .None pub byte_lo: Option<u32> = .None pub byte_hi: Option<u32> = .None pub line: Option<u32> = .None pub col: Option<u32> = .None pub snippet: Option<str> = .None }
-struct ws.Diagnostic { pub code: str pub stage: Stage pub severity: Severity = .Error pub symbol: Option<str> = .None pub message: str pub span: Option<FileSpan> = .None pub notes: Vec<str> = [] pub fix: Option<str> = .None pub blocked_callers: u32 = 0 }
-struct ws.LocalVal { pub name: str, pub value: str }
-struct ws.TraceFrame { pub symbol: str, pub span: Option<FileSpan> = .None, pub locals: Vec<LocalVal> = [] }
+struct ws.FileSpan { file: Option<str> = .None, byte_lo: Option<u32> = .None, byte_hi: Option<u32> = .None, line: Option<u32> = .None, col: Option<u32> = .None, snippet: Option<str> = .None }
+struct ws.Diagnostic { code: str, stage: Stage, severity: Severity = .Error, symbol: Option<str> = .None, message: str, span: Option<FileSpan> = .None, notes: Vec<str> = [], fix: Option<str> = .None, blocked_callers: u32 = 0 }
+struct ws.LocalVal { name: str, value: str }
+struct ws.TraceFrame { symbol: str, span: Option<FileSpan> = .None, locals: Vec<LocalVal> = [] }
 enum ws.TraceKind { Step, Branch { to_bb: u32 }, Call, Return }
-struct ws.TraceStep { pub step: u64, pub kind: TraceKind, pub symbol: str, pub span: Option<FileSpan> = .None }
+struct ws.TraceStep { step: u64, kind: TraceKind, symbol: str, span: Option<FileSpan> = .None }

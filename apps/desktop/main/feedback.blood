@@ -349,7 +349,7 @@ priv fn InputFeedback.paint(mut f: InputFeedback, a: app.App, mut scene: ui.Scen
     let next = if field || select { id } else { ui.Id.none() }
     let now = std.sys.Clock.now()
     if next != f.current.id {
-        let curve = ui.motion.Curve.resolve(.Spring(ui.motion.Spring { duration: 0.102, bounce: 0.0 }), scene.motion.pref, .Fade, .None)
+        let curve = ui.motion.Curve.resolve(.Spring(motion.Spring { duration: 0.102, bounce: 0.0 }), scene.motion.pref, .Fade, .None)
         let enter = if f.previous.id == next { f.previous } else { FieldRing { id: next } }
         f.previous = f.current
         f.current = enter

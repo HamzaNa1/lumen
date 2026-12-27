@@ -13,38 +13,20 @@ priv fn read(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { wire.Err
     std.sys.Fs.read_regular_bounded(path, 67108864) ?? { fail wire.internal("Cannot read $path") }
 }
 
-priv fn blood_pkg_dir(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { wire.Error } {
-    let lock = host.read("package.lock")?
-    let cache = host.env("BLOOD_PKG_CACHE")
-    if cache.is_empty() {
-        let home = host.env("HOME")
-        if home.is_empty() { home = host.env("USERPROFILE") }
-        cache = std.path.join(home, ".cache/blood/pkgs")
-    }
-    let matched = false
-    let target = "name: \"$name\""
-    for line in lock.split("\n") {
-        let t = line.trim()
-        if t == target { matched = true }
-        else if matched && t.starts_with("hash: \"blake3:") {
-            let h = t.strip_prefix("hash: \"blake3:") ?? ""
-            let clean = h.strip_suffix("\"") ?? h.clone()
-            let local_dir = std.path.join(".blood/pkgs", clean)
-            if host.exists(local_dir) { return local_dir }
-            let cached_dir = std.path.join(cache, clean)
-            if host.exists(cached_dir) { return cached_dir }
-        } else if t == "}" { matched = false }
-    }
-    fail wire.internal("Cannot locate fetched Blood package $name; run `blood pkg fetch`.")
+priv fn blood_pkg_dir(name: str) -> str needs { std.sys.Process } fails { wire.Error } {
+    let info = host.capture(["blood","pkg","info",name.clone(),"--json"])?
+    let dir = wire.text(info,"cache_path")
+    if dir.is_empty() { fail wire.internal("Cannot locate fetched Blood package $name. Run `blood pkg fetch`.") }
+    dir
 }
 
-priv fn ui_web_js_dir() -> str needs { std.sys.Env, std.sys.Fs } fails { wire.Error } {
+priv fn ui_web_js_dir() -> str needs { std.sys.Process, std.sys.Fs } fails { wire.Error } {
     let dir = std.path.join(blood_pkg_dir("ui.web")?, "js")
     if !host.exists(dir) { fail wire.internal("Cannot locate Blood ui.web JS assets.") }
     dir
 }
 
-priv fn bundle() needs { Hash, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
+priv fn bundle() needs { Hash, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
     std.sys.Fs.make_dir_all("$WEB/assets") ?? { fail wire.internal("Cannot create web output") }
     let code = asset("client", "wasm", read("out/client.wasm")?)?
     let icon = asset("lumen", "svg", read("apps/web/src/icon.svg")?)?
