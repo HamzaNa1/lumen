@@ -69,6 +69,6 @@ out/lumen-build ci quality
 
 Select individual scenarios or `suite/<name>`. The runner builds the affected binaries and clients first. Use `--no-build` to reuse current outputs. Browser tests need Node.js 24 and Playwright (`out/lumen-build setup test chromium`). Add `--trace` to capture a Playwright trace. Test artifacts go under `test-results/`.
 
-Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory.
+Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory. To check the server against the released Electron desktop on Linux, install MPV and libmpv, then run `xvfb-run -a out/lumen-build test server native downloads playback` with Xvfb and xauth installed.
 
 For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.

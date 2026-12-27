@@ -10,7 +10,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    name: Mixed desktop and browser playback
+    name: Native desktop compatibility
     strategy:
       fail-fast: false
       matrix:

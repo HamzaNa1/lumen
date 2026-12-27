@@ -4,7 +4,7 @@ priv struct DecodeRequest {
     generation: u64
     url: str
     pin: str
-    path: str
+    file: LocalFile
     select: player.Selection
     transfer: u64
     quality: str
@@ -120,13 +120,13 @@ priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.syn
     let cache = PlaybackCache {}
     loop {
         let request = commands.recv() ?? { break }
-        if request.url != cache.input.url || request.pin != cache.input.pin || request.path != cache.input.path {
+        if request.url != cache.input.url || request.pin != cache.input.pin || request.file.path != cache.input.file.path {
             cache = PlaybackCache {}
             cache.input.url = request.url.clone()
             cache.input.pin = request.pin.clone()
-            cache.input.path = request.path.clone()
+            cache.input.file = request.file.clone()
         }
-        if request.url.is_empty() && request.path.is_empty() { continue }
+        if request.url.is_empty() && request.file.path.is_empty() { continue }
         match try decode_source(request,mut cache,commands,output) {
             .Ok(_) => {}
             .Err(e) => {

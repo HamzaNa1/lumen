@@ -13,7 +13,7 @@ priv struct MediaInput {
     transfer: u64
     url: str
     pin: str
-    path: str
+    file: LocalFile = LocalFile {}
     size: u64 = 0
     network: i64 = 0
     revision: str = ""
@@ -30,15 +30,22 @@ priv fn check_size(mut input: MediaInput, total: u64, revision: str) fails { wir
 }
 
 priv fn read_disk(mut input: MediaInput, start: u64) -> Page needs { std.sys.Fs } fails { wire.Error } {
-    let fd = std.sys.Fs.open(input.path,.ReadNonBlockNoFollow) ?? { fail wire.bad("The download is unavailable.") }
+    let segment = input.file.segment
+    let base = if segment == 0 { 0u64 } else { start-start%segment }
+    let path = if segment == 0 { input.file.path.clone() }
+        else { std.path.join(input.file.path,client.segment_name((start/segment).to_i64())) }
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail wire.bad("The download is unavailable.") }
     defer std.sys.Fs.close_quiet(move fd)
     let info = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("Cannot read the download.") }
-    if info.kind != .File || start >= info.len { fail wire.bad("The download is incomplete.") }
-    check_size(mut input,info.len,"${info.modified.ns}")?
-    let n = std.num.min(info.len-start,BLOCK)
-    let bytes = std.sys.Fs.read_exact_at(fd,start,n) ?? { fail wire.bad("Cannot read the downloaded media.") }
+    let total = input.file.size
+    if info.kind != .File || start >= total || info.len != (if segment == 0 { total } else { std.num.min(segment,total-base) }) {
+        fail wire.bad("The download is incomplete.")
+    }
+    check_size(mut input,total,if segment == 0 { "${info.modified.ns}" } else { input.file.path.clone() })?
+    let n = std.num.min(total-start,BLOCK)
+    let bytes = std.sys.Fs.read_exact_at(fd,start-base,n) ?? { fail wire.bad("Cannot read the downloaded media.") }
     let after = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("The download was removed.") }
-    check_size(mut input,after.len,"${after.modified.ns}")?
+    if after.len != info.len || after.modified.ns != info.modified.ns { fail wire.bad("The download changed during playback.") }
     Page { offset: start, bytes: move bytes }
 }
 
@@ -72,7 +79,7 @@ priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransf
     for i in 0u64..input.pages.len() {
         if input.pages[i].offset == start { return i }
     }
-    let page = if input.path.is_empty() { read_network(mut input,start)? } else { read_disk(mut input,start)? }
+    let page = if input.file.path.is_empty() { read_network(mut input,start)? } else { read_disk(mut input,start)? }
     if input.pages.len() == INPUT_PAGES { let _ = input.pages.remove(0) ?? { fail wire.internal("Invalid read cache.") } }
     input.pages.push(move page)
     input.pages.len()-1

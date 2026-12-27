@@ -102,6 +102,9 @@ priv fn browser_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,s
 
 
 priv fn native_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,std.sys.Net,std.sys.Poll,std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
+    if lab.config.released_desktop && !host.file(std.path.join(lab.config.desktop,"workspace.blood")) {
+        return released_electron(mut d,mut lab,name)?
+    }
     match name {
         "accounts" => native_accounts(mut d, lab)?,
         "saved-servers" => native_routes_and_accounts(mut d, lab)?,

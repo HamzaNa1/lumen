@@ -33,7 +33,7 @@ priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRe
     if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(true) }
     let req = DecodeRequest {
         generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
-        path: if pl.converted { "" } else { pl.local_file.clone() }, select: pl.select,
+        file: if pl.converted { LocalFile {} } else { pl.local_file.clone() }, select: pl.select,
         transfer: pl.transfer, quality: pl.quality.clone()
     }
     if commands.try_send(move req) is .Ok(_) { pl.sent = pl.generation }

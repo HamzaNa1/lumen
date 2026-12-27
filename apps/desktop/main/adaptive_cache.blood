@@ -14,7 +14,7 @@ priv struct StoredPiece {
 }
 
 priv struct PlaybackCache {
-    input: MediaInput = MediaInput { url: "", pin: "", path: "", transfer: 0 }
+    input: MediaInput = MediaInput { url: "", pin: "", transfer: 0 }
     index: player.Movie = player.Movie.new(0)
     lanes: Vec<AdaptiveLane> = []
     pieces: Vec<StoredPiece> = []
