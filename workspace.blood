@@ -7,6 +7,7 @@ Workspace {
         "apps/web",
         "apps/web/worker",
         "benchmarks",
+        "benchmarks/decoders",
         "benchmarks/metrics",
         "packages/app",
         "packages/browser",

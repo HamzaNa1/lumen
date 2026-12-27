@@ -4,6 +4,7 @@ priv const BENCH_HELP:str = """
     Usage: lumen-build bench <benchmark> [arguments] [--no-build]
       scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
       startup | next-episode       measure desktop playback through a controlled network link
+      decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
       video-presentation           measure playback and presentation for generated or supplied clips
       cache                        compare cache profiles
       direct-play                  verify throughput, admission and cancellation
@@ -17,6 +18,13 @@ priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
     let rebuild = !args.contains("--no-build")
     let extras:Vec<str> = []
     for i in 2..args.len() { if args[i] != "--no-build" { extras.push(args[i].clone()) } }
+    if kind == "decoders" {
+        if rebuild { compile("decoders.main","out/lumen-decoders",false)? }
+        let argv:Vec<str> = [host.exe("out/lumen-decoders")]
+        argv.append_move(move extras)
+        host.run(argv)?
+        return
+    }
     if wire.one_of(kind,["scan","summarize","typecheck","test-runner"]) {
         if (kind == "scan" && !extras.is_empty()) || (kind == "summarize" && extras.len() != 3) { fail wire.bad(BENCH_HELP) }
         if rebuild {

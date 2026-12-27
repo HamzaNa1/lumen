@@ -72,3 +72,13 @@ Select individual scenarios or `suite/<name>`. The runner builds the affected bi
 Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory. To check the server against the released Electron desktop on Linux, install MPV and libmpv, then run `xvfb-run -a out/lumen-build test server native downloads playback` with Xvfb and xauth installed.
 
 For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.
+
+Run `out/lumen-build bench decoders` to benchmark every native video decoder without starting the desktop or server. Pass one or more names to select a subset. FFmpeg generates moving 3840×2160 clips at 30 FPS on first use and caches them in `out/decoder-fixtures`. H.263 uses 1920×1080 because its dimensions cannot represent 4K.
+
+```sh
+out/lumen-build bench decoders hevc
+out/lumen-build bench decoders h264 hevc av1 --frames 3 --no-build
+out/lumen-build bench decoders --list --no-build
+```
+
+Omit `--no-build` after code changes. Each run skips two warmup frames and times the next ten by default. Dec FPS measures the player through frame delivery. RGB FPS includes full-resolution color conversion in sequence. Neither measures window presentation, buffering or dropped frames.
