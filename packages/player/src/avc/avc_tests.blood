@@ -2,6 +2,10 @@ namespace player
 
 test "AVC sequence, picture and slice headers, including crop and lossless bypass" {
     provide { std.sys.Host } {
+        // Each trailing CABAC zero word is escaped, including the last one (H.264 §7.4.2).
+        let padded = rbsp([0x65u8,128,0,0,3,0,0,3])?
+        assert padded == [128u8,0,0,0,0]
+        assert (try rbsp([0x65u8,128,0,0,3,4])) is .Err(.Video)
         for name in ["playback","sdr-colors","playback-sync"] {
             let data = std.sys.Fs.read("tests/fixtures/$name.mp4")?
             let m = index(data)?
