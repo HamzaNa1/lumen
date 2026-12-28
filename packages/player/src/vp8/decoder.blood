@@ -81,11 +81,11 @@ priv fn vp_dc_skips(h: VpHeader, p: VpProbs) -> [VpDcSkip;128] {
             let range = 128+i
             let start = 1+(((range-1)*h.skip_prob.to_u64())>>8)
             range -= start
-            let bits = (range.to_u32().leading_zeros()-24).to_u64()
+            let bits = VP_SHIFT[range].to_u64()
             range <<= bits
             for prob in [h.intra_prob,p.y[0],p.uv[0]] {
                 range = 1+(((range-1)*prob.to_u64())>>8)
-                let shift = (range.to_u32().leading_zeros()-24).to_u64()
+                let shift = VP_SHIFT[range].to_u64()
                 range <<= shift
                 bits += shift
             }

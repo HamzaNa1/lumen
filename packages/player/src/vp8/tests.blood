@@ -1,5 +1,22 @@
 namespace player
 
+test "VP8 and VP9 normalize both sides of every boolean split" {
+    let source = [0u8;1]
+    for prob in 0u64..256 {
+        let split = 1+((254*prob)>>8)
+        for high in [false,true] {
+            let width = if high { 255-split } else { split }
+            let shift = width.to_u8().leading_zeros().to_u64()
+            let code = if high { split<<56 } else { (split<<56)-1 }
+            let r = BoolReader { data: source, value: code, count: 16 }
+            assert boolean(mut r,prob.to_u8())? == high
+            assert r.range == width<<shift && r.count == 16-shift.to_i64()
+            let rest = if high { 0u64 } else { code }
+            assert r.value == rest<<shift
+        }
+    }
+}
+
 test "VP8 vector filters match scalar rounding on both sides of a block edge" {
     for step in [1u64,8] {
         let across = 8/step

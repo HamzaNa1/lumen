@@ -50,19 +50,39 @@ priv fn vp_reader(data: [u8]) -> BoolReader fails { Error } {
     r
 }
 
+// The VP8 and VP9 boolean decoders normalize each nonempty subrange to 128..255.
+priv const VP_SHIFT: [u8;256] = [
+    8,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,
+    3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+]
+
 @inline(always)
 @overflow(wrap)
 priv fn boolean(mut r: BoolReader, prob: u8) -> bool fails { Error } {
     let split = 1u64+(((r.range-1u64)*prob.to_u64())>>8)
     let big = split << 56
-    let one = r.value >= big
+    let one = (r.value>>56) >= split
     if one {
         r.range -= split
         r.value -= big
     } else {
         r.range = split
     }
-    let shift = (r.range.to_u32().leading_zeros()-24).to_u64()
+    let shift = VP_SHIFT[r.range].to_u64()
     r.range <<= shift
     r.value <<= shift
     r.count -= shift.to_i64()
@@ -237,7 +257,7 @@ priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -
     let s0 = 0u64
     if eob {
         let end = 1+(((range-1)*probs[offset].to_u64())>>8)
-        if value < end<<56 {
+        if (value>>56) < end {
             let bits = (end.to_u32().leading_zeros()-24).to_u64()
             r.range = end<<bits
             r.value = value<<bits
@@ -246,14 +266,14 @@ priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -
             return VP_STOP
         }
         let tail = range-end
-        s0 = (tail.to_u32().leading_zeros()-24).to_u64()
+        s0 = VP_SHIFT[tail].to_u64()
         range = tail<<s0
         value = (value-(end<<56))<<s0
     }
     let zero = 1+(((range-1)*probs[offset+1].to_u64())>>8)
-    let nz = value >= zero<<56
+    let nz = (value>>56) >= zero
     let width = if nz { range-zero } else { zero }
-    let s1 = (width.to_u32().leading_zeros()-24).to_u64()
+    let s1 = VP_SHIFT[width].to_u64()
     let range1 = width<<s1
     let value1 = (value-(if nz { zero<<56 } else { 0u64 }))<<s1
     r.count -= (s0+s1).to_i64()
@@ -262,9 +282,9 @@ priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -
     if r.count < -8 { fail .Truncated }
     if nz {
         let one = 1+(((range1-1)*probs[offset+2].to_u64())>>8)
-        let large = value1 >= one<<56
+        let large = (value1>>56) >= one
         let size = if large { range1-one } else { one }
-        let s2 = (size.to_u32().leading_zeros()-24).to_u64()
+        let s2 = VP_SHIFT[size].to_u64()
         r.range = size<<s2
         r.value = (value1-(if large { one<<56 } else { 0u64 }))<<s2
         r.count -= s2.to_i64()
