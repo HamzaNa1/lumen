@@ -8,6 +8,25 @@ priv struct BoolReader {
     count: i64 = -8
 }
 
+@derive(Copy)
+priv struct BoolCursor {
+    range: u64 = 0
+    value: u64 = 0
+    pos: u64 = 0
+    count: i64 = 0
+}
+
+priv fn bool_cursor(r: BoolReader) -> BoolCursor {
+    BoolCursor { range: r.range, value: r.value, pos: r.pos, count: r.count }
+}
+
+priv fn bool_resume(mut r: BoolReader, c: BoolCursor) {
+    r.range = c.range
+    r.value = c.value
+    r.pos = c.pos
+    r.count = c.count
+}
+
 @overflow(wrap)
 priv fn vp_refill(mut r: BoolReader) {
     if r.count <= 24 && r.pos+4 <= r.data.len() {

@@ -75,7 +75,7 @@ priv fn a1_weighted(v: simd<i32,4>, u: simd<i32,4>, weight: i32, shift: i32) -> 
 }
 
 priv fn a1_combine(mut pixels: [i16], origin: u64, h: A1Header, info: VideoPlane, work: A1Buffers,
-    blend: u64, c: A1Cell, b: A1Region, residual: bool) {
+    blend: u64, c: A1Cell, b: A1Region) {
     let pair = c.refs[1] > 0
     let max = (1i64<<h.s.depth)-1
     let post = if h.s.depth == 12 { 2i64 } else { 4i64 }
@@ -95,10 +95,6 @@ priv fn a1_combine(mut pixels: [i16], origin: u64, h: A1Header, info: VideoPlane
                 hi = a1_weighted(hi,std.simd.i32x4.load_slice(work.second,pos+4),weight.to_i32(),shift)
             }
             let v = fir_clip(Sum8 { lo,hi },max.to_i32())
-            if residual {
-                v += std.simd.i16x8.load_slice(pixels,at+start)
-                v = std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(max.to_i16()),v))
-            }
             std.simd.i16x8.store_slice(v,mut pixels,at+start)
             start += 8
         }
@@ -106,7 +102,6 @@ priv fn a1_combine(mut pixels: [i16], origin: u64, h: A1Header, info: VideoPlane
             let i = y*b.w+x
             let v = work.first[i].to_i64()
             if pair { v = a1_round(weight*v+(16-weight)*work.second[i].to_i64(),4+post) }
-            if residual { v = std.num.clamp(v,0,max)+pixels[at+x].to_i64() }
             pixels[at+x] = std.num.clamp(v,0,max).to_i16()
         }
     }
@@ -121,7 +116,7 @@ priv fn a1_blend(mut f: A1Frame, mut work: A1Buffers, a: A1Block, c: A1Cell, b: 
     let w = std.num.min(info.stride-b.x,b.w)
     let height = std.num.min(info.rows-b.y,b.h)
     if !c.inter_intra && (!pair || a.blend >= 2) {
-        a1_combine(mut f.pic.pixels,0,h,info,work,a.blend,c,b,false)
+        a1_combine(mut f.pic.pixels,0,h,info,work,a.blend,c,b)
         return
     }
     if b.p == 0 {

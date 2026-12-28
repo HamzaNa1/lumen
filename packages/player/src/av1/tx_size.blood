@@ -1,9 +1,10 @@
 namespace player
 
-priv fn a1_set_tx(mut f: A1Frame, x: u64, y: u64, w: u64, h: u64, tx: u64) {
+priv fn a1_set_tx(mut f: A1Frame, a: A1Block, x: u64, y: u64, w: u64, h: u64, tx: u64) {
     let stride = f.pic.h.cols
+    let entry = (f.grid.blocks.len()-1).to_u32()|(a.uv_tx.to_u32()<<22)|(tx.to_u32()<<27)
     for j in y..std.num.min(y+h,f.pic.h.rows) {
-        for i in x..std.num.min(x+w,stride) { f.tx[j*stride+i] = tx.to_u8() }
+        for i in x..std.num.min(x+w,stride) { f.grid.entries[j*stride+i] = entry }
     }
 }
 
@@ -16,13 +17,13 @@ priv fn a1_read_tx(mut f: A1Frame, mut t: A1Tile, a: A1Block, x: u64, y: u64, tx
         let h = 64u64
         if y > t.top {
             let at = (y-1)*cols+x
-            let cell = f.cells[at]
-            w = if y == a.y && cell.skip && cell.inter { 4*A1_BW[cell.size.to_u64()] } else { A1_TW[f.tx[at].to_u64()] }
+            let cell = a1_cell(f.grid,at)
+            w = if y == a.y && cell.skip && cell.inter { 4*A1_BW[cell.size.to_u64()] } else { A1_TW[a1_luma_tx(f.grid,at)] }
         }
         if x > t.left {
             let at = y*cols+x-1
-            let cell = f.cells[at]
-            h = if x == a.x && cell.skip && cell.inter { 4*A1_BH[cell.size.to_u64()] } else { A1_TH[f.tx[at].to_u64()] }
+            let cell = a1_cell(f.grid,at)
+            h = if x == a.x && cell.skip && cell.inter { 4*A1_BH[cell.size.to_u64()] } else { A1_TH[a1_luma_tx(f.grid,at)] }
         }
         let max = A1_UP[A1_TX[a.size]]
         let ctx = 6*(4-max)+3*a1_num(A1_UP[tx] != max)+a1_num(w < A1_TW[tx])+a1_num(h < A1_TH[tx])
@@ -30,7 +31,7 @@ priv fn a1_read_tx(mut f: A1Frame, mut t: A1Tile, a: A1Block, x: u64, y: u64, tx
     }
     let width = A1_TW[tx]/4
     let height = A1_TH[tx]/4
-    if !split { a1_set_tx(mut f,x,y,width,height,tx); return }
+    if !split { a1_set_tx(mut f,a,x,y,width,height,tx); return }
     let sub = A1_SPLIT[tx]
     let sy = A1_TH[sub]/4
     let sx = A1_TW[sub]/4
@@ -56,11 +57,11 @@ priv fn a1_tx_size(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error 
             let at = a.y*cols+a.x
             let ctx = 0u64
             if a.top {
-                let w = if a.above.inter { 4*A1_BW[a.above.size.to_u64()] } else { A1_TW[f.tx[at-cols].to_u64()] }
+                let w = if a.above.inter { 4*A1_BW[a.above.size.to_u64()] } else { A1_TW[a1_luma_tx(f.grid,at-cols)] }
                 ctx += a1_num(w >= A1_TW[tx])
             }
             if a.left {
-                let h = if a.west.inter { 4*A1_BH[a.west.size.to_u64()] } else { A1_TH[f.tx[at-1].to_u64()] }
+                let h = if a.west.inter { 4*A1_BH[a.west.size.to_u64()] } else { A1_TH[a1_luma_tx(f.grid,at-1)] }
                 ctx += a1_num(h >= A1_TH[tx])
             }
             let up = A1_UP[tx]
@@ -70,5 +71,5 @@ priv fn a1_tx_size(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error 
         }
     }
     a.tx = tx
-    a1_set_tx(mut f,a.x,a.y,a.w,a.h,tx)
+    a1_set_tx(mut f,a,a.x,a.y,a.w,a.h,tx)
 }

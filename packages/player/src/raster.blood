@@ -34,6 +34,16 @@ priv fn raster(t: Track, deferred: bool) -> Raster fails { Error } {
     Raster { kind, w, h, depth: t.depth, colors: ColorOutput { container: t.signal, deferred } }
 }
 
+priv fn raw_planar_frame(r: Raster, sample: Sample, move bytes: Vec<u8>) -> Frame fails { Error } {
+    let n = r.w*r.h
+    let size = if bytes.is_empty() { sample.size.to_u64() } else { bytes.len() }
+    if size < n+n/2 { fail .Truncated }
+    let signal = video_signal(r.colors.container,1,1,2,false)
+    let offset = if bytes.is_empty() { sample.offset } else { 0u64 }
+    let resident = if bytes.is_empty() { size } else { 0u64 }
+    Frame { width: r.w, height: r.h, source: PlanarSource { signal, stride: r.w, rows: r.h, bytes: move bytes, offset, resident } }
+}
+
 priv fn raster_frame(mut r: Raster, data: [u8]) -> Frame fails { Error } {
     let w = r.w
     let h = r.h

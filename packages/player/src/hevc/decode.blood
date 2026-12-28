@@ -8,21 +8,21 @@ priv fn h_sao_params(mut c: Entropy, f: HFrame, s: HSequence, p: HParams, sh: HS
         if !sh.sao[yes(plane != 0)] { continue }
         let sao = HSao {}
         if plane == 2 { sao.kind = params[1].kind }
-        else if bin(mut c,HC_SAO_TYPE)? != 0 { sao.kind = 1+bypass(mut c)? }
+        else if bin(mut c,HC_SAO_TYPE)? != 0 { sao.kind = 1+bypass(mut c)?.to_u8() }
         if sao.kind == 0 { continue }
-        for i in 1u64..5 { sao.offset[i] = h_unary(mut c,(1i64<<(std.num.min(10i64,h_depth(s,plane))-5))-1)? }
+        for i in 1u64..5 { sao.offset[i] = h_unary(mut c,(1i64<<(std.num.min(10i64,h_depth(s,plane))-5))-1)?.to_i16() }
         if sao.kind == 1 {
             for i in 1u64..5 {
                 if sao.offset[i] != 0 && bypass(mut c)? != 0 { sao.offset[i] = -sao.offset[i] }
             }
-            sao.band = h_bypass(mut c,5)?
+            sao.band = h_bypass(mut c,5)?.to_u8()
         } else {
             sao.offset[3] = -sao.offset[3]
             sao.offset[4] = -sao.offset[4]
-            sao.edge = if plane == 2 { params[1].edge } else { h_bypass(mut c,2)? }
+            sao.edge = if plane == 2 { params[1].edge } else { h_bypass(mut c,2)?.to_u8() }
         }
         let shift = p.sao_shift[yes(plane != 0)]
-        for i in 1u64..5 { sao.offset[i] = sao.offset[i]<<shift }
+        for i in 1u64..5 { sao.offset[i] = sao.offset[i]<<shift.to_i16() }
         params[plane] = sao
     }
     params
@@ -77,7 +77,7 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
                     }
                     if sh.sao[0] || sh.sao[1] { block.sao = h_sao_params(mut c,f,s,p,sh,x,y)? }
                     f.blocks[addr.to_u64()] = block
-                    h_tree(mut c,mut f,decoder,sh,x,y,s.ctb)?
+                    h_tree(mut c,mut f,decoder,sh,x,y,s.ctb,|_| .None)?
                     f.count += 1
                     if p.wpp && col == left+1 { f.wave = c.state; f.wave_at = addr }
                     if terminate(mut c)? {
@@ -93,6 +93,7 @@ priv fn h_decode_slice(mut f: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8]) fa
 }
 
 priv fn h_retire(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, move pic: HPicture) {
+    if !pic.mv.is_empty() { decoder.pool.collocated = move pic.mv }
     release_samples(mut queued,pic.display_id,mut pic.yuv)
     recycle_wide(mut decoder.pool.yuv,move pic.yuv)
 }
@@ -206,8 +207,14 @@ priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) ->
     let need_yuv = h_base(s,h_planes(s))
     let buf = take_wide(mut decoder.pool.yuv,need_yuv)
     f.pic.yuv = move buf.samples
-    if use_wpp && buf.stride == s.width.to_u64() && buf.flat.len() == (s.cols*s.rows).to_u64() {
-        f.pic.flat = move buf.flat
+    if use_wpp {
+        let sh = units[0].sh
+        f.pic.alternating = decoder.colors.deferred && s.format == 1 && s.depth == s.chroma_depth && s.depth <= 12 &&
+            !s.pcm && !s.implicit_dpcm && sh.kind != 2
+    }
+    if use_wpp && buf.alternating == f.pic.alternating && buf.stride == h_surface_pitch(s,0,f.pic.alternating) &&
+        buf.flat.len() == (s.cols*s.rows).to_u64() {
+        f.pic.tags = move buf.flat
     }
     if tile_jobs.is_empty() && !use_wpp { h_clear_i16(mut f.pic.yuv,need_yuv) }
     if !tile_jobs.is_empty() {
@@ -243,7 +250,7 @@ priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) ->
     if f.pic.reference && f.pic.mv.is_empty() {
         f.pic.mv.reserve((((s.width+15)/16)*((s.height+15)/16)).to_u64())
         for j in 0i64..(s.height+15)/16 {
-            for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.vectors[f.cells[h_cell(s,i*16,j*16)].motion]) }
+            for i in 0i64..(s.width+15)/16 { f.pic.mv.push(f.vectors[h_motion_id(f.cells[h_cell(s,i*16,j*16)])]) }
         }
     }
     if !f.cells.is_empty() { decoder.pool.cells = move f.cells }

@@ -67,7 +67,8 @@ priv fn h_decode(mut decoder: Hevc, data: [u8], display: bool, mut queued: Vec<Q
         }
         if scaled.is_empty() && s.format < 2 && decoder.colors.deferred && !pic.yuv.is_empty() {
             let source = PlanarSource {
-                signal, stride: s.width.to_u64(), rows: s.height.to_u64(), flat: pic.flat.clone(),
+                signal, alternating: pic.alternating, stride: h_surface_pitch(s,0,pic.alternating), rows: s.height.to_u64(),
+                flat_block: 1u64<<s.ctb.to_u64(), flat: pic.tags.clone(),
                 left: s.left.to_u64(), top: s.top.to_u64()
             }
             if pic.reference && id != 0 {

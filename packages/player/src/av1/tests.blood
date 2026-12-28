@@ -66,16 +66,19 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
 
 test "parallel AV1 tiles join before filtering the shared edges and updating references" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["tiles","av1-rows"] {
+        for name in ["tiles","av1-rows","av1-tile-color"] {
             let data = std.sys.Fs.read("tests/fixtures/$name.webm")?
             let movie = index(data)?
             let t = movie.tracks[0]
             let d = a1_open(t.config)?
             let queue: Vec<QueuedFrame> = []
-            let four = name == "tiles"
-            let expected: Vec<u32> = if four { [
+            let four = name != "av1-rows"
+            let expected: Vec<u32> = if name == "tiles" { [
                 0x09821ac3,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151
-            ] } else { [
+            ] } else if name == "av1-tile-color" {
+                // Identical 4:2:0 keyframes with diagonal chroma edges in the right tile.
+                [0x8164f0f1u32,0x8164f0f1,0x8164f0f1,0x8164f0f1]
+            } else { [
                 0x68186444,0xdc47a300,0x48049161,0xaf8f4abd,0xb2412bbb,0x8b4940b7,
                 0xc3f1e1de,0x3c0dbc49,0xdb4469fb,0xb1ad1fcb,0x88be4783,0x3898f6c1,
                 0xb6ad888b,0xe54453d3,0x2824f4fa,0xb3b257a8,0xcdf8e740,0x0ac98ad2,
@@ -86,10 +89,32 @@ test "parallel AV1 tiles join before filtering the shared edges and updating ref
             assert t.samples.len() == expected.len()
             for i in 0u64..expected.len() {
                 let s = t.samples[i]
-                let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
+                let ahead = if i+1 < t.samples.len() {
+                    let next = t.samples[i+1]
+                    data[next.offset..next.offset+next.size.to_u64()]
+                } else { [] }
+                let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()],ahead)?
                 let picture = d.pictures[slot]
                 assert picture.h.nx*picture.h.ny == (if four { 4u64 } else { 2u64 })
                 assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+            }
+        }
+    }
+}
+
+test "AV1 sign runs match individual half bits across refills" {
+    let bytes = [0x9bu8,0x24,0xa8,0x12]
+    for i in 128u64..256 {
+        let range = (i<<8)+8
+        for n in [5u64,9,16] {
+            for v in [0u64,range/2-1,range/2,range-1] {
+                let single = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: (v<<48)|(5u64<<45) }
+                let batch = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: single.value }
+                let expected = 0u32
+                for _ in 0u64..n { expected = (expected<<1)|a1_num(a1_half_bit(mut single)?).to_u32() }
+                assert a1_signs(mut batch,n)? == expected
+                assert batch.value == single.value && batch.range == single.range
+                assert batch.left == single.left && batch.pos == single.pos
             }
         }
     }

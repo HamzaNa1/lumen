@@ -12,12 +12,12 @@ priv fn n9_shape(mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, log: u64) -> 
     let side = false
     if y > 0 {
         for j in x..std.num.min(t.right,x+n) {
-            if t.grid[(y-1)*t.h.cols+j].wl.to_u64() <= log { top = true; break }
+            if n9_cell(t.grid,(y-1)*t.h.cols+j).wl.to_u64() <= log { top = true; break }
         }
     }
     if x > t.left {
         for i in y..std.num.min(t.h.rows,y+n) {
-            if t.grid[i*t.h.cols+x-1].hl.to_u64() <= log { side = true; break }
+            if n9_cell(t.grid,i*t.h.cols+x-1).hl.to_u64() <= log { side = true; break }
         }
     }
     let base = 3*(4*log+2*n9_num(side)+n9_num(top))
@@ -96,16 +96,16 @@ priv struct N9Pos {
     left: bool
 }
 
-priv fn n9_segment(d: Vp9, h: N9Header, mut r: BoolReader, loc: N9Pos, mut c: N9Cell, context: u64) fails { Error } {
+priv fn n9_segment(d: Vp9, t: N9Tile, h: N9Header, mut r: BoolReader, loc: N9Pos, mut c: N9Cell, context: u64) fails { Error } {
     if !h.segments { return }
     if !h.intra && h.temporal { c.predicted = boolean(mut r,h.tree[7+context])? }
     if h.update_map && !c.predicted {
         let i = 0u64
         for _ in 0u64..3 { i = 2*i+1+n9_num(boolean(mut r,h.tree[i])?) }
         c.segment = (i-7).to_u8()
-    } else if !h.intra && d.format.width == h.format.width && d.format.height == h.format.height && !d.previous.is_empty() {
+    } else if !h.intra && d.format.width == h.format.width && d.format.height == h.format.height && (!d.previous.ids.is_empty() || !d.columns.is_empty()) {
         let id = 7u8
-        for j in loc.y..loc.end_y { for i in loc.x..loc.end_x { id = std.num.min(id,d.previous[j*h.cols+i].segment) } }
+        for j in loc.y..loc.end_y { for i in loc.x..loc.end_x { id = std.num.min(id,n9_colocated(d,t,i,j).segment) } }
         c.segment = id
     }
 }
@@ -115,10 +115,10 @@ priv fn n9_block(d: Vp9, mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, wl: u
     let loc = N9Pos { x, y, end_x: std.num.min(t.right,x+std.num.max(1u64,(1u64<<wl)>>1)),
         end_y: std.num.min(h.rows,y+std.num.max(1u64,(1u64<<hl)>>1)), above: y != 0, left: x != t.left }
     let at = y*h.cols+x
-    let above = if loc.above { t.grid[at-h.cols] } else { N9Cell {} }
-    let left = if loc.left { t.grid[at-1] } else { N9Cell {} }
+    let above = if loc.above { n9_cell(t.grid,at-h.cols) } else { N9Cell {} }
+    let left = if loc.left { n9_cell(t.grid,at-1) } else { N9Cell {} }
     let c = N9Cell { wl: wl.to_u8(), hl: hl.to_u8() }
-    n9_segment(d,h,mut r,loc,mut c,n9_num(above.predicted)+n9_num(left.predicted))?
+    n9_segment(d,t,h,mut r,loc,mut c,n9_num(above.predicted)+n9_num(left.predicted))?
     let mask = if h.segments { h.features.mask[c.segment.to_u64()] } else { 0u8 }
     c.skip = mask&8 != 0 || n9_bit(mut r,mut t.p,N9_SKIP+n9_num(above.skip)+n9_num(left.skip))?
     let inter = false
@@ -139,5 +139,8 @@ priv fn n9_block(d: Vp9, mut t: N9Tile, mut r: BoolReader, x: u64, y: u64, wl: u
     else { n9_intra_modes(mut r,mut t.p,h.intra,above,left,mut c)? }
     let nonzero = n9_residual(d,mut t,mut r,loc,mut c)?
     if inter && max_tx > 0 && !nonzero { c.skip = true }
-    for j in y..loc.end_y { for i in x..loc.end_x { t.grid[j*h.cols+i] = c } }
+    c.level = n9_level(h,c).to_u8()
+    let index = t.grid.cells.len().to_u32()
+    t.grid.cells.push(c)
+    for j in y..loc.end_y { for i in x..loc.end_x { t.grid.ids[j*h.cols+i] = index } }
 }

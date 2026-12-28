@@ -8,7 +8,7 @@ priv struct AvcSlice {
 
 priv struct SliceRows {
     pic: Picture
-    meta: Vec<Mb> = [Mb {}]
+    meta: AvcMetadata = AvcMetadata {}
 }
 
 priv fn avc_picture_pooled(avc: Avc, mut pool: Vec<VideoBuffer>, header: Slice, count: u64, joined: bool) -> Picture {
@@ -43,13 +43,13 @@ priv fn avc_slice_rows_pooled(avc: Avc, mut pool: Vec<VideoBuffer>, slices: [Avc
     let origin = slices[start].header.first.to_u64()
     let end = if limit == slices.len() { (s.mbw*s.mbh).to_u64() } else { slices[limit].header.first.to_u64() }
     let out = SliceRows { pic: avc_picture_pooled(avc,mut pool,slices[0].header,end-origin,false) }
-    out.meta.reserve(end-origin)
+    out.meta.ids.reserve(end-origin)
     for i in start..limit {
         let input = slices[i]
         let b = Bits { data: input.bytes, pos: input.pos }
         decode_slice(mut out.pic,mut out.meta,avc,input.header,b,origin,end-origin)?
     }
-    if out.meta.len()-1 != end-origin { fail .Truncated }
+    if out.meta.ids.len()-1 != end-origin { fail .Truncated }
     move out
 }
 
@@ -59,16 +59,18 @@ priv fn avc_slice_rows(avc: Avc, slices: [AvcSlice], start: u64, limit: u64) -> 
 }
 
 priv fn merge_slice_rows(mut dst: SliceRows, move part: SliceRows, color: AvcColor, size: u64) {
-    let first = dst.meta.len()-1
-    let count = part.meta.len()-1
+    let first = dst.meta.ids.len()-1
+    let count = part.meta.ids.len()-1
     let base = dst.pic.mv.pairs.len().to_u32()<<1
     for entry in part.pic.mv.offsets { dst.pic.mv.offsets.push(base+entry) }
     dst.pic.mv.pairs.append_move(move part.pic.mv.pairs)
     dst.pic.fields.append_move(move part.pic.fields)
+    let shift = (dst.meta.items.len()-1).to_u32()<<1
+    for i in 1u64..part.meta.ids.len() { dst.meta.ids.push(shift+part.meta.ids[i]) }
     let sentinel = true
-    for mb in move part.meta {
+    for mb in move part.meta.items {
         if sentinel { sentinel = false; continue }
-        dst.meta.push(move mb)
+        dst.meta.items.push(move mb)
     }
     let from = 0u64
     let to = 0u64
@@ -96,7 +98,7 @@ priv fn avc_slices(avc: Avc, mut pool: Vec<VideoBuffer>, slices: [AvcSlice]) -> 
     let ids = [0u64,1,2,3]
     let parts = std.tasks.par_map(ids[..workers],|i| try avc_slice_rows(avc,slices,cut[i],cut[i+1]))
     let result = SliceRows { pic: avc_picture_pooled(avc,mut pool,slices[0].header,count,true) }
-    result.meta.reserve(count)
+    result.meta.ids.reserve(count)
     for part in move parts {
         match move part {
             .Ok(rows) => merge_slice_rows(mut result,move rows,avc.config.pps.color,count)

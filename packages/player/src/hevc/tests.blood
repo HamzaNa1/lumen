@@ -123,16 +123,16 @@ test "HEVC deferred rendering with recycled YUV and RGB buffers matches direct o
         let direct = Playback.open(index(data)?,Selection {})?
         let deferred = Playback.open_deferred(index(data)?,Selection {})?
         let renderer = VideoRenderer.new()
-        let free_rgb: Vec<u8> = []
+        let free_rgb = RgbBuffer {}
         for _ in 0u64..12 {
             let expected = present(mut direct,data)?
             let got = present(mut deferred,data)?
-            let rgb_in = std.mem.replace(mut free_rgb,[])
+            let rgb_in = std.mem.replace(mut free_rgb,RgbBuffer {})
             let spent = renderer.render_reusing(mut got.frame,0,0,move rgb_in)
             if !spent.is_empty() { deferred.recycle_samples(move spent) }
             assert got.frame.width == expected.frame.width && got.frame.height == expected.frame.height
             assert std.hash.crc32(got.frame.pixels) == std.hash.crc32(expected.frame.pixels)
-            free_rgb = std.mem.replace(mut got.frame.pixels,[])
+            free_rgb = got.frame.take_rgb()
         }
     }
 }
@@ -173,11 +173,30 @@ test "HEVC tile job builder partitions multi-tile and multi-slice frames safely"
     assert h_build_tile_jobs(s,p_plain,misaligned).is_empty()
 }
 
+test "HEVC significance runs use the scalar context for each position in all three scan orders" {
+    for scan in 0u64..3 {
+        for pc in 0u64..5 {
+            let log = if pc == 4 { 2u64 } else { 3u64 }
+            let origin = if log == 2 { HC_SIG } else if scan == 0 { HC_SIG+9 } else { HC_SIG+15 }
+            for i in 1u64..16 {
+                let point = H_SCAN_SUB[scan][i].to_u64()
+                let expected = h_sig_context(pc,point&3,point>>2,log,scan,true)
+                assert origin+((H_SIG_STEPS[pc][scan]>>(4*i))&15) == expected
+            }
+        }
+    }
+}
+
 test "grouped CABAC bypass reads preserve the arithmetic offset across refills and stop at the last bit" {
     let data: [u8;16] = [0x73,0x55,0xba,0x04,0xff,0x21,0xad,0x8c,0x35,0x8b,0x7d,0xc0,0x11,0xfe,0x42,0x91]
-    for width in 1u64..17 {
+    for width in 1u64..49 {
         let c = Entropy { b: Bits { data }, cabac: true, range: 367 }
         cabac_start(mut c)?
+        let grouped = Entropy { b: Bits { data }, cabac: true, range: c.range }
+        cabac_start(mut grouped)?
+        cabac_refill(mut grouped,width)?
+        let quotient = grouped.offset.to_u64()/grouped.range.to_u64()
+        h_commit_bypass(mut grouped,quotient,width)
         let b = Bits { data }
         let offset = bits(mut b,9)?
         while b.pos+width <= data.len()*8 {
@@ -190,7 +209,44 @@ test "grouped CABAC bypass reads preserve the arithmetic offset across refills a
             assert h_bypass(mut c,width.to_i64())? == code
             assert c.offset>>48 == offset
             assert c.b.pos-c.avail == b.pos
+            if b.pos == width+9 {
+                assert (quotient>>(48-width)).to_i64() == code
+                assert grouped.offset>>48 == offset
+                assert grouped.b.pos-grouped.avail == b.pos
+            }
         }
         assert (try h_bypass(mut c,width.to_i64())) is .Err(.Truncated)
+    }
+}
+
+test "HEVC skip and merge shortcut commits only complete CABAC intervals" {
+    let split = HC_SPLIT+1
+    let skip = HC_SKIP+2
+    let data: [u8;1] = [0]
+    for range in [256i64,371i64,510i64] {
+        let scalar = Entropy { b: Bits { data }, cabac: true, range, avail: 16 }
+        scalar.state[split] = 20
+        scalar.state[skip] = 7
+        scalar.state[HC_MERGE_IDX] = 42
+        let initial = scalar.state
+        assert bin(mut scalar,split)? == 0
+        assert bin(mut scalar,skip)? == 1
+        assert bin(mut scalar,HC_MERGE_IDX)? == 0
+        let used = 16-scalar.avail
+        let end = scalar.range<<(48-used.to_i64())
+        for offset in [end-1,end] {
+            for avail in [0u64,used] {
+                let c = Entropy { b: Bits { data }, cabac: true, range, avail, offset, state: initial }
+                if offset < end && avail == used {
+                    assert h_skip_merge(mut c,split,skip)
+                    assert c.range == scalar.range && c.offset == offset<<used.to_i64()
+                    assert c.avail == 0 && c.state == scalar.state
+                } else {
+                    assert !h_skip_merge(mut c,split,skip)
+                    assert c.range == range && c.offset == offset
+                    assert c.avail == avail && c.state == initial
+                }
+            }
+        }
     }
 }

@@ -59,7 +59,7 @@ pub struct NativePlayer {
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()
     priv caption_images: Vec<ui.ImageId> = []
-    priv recycled_rgb: Vec<Vec<u8>> = []
+    priv recycled_rgb: Vec<player.RgbBuffer> = []
     audio_codec: str = ""
     video_codec: str = ""
     caption: str = ""

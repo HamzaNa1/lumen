@@ -49,7 +49,7 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
 // Decode the next picture while this one is converted to display RGB and scaled.
 priv fn texture_worker(
     input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
-    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<Vec<u8>>
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
 ) needs { std.tasks.Tasks, std.sys.Fs } {
     let target = VideoTarget {}
     let renderer = player.VideoRenderer.new()
@@ -62,7 +62,7 @@ priv fn texture_worker(
         if msg.generation != generation { captions.reset(); generation = msg.generation }
         let event = match move msg.event {
             .Decoded { chunk, network } => {
-                let rgb_buf = match free_rgb.try_recv() { .Ok(b) => move b, .Err(_) => [] }
+                let rgb_buf = match free_rgb.try_recv() { .Ok(b) => move b, .Err(_) => player.RgbBuffer.empty() }
                 let spent = renderer.render_reusing(mut chunk.frame,target.width,target.height,move rgb_buf)
                 if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
                 provide { SystemCaptionFonts } { captions.render(mut chunk,target.width,target.height) }
@@ -104,7 +104,7 @@ priv fn play_source(
             }
             .Read { sample } => {
                 let data = read_range(mut source,sample.offset,sample.size.to_u64())?
-                playback.supply(data) catch { e => fail playback_error(e) }
+                playback.supply_owned(move data) catch { e => fail playback_error(e) }
             }
             .Present { chunk } => {
                 if !send_chunk(request,move chunk,source.network,output) { return }

@@ -1,0 +1,59 @@
+namespace player
+
+priv struct A1Plan {
+    slots: [u64;8]
+    frame: A1Frame
+}
+
+// Entropy decoding needs the previous probability tables, segments and motion field.
+// Reconstruction reads its pixels. Move the two sets of buffers independently.
+priv fn a1_metadata(mut pic: A1Picture) -> A1Picture {
+    A1Picture {
+        h: pic.h, planes: pic.planes, grain: pic.grain,
+        cdf: std.mem.replace(mut pic.cdf,[]),
+        segments: std.mem.replace(mut pic.segments,[]),
+        field: std.mem.replace(mut pic.field,[])
+    }
+}
+
+priv fn a1_join_picture(mut pic: A1Picture, move metadata: A1Picture) {
+    pic.cdf = move metadata.cdf
+    pic.segments = move metadata.segments
+    pic.field = move metadata.field
+}
+
+priv fn a1_decode_ahead(mut d: Av1, mut f: A1Frame, mut pool: Vec<VideoBuffer>, packet: [u8]) needs { std.tasks.Tasks } fails { Error } {
+    let refresh = a1_refresh(d,f.pic.h)
+    let next = Av1 { s: d.s, slots: refresh.slots, pool_frames: std.mem.replace(mut d.pool_frames,[]) }
+    for i in 0u64..d.pictures.len() {
+        if i == refresh.slot { next.pictures.push(a1_metadata(mut f.pic)) }
+        else { next.pictures.push(a1_metadata(mut d.pictures[i])) }
+    }
+    if refresh.slot == d.pictures.len() { next.pictures.push(a1_metadata(mut f.pic)) }
+    let pending = std.sync.Channel.new<Av1>(1)
+    let _ = pending.send(move next)
+    let error: Option<Error> = .None
+    scope {
+        let parse = fork {
+            let state = pending.recv() ?? Av1 {}
+            let pos = 0u64
+            let visible = 9u64
+            if (try a1_parse(mut state,packet,mut pos,mut visible,true)) is .Ok(.Some(frame)) {
+                state.ready.push(A1Plan { slots: state.slots, frame: move frame })
+            }
+            state
+        }
+        if (try a1_finish(d,mut f,mut pool)) is .Err(e) { error = .Some(e) }
+        let state = std.tasks.Task.join_ok(move parse)
+        d.pool_frames = move state.pool_frames
+        d.ready = move state.ready
+        let i = 0u64
+        for metadata in move state.pictures {
+            if i == refresh.slot { a1_join_picture(mut f.pic,move metadata) }
+            else { a1_join_picture(mut d.pictures[i],move metadata) }
+            i += 1
+        }
+    }
+    std.sync.Channel.release(move pending)
+    if error is .Some(e) { fail e }
+}

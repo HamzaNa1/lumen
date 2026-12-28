@@ -84,7 +84,7 @@ priv fn next_picture(mut p: player.Playback, data: [u8]) -> player.Frame needs {
     loop {
         match p.advance()? {
             .Index { offset, size } => p.supply(data[offset..offset+size])?
-            .Read { sample } => p.supply(data[sample.offset..sample.offset+sample.size.to_u64()])?
+            .Read { sample } => p.supply_file(sample,data)?
             .Present { chunk } => { if chunk.frame.width > 0 { return move chunk.frame } }
             .End => fail .Truncated
         }
@@ -95,7 +95,7 @@ priv fn measure(c: Clip, data: [u8], frames: u64) needs { std.tasks.Tasks, std.s
     let playback = player.Playback.open_deferred(player.index(data)?,player.Selection {})?
     if (playback.frame_rate-30.0).abs() > 0.1 { fail .Malformed }
     let renderer = player.VideoRenderer.new()
-    let rgb: Vec<u8> = []
+    let rgb = player.RgbBuffer.empty()
     let decode = 0u64
     let render = 0u64
     for i in 0u64..frames+WARMUP {
@@ -104,10 +104,10 @@ priv fn measure(c: Clip, data: [u8], frames: u64) needs { std.tasks.Tasks, std.s
         let decoded = std.sys.Clock.now()
         if frame.width != c.width || frame.height != c.height { fail .Video }
         // A zero viewport keeps full-resolution RGB and avoids preparing a scaled window texture.
-        let samples = renderer.render_reusing(mut frame,0,0,move rgb)
+        let samples = renderer.render_file(mut frame,0,0,move rgb,data)?
         playback.recycle_samples(move samples)
-        if frame.pixels.len() != c.width*c.height*4 { fail .Video }
-        rgb = move frame.pixels
+        if frame.rgba().len() != c.width*c.height*4 { fail .Video }
+        rgb = frame.take_rgb()
         if i >= WARMUP {
             decode += decoded-start
             render += std.sys.Clock.now()-decoded

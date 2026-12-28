@@ -11,7 +11,7 @@ priv fn a1_save_motion(mut f: A1Frame) needs { std.tasks.Tasks } {
     if h.intra || !h.s.temporal || h.refresh == 0 { return }
     let stride = h.cols/2
     f.pic.field = Vec.filled(stride*(h.rows/2),A1Field {})
-    let cells = f.cells.view_of()
+    let grid = f.grid
     let spans = [0i16;8]
     for r in 1u64..8 {
         if h.distance[r] < 0 { spans[r] = a1_dist(h.hint,h.hints[r],h.s.order).to_i16() }
@@ -19,7 +19,7 @@ priv fn a1_save_motion(mut f: A1Frame) needs { std.tasks.Tasks } {
     std.tasks.par_for_chunks_mut<A1Field>(mut f.pic.field,stride,|y, mut row| {
         let start = (2*y+1)*h.cols+1
         for x in 0u64..stride {
-            let c = cells[start+2*x]
+            let c = a1_cell(grid,start+2*x)
             for i in 0u64..2 {
                 let r = c.refs[i].to_u64()
                 if r == 0 || h.distance[r] >= 0 { continue }
@@ -75,6 +75,12 @@ priv fn a1_motion_field(d: Av1, h: A1Header, mut t: A1Tile) {
             for x in x0..x1 {
                 let sample = pic.field[y*stride+x]
                 if sample.span <= 0 || sample.span > 31 { continue }
+                if sample.mv.x == 0 && sample.mv.y == 0 {
+                    if x >= left && x < right && y >= top && y < bottom {
+                        t.projected[(y-top)*(right-left)+x-left] = sample
+                    }
+                    continue
+                }
                 let v = a1_project(sample,delta)
                 let px = x.to_i64()+sign*(v.x.to_i64()/64)
                 let py = y.to_i64()+sign*(v.y.to_i64()/64)
@@ -99,7 +105,7 @@ priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x:
     let close = true
     for i in 0u64..1+a1_num(a.cell.refs[1] > 0) {
         let delta = a1_dist(h.hint,h.hints[a.cell.refs[i].to_u64()],h.s.order)
-        let v = a1_low(h,a1_project(source,delta))
+        let v = if source.mv.x == 0 && source.mv.y == 0 { MotionVector {} } else { a1_low(h,a1_project(source,delta)) }
         if (v.x.to_i64()-s.global[i].x.to_i64()).abs() >= 16 || (v.y.to_i64()-s.global[i].y.to_i64()).abs() >= 16 {
             close = false
         }

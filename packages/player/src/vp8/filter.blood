@@ -97,37 +97,37 @@ priv fn vp_signed8(v: simd<i16,8>) -> simd<i16,8> {
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_read_edge(pix: [u8], across: u64, at: u64) -> simd<i16,8> {
-    if across == 1 { return vp_load8(pix,at) }
-    std.simd.i16x8.from_array([pix[at].to_i16(),pix[at+across].to_i16(),pix[at+2*across].to_i16(),pix[at+3*across].to_i16(),
-        pix[at+4*across].to_i16(),pix[at+5*across].to_i16(),pix[at+6*across].to_i16(),pix[at+7*across].to_i16()])
+priv fn vp_read_pair(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>) {
+    if across == 1 { return (vp_load8(pix,at),vp_load8(pix,at+step)) }
+    let values = [0i16;8]
+    for k in 0u64..8 { values[k] = std.bytes.load_u16_le(pix,at+k*across).to_i16() }
+    let bits = std.simd.i16x8.from_array(values)
+    let mask = std.simd.i16x8.splat(255)
+    (bits&mask,(bits>>std.simd.i16x8.splat(8))&mask)
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn vp_write_edge(mut pix: [u8], across: u64, at: u64, v: simd<i16,8>) {
     if across == 1 { vp_store8(mut pix,at,v); return }
-    let a = std.simd.i16x8.to_array(std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(255),v)))
+    let a = std.simd.i16x8.to_array(vp_clip8(v))
     for k in 0u64..8 { pix[at+k*across] = a[k].to_u8() }
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, inner: i32, threshold: i32, mb: bool) {
-    let p0 = vp_read_edge(pix,across,at-step)
-    let q0 = vp_read_edge(pix,across,at)
-    let p1 = vp_read_edge(pix,across,at-2*step)
-    let q1 = vp_read_edge(pix,across,at+step)
+    let (p1,p0) = vp_read_pair(pix,at-2*step,step,across)
+    let (q0,q1) = vp_read_pair(pix,at,step,across)
+    if !std.simd.boolx8.any((p0 != q0)|(p1 != q1)) { return }
     let one = std.simd.i16x8.splat(1)
     let two = std.simd.i16x8.splat(2)
     let three = std.simd.i16x8.splat(3)
     let zero = std.simd.i16x8.splat(0)
     let allowed = two*vp_diff8(p0,q0)+(vp_diff8(p1,q1)>>one) <= std.simd.i16x8.splat(limit.to_i16())
     if !std.simd.boolx8.any(allowed) { return }
-    let p2 = vp_read_edge(pix,across,at-3*step)
-    let q2 = vp_read_edge(pix,across,at+2*step)
-    let p3 = vp_read_edge(pix,across,at-4*step)
-    let q3 = vp_read_edge(pix,across,at+3*step)
+    let (p3,p2) = vp_read_pair(pix,at-4*step,step,across)
+    let (q2,q3) = vp_read_pair(pix,at+2*step,step,across)
     let var = std.simd.i16x8.max(vp_diff8(p1,p0),vp_diff8(q0,q1))
     let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
         std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))
@@ -137,6 +137,7 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
     let side = vp_signed8(p1-q1)
     let extra = if mb { side } else { std.simd.i16x8.select(high,side,zero) }
     let delta = std.simd.i16x8.select(pass,vp_signed8(extra+three*(q0-p0)),zero)
+    if !std.simd.boolx8.any(delta != zero) { return }
     let a = vp_signed8(delta+std.simd.i16x8.splat(4))>>three
     let b = vp_signed8(delta+three)>>three
     let c = zero
@@ -152,21 +153,39 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
         vp_write_edge(mut pix,across,at-3*step,p2+e)
         vp_write_edge(mut pix,across,at+2*step,q2-e)
     } else { c = std.simd.i16x8.select(high,zero,(a+one)>>one) }
-    vp_write_edge(mut pix,across,at-2*step,p1+c)
-    vp_write_edge(mut pix,across,at-step,p0+b)
-    vp_write_edge(mut pix,across,at,q0-a)
-    vp_write_edge(mut pix,across,at+step,q1-c)
+    if across == 1 {
+        vp_store8(mut pix,at-2*step,p1+c)
+        vp_store8(mut pix,at-step,p0+b)
+        vp_store8(mut pix,at,q0-a)
+        vp_store8(mut pix,at+step,q1-c)
+        return
+    }
+    let shift = std.simd.i16x8.splat(8)
+    let lo = std.simd.i16x8.to_array(vp_clip8(p1+c)|(vp_clip8(p0+b)<<shift))
+    let hi = std.simd.i16x8.to_array(vp_clip8(q0-a)|(vp_clip8(q1-c)<<shift))
+    for j in 0u64..8 {
+        std.bytes.store_u32_le_slice(mut pix,at-2+j*across,lo[j].to_u16().to_u32()|(hi[j].to_u32()<<16))
+    }
 }
 
 @overflow(wrap)
 priv fn vp_filter_top(mut pix: [u8], mut top: [u8], x: u64, stride: u64, n: u64,
     limit: i32, inner: i32, threshold: i32, simple: bool) {
+    for j in 0u64..n/8 {
+        let i = x+j*8
+        if std.bytes.load_u64_le(top,3*stride+i) != std.bytes.load_u64_le(pix,i) ||
+            std.bytes.load_u64_le(top,2*stride+i) != std.bytes.load_u64_le(pix,i+stride) { break }
+    } else { return }
     let patch = [0u8;128]
     for k in 0u64..4 {
         copy_motion_row(mut patch,k*n,top,k*stride+x,n)
         copy_motion_row(mut patch,(k+4)*n,pix,k*stride+x,n)
     }
-    for i in 0u64..n { vp_filter_line(mut patch,4*n+i,n,limit,inner,threshold,true,simple) }
+    if !simple {
+        for j in 0u64..n/8 { vp_filter8(mut patch,4*n+8*j,n,1,limit,inner,threshold,true) }
+    } else {
+        for i in 0u64..n { vp_filter_line(mut patch,4*n+i,n,limit,inner,threshold,true,simple) }
+    }
     for k in 0u64..3 {
         copy_motion_row(mut top,(k+1)*stride+x,patch,(k+1)*n,n)
         copy_motion_row(mut pix,k*stride+x,patch,(k+4)*n,n)
@@ -247,24 +266,17 @@ priv struct VpStrip {
 
 priv const VP_STEP: u64 = 12
 
-@inline
-@overflow(wrap)
-priv fn vp_front(g: u64, row: u64, w: u64) -> u64 {
-    let edge = g*VP_STEP
-    if edge < row { 0u64 } else { std.num.min(edge-row,w) }
-}
-
 @overflow(wrap)
 priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, plane: u64, n: u64,
     y: u64, at: u64, i: u64, edges: [std.sync.Channel<VpBoundary>], complete: std.sync.Channel<VpStrip>, cache: [u8]) {
     let stride = w*n
     let height = band.len()/(n*stride)
     let top = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride*4,0u8) }
-    let first = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride*(n+1),0u8) }
-    if y > 0 { copy_motion_span(mut first,stride,band,0,n*stride) }
+    let first = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride,0u8) }
     let start = (plane*rows+y)*w
     let reuse = if cache.len() == 3*w*rows { cache[start..start+height*w] } else { [] }
-    let colors = Vec.filled(height*w,0u8)
+    // Prefix each band with the unfiltered colors from its upper neighbor.
+    let colors = Vec.filled((height+1)*w,0u8)
     let filters = work.filters[y*w..(y+height)*w].to_vec()
     let active = h.level != 0 && h.version < 2 && (!h.simple || plane == 0)
     let below = y+height
@@ -272,86 +284,56 @@ priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, pl
     for g in initial..(w+below+2+VP_STEP-1)/VP_STEP {
         if y != 0 && g*VP_STEP < w+y+2 {
             if (try edges[i-1].recv()) is .Ok(edge) {
-                let x = vp_front(g,y-1,w)*n
-                copy_motion_span(mut first,x,edge.raw,0,edge.raw.len())
-                let off = vp_front(g,y+2,w)*n
+                let x = wave_front(VP_STEP,g,y-1,w)*n
+                let size = edge.raw.len()/(n+1)
+                copy_motion_span(mut first,x,edge.raw,0,size*n)
+                colors.copy_from_slice(x/n,edge.raw,size*n,size)
+                let off = wave_front(VP_STEP,g,y+2,w)*n
                 let span = edge.pixels.len()/4
                 for k in 0u64..4 { copy_motion_span(mut top,k*stride+off,edge.pixels,k*span,span) }
             }
         }
         for r in 0u64..height {
-            let lo = vp_front(g,y+r,w)
-            let hi = vp_front(g+1,y+r,w)
+            let lo = wave_front(VP_STEP,g,y+r,w)
+            let hi = wave_front(VP_STEP,g+1,y+r,w)
             if lo == hi { continue }
-            if r == 0 && y > 0 {
-                vp_predict_row(mut first,work,w,rows,plane,n,y,r,stride,lo,hi,mut filters,mut colors,reuse)
-                for k in 0u64..n { copy_motion_span(mut band,k*stride+lo*n,first,(k+1)*stride+lo*n,(hi-lo)*n) }
-            } else {
-                vp_predict_row(mut band,work,w,rows,plane,n,y+r,r,r*n*stride,lo,hi,mut filters,mut colors,reuse)
-            }
+            vp_predict_row(mut band,work,w,rows,plane,n,y+r,r,r*n*stride,lo,hi,mut filters,mut colors,reuse,first)
         }
         let send = below < rows && g >= (below-1)/VP_STEP
         let raw: Vec<u8> = []
         if send {
             let left = band.len()-stride
-            raw = band[left+vp_front(g,below-1,w)*n..left+vp_front(g+1,below-1,w)*n].to_vec()
+            let begin = wave_front(VP_STEP,g,below-1,w)
+            let size = wave_front(VP_STEP,g+1,below-1,w)-begin
+            raw = Vec.filled(size*(n+1),0u8)
+            raw.copy_from_slice(0,band,left+begin*n,size*n)
+            raw.copy_from_slice(size*n,colors,height*w+begin,size)
         }
         // Leave the bottom and upper-left predictors untouched until the next column has read them.
         if active {
             for r in 0u64..height {
-                vp_filter_row(mut band,mut top,r*stride*n,h,filters[r*w..],w,n,y+r,vp_front(g,y+r+2,w),vp_front(g+1,y+r+2,w))
+                vp_filter_row(mut band,mut top,r*stride*n,h,filters[r*w..],w,n,y+r,wave_front(VP_STEP,g,y+r+2,w),wave_front(VP_STEP,g+1,y+r+2,w))
             }
         }
         if send {
-            let x = vp_front(g,below+2,w)*n
-            let span = vp_front(g+1,below+2,w)*n-x
+            let x = wave_front(VP_STEP,g,below+2,w)*n
+            let span = wave_front(VP_STEP,g+1,below+2,w)*n-x
             let data = Vec.filled(4*span,0u8)
             for k in 0u64..4 { copy_motion_span(mut data,k*span,band,band.len()-(4-k)*stride+x,span) }
             let _ = edges[i].send(VpBoundary { raw: move raw, pixels: move data })
         }
     }
     if active {
-        for j in 0u64..colors.len() {
+        for j in 0u64..filters.len() {
             if filters[j].level != 0 {
-                colors[j] = 0
-                if j != 0 { colors[j-1] = 0 }
-                if j >= w { colors[j-w] = 0 }
+                colors[w+j] = 0
+                if j != 0 { colors[w+j-1] = 0 }
+                if j >= w { colors[j] = 0 }
             }
         }
-        if below < rows { for j in (height-1)*w..height*w { colors[j] = 0 } }
+        if below < rows { for j in (height-1)*w..height*w { colors[w+j] = 0 } }
     }
     let _ = complete.send(VpStrip { offset: at-top.len(), top: move top, start, colors: move colors })
-}
-
-priv fn vp_wave_picture(mut pix: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, mut flat: Vec<u8>) needs { std.tasks.Tasks } {
-    let y = w*rows*256
-    let end = y+y/2
-    let lanes = std.num.min(16u64,std.tasks.Tasks.width())
-    let step = (end+w*256*lanes-1)/(w*256*lanes)*w*256
-    let count = (end+step-1)/step
-    let channels = Vec.new_linear<std.sync.Channel<VpBoundary>>()
-    for _ in 1u64..count { channels.push_linear(std.sync.Channel.new<VpBoundary>((w+rows+2+VP_STEP-1)/VP_STEP)) }
-    let edges = channels.view_of()
-    let complete = std.sync.Channel.new<VpStrip>(count+2)
-    let cache = flat.view_of()
-    std.tasks.par_for_chunks_mut<u8>(mut pix,step,|i, mut band| {
-        let from = i*step
-        let last = from+band.len()
-        while last > from {
-            let plane = if last <= y { 0u64 } else if last <= y+y/4 { 1u64 } else { 2u64 }
-            let start = if plane == 0 { 0u64 } else { y+(plane-1)*(y/4) }
-            let n = if plane == 0 { 16u64 } else { 8u64 }
-            let first = std.num.max(start,from)
-            vp_wave(mut band[first-from..last-from],h,work,w,rows,plane,n,(first-start)/(n*n*w),first,i,edges,complete,cache)
-            last = first
-        }
-    })
-    if flat.len() != 3*w*rows { flat = Vec.filled(3*w*rows,0u8) }
-    for strip in std.sync.Channel.into_vec(move complete) {
-        copy_motion_span(mut pix,strip.offset,strip.top,0,strip.top.len())
-        flat.copy_from_slice(strip.start,strip.colors,0,strip.colors.len())
-    }
-    channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
 }
 
 priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) needs { std.tasks.Tasks } {

@@ -1,0 +1,44 @@
+namespace player
+
+priv fn a1_can_reuse(h: A1Header) -> bool {
+    a1_can_plan(h) && h.s.sx == 1 && h.s.sy == 1 && h.s.depth <= 10 && h.scale == 8 &&
+        (h.restore[0]|h.restore[1]|h.restore[2]) == 0
+}
+
+@overflow(wrap)
+priv fn a1_reuse(d: Av1, mut f: A1Frame) {
+    let h = f.pic.h
+    let old = std.mem.replace(mut f.pic.flat,[])
+    if !a1_can_reuse(h) || f.predictions.is_empty() { return }
+    let stride = f.pic.planes[0].stride/16
+    let count = stride*(f.pic.planes[0].rows/16)
+    let known = Vec.filled(count,0u32)
+    for row in 0u64..f.predictions.len() {
+        for j in 0u64..f.predictions[row].len() {
+            let job = f.predictions[row][j]
+            let x = job.x.to_u64()
+            let y = job.y.to_u64()
+            let c = a1_cell(f.grid,y*h.cols+x)
+            if job.blend != 2 || c.refs[1] != 0 || c.mv[0].x != 0 || c.mv[0].y != 0 { continue }
+            let w = A1_BW[c.size.to_u64()]
+            let height = A1_BH[c.size.to_u64()]
+            if (x|y|w|height)&3 != 0 || 4*(x+w) > h.width || 4*(y+height) > h.height { continue }
+            let tags = d.pictures[h.refs[c.refs[0].to_u64()]].flat
+            if tags.len() != count { continue }
+            let copy = 0u64
+            let same = false
+            for r in y/4..(y+height)/4 {
+                for col in x/4..(x+w)/4 {
+                    let i = r*stride+col
+                    let tag = tags[i]
+                    if c.skip { known[i] = tag }
+                    if tag == 0 || old.len() != count || old[i] != tag {
+                        copy |= 1u64<<((r-y/4)*8+col-x/4)
+                    } else { same = true }
+                }
+            }
+            if same { f.predictions[row][j].copy = copy }
+        }
+    }
+    f.pic.flat = stable_regions(known,stride)
+}

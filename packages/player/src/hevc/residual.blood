@@ -64,12 +64,6 @@ priv fn h_suffix(mut c: Entropy, prefix: u64) -> u64 fails { Error } {
 }
 
 priv const H_SIG4: [u64;16] = [0,1,4,5,2,3,4,5,6,6,8,8,7,7,8,8]
-priv const H_SIG_V: [[u8;16];4] = [
-    [2,1,1,0, 1,1,0,0, 1,0,0,0, 0,0,0,0],
-    [2,2,2,2, 1,1,1,1, 0,0,0,0, 0,0,0,0],
-    [2,1,0,0, 2,1,0,0, 2,1,0,0, 2,1,0,0],
-    [2,2,2,2, 2,2,2,2, 2,2,2,2, 2,2,2,2]
-]
 
 @inline
 priv fn h_sig_context(pc: u64, x: u64, y: u64, log: u64, scan: u64, luma: bool) -> u64 {
@@ -95,59 +89,87 @@ priv fn h_escape(mut c: Entropy, order: i64, range: i64) -> i64 fails { Error } 
     (((1i64<<n)-1)<<order)+h_bypass(mut c,width)?
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn h_levels(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64, set: u64, hide: bool, mut levels: [i64;16]) -> bool fails { Error } {
-    let greater = 1u64
-    let first = n
-    let escape = n > 8
-    let g1_base = HC_G1+4*set
-    let lim_k = std.num.min(n,8u64)
-    for k in 0u64..lim_k {
-        if bin(mut c,g1_base+greater)? == 1 {
-            levels[k] = 2
-            greater = 0
-            if first == n { first = k } else { escape = true }
-        } else {
-            levels[k] = 1
-            if greater == 1 || greater == 2 { greater += 1 }
-        }
+priv fn h_commit_bypass(mut c: Entropy, bits: u64, used: u64) {
+    if used == 0 { return }
+    let code = (bits>>(48-used)).to_i64()
+    c.offset = (c.offset<<used.to_i64())-((code*c.range)<<48)
+    c.avail -= used
+}
+
+@overflow(wrap)
+priv fn h_magnitudes(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64, set: u64, hide: bool, mut levels: [i64;16]) -> (u64,i64) fails { Error } {
+    let greater_one = 0u64
+    let base = HC_G1+4*set
+    let flag_count = std.num.min(n,8u64)
+    let window = cabac_window(c)
+    for k in 0u64..flag_count {
+        let context = if greater_one == 0 { std.num.min(k+1,3u64) } else { 0u64 }
+        let bit = cabac_read(mut window,mut c,base+context)?.to_u64()
+        greater_one |= bit<<k
     }
-    for k in lim_k..n { levels[k] = 1 }
-    if first < n {
-        levels[first] += bin(mut c,HC_G2+set)?
-        if levels[first] == 3 { escape = true }
-    }
-    if escape && s.aligned { c.range = 256 }
+    let greater_two = if greater_one != 0 { cabac_read(mut window,mut c,HC_G2+set)?.to_u64() } else { 0u64 }
+    cabac_commit(mut c,window)
+    // Only the first magnitude above one has a greater-than-two flag. After eight coefficients every level has a remainder.
+    let first = greater_one&(0u64-greater_one)
+    let escapes = (greater_one-first*(1-greater_two))|(((1u64<<n)-1)&~255u64)
+    if escapes != 0 && s.aligned { c.range = 256 }
     let sign_n = if hide { n-1 } else { n }
-    let signs = h_bypass(mut c,sign_n.to_i64())?
-    let sum = 0i64
+    if c.avail < sign_n { cabac_refill(mut c,sign_n)? }
+    // All consecutive bypass flags share the range. One quotient supplies the signs and short Rice codes.
+    let bits = c.offset.to_u64()/c.range.to_u64()
+    let signs = (bits>>(48-sign_n)).to_i64()
+    let used = sign_n
+    let sum = n+greater_one.popcount()+greater_two
     let update = s.persistent
     let rice = c.state[stat].to_i64()>>2
-    for k in 0u64..n {
-        let value = levels[k]
-        let limit = if k >= 8 { 1i64 } else if k == first { 3i64 } else { 2i64 }
-        if value == limit {
+    while escapes != 0 {
+        let k = escapes.trailing_zeros()
+        escapes &= escapes-1
+        let limit = if k >= 8 { 1i64 } else if 1u64<<k == first { 3i64 } else { 2i64 }
+        let value = limit
+        let next = bits<<((16+used)&63)
+        let prefix = (~next).leading_zeros()
+        let width = rice.to_u64()
+        let take = prefix+1+width
+        if !s.aligned && prefix < 4 && used+take <= c.avail {
+            value += (prefix.to_i64()<<rice)+((next>>(64-take))&((1u64<<width)-1)).to_i64()
+            used += take
+        } else {
+            h_commit_bypass(mut c,bits,used)
+            used = 0
             let count = h_unary(mut c,4)?
             value += count<<rice
             if count == 4 {
                 value += if s.extended { h_escape(mut c,rice+1,range)? } else { extension(mut c,rice+1)? }
+            } else { value += h_bypass(mut c,rice)? }
+            if escapes != 0 {
+                if c.avail <= 16 { cabac_refill(mut c,0)? }
+                bits = c.offset.to_u64()/c.range.to_u64()
             }
-            else { value += h_bypass(mut c,rice)? }
-            if value > 1i64<<range { fail .Video }
-            if update {
-                let remainder = value-limit
-                if remainder >= 3i64<<rice { c.state[stat] += 1 }
-                else if remainder*2 < 1i64<<rice && c.state[stat] > 0 { c.state[stat] -= 1 }
-                update = false
-            }
-            if value > (3i64<<rice) && (rice < 4 || s.persistent) { rice += 1 }
         }
-        sum += value
-        let neg = if hide && k+1 == n { (sum&1) != 0 } else { ((signs>>(sign_n-1-k).to_i64())&1) != 0 }
-        if neg { value = -value }
+        if value > 1i64<<range { fail .Video }
+        if update {
+            let remainder = value-limit
+            if remainder >= 3i64<<rice { c.state[stat] += 1 }
+            else if remainder*2 < 1i64<<rice && c.state[stat] > 0 { c.state[stat] -= 1 }
+            update = false
+        }
+        if value > (3i64<<rice) && (rice < 4 || s.persistent) { rice += 1 }
+        sum += (value-limit).to_u64()
         levels[k] = value
     }
-    greater == 0
+    h_commit_bypass(mut c,bits,used)
+    let sign_bits = if hide { (signs<<1)|(sum.to_i64()&1) } else { signs }
+    (greater_one,sign_bits)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_level(escape: i64, greater: u64, signs: i64, n: u64, k: u64) -> i64 {
+    let v = if escape == 0 { (1+((greater>>k)&1)).to_i64() } else { escape }
+    if signs&(1i64<<(n-1-k).to_i64()) != 0 { -v } else { v }
 }
 
 @inline
@@ -221,13 +243,24 @@ priv fn h_coeffs(mut c: Entropy, s: HSequence, log: u64, luma: bool, raw: bool, 
         let set = if !luma { 4u64 } else if i > 0 { 2u64 } else { 0u64 }
         if large { set += 1 }
         let levels = [0i64;16]
-        large = h_levels(mut c,s,stat,range,n,set,hide && places[0]-places[n-1] > 3,mut levels)?
+        let hidden = hide && places[0]-places[n-1] > 3
+        let (greater,signs) = h_magnitudes(mut c,s,stat,range,n,set,hidden,mut levels)?
+        large = greater != 0
         for k in 0u64..n {
             let point = sub[places[k]].to_u64()
-            coeff[((gy*4+(point>>2))<<log)+gx*4+(point&3)] = levels[k]
+            coeff[((gy*4+(point>>2))<<log)+gx*4+(point&3)] = h_level(levels[k],greater,signs,n,k)
         }
     }
 }
+
+// Four-bit context offsets in scan order, indexed by coded neighbors (row 4 is for a 4x4 transform).
+priv const H_SIG_STEPS: [[u64;3];5] = [
+    [0x0000000000111112,0x0000000100110112,0x0000000100110112],
+    [0x0001002100210212,0x0000000011112222,0x0012001200120012],
+    [0x0000010012012122,0x0012001200120012,0x0000000011112222],
+    [0x2222222222222222,0x2222222222222222,0x2222222222222222],
+    [0x8885875467436120,0x8877886654325410,0x8855884476317620]
+]
 
 @overflow(wrap)
 priv fn h_coeffs_fast(
@@ -269,26 +302,39 @@ priv fn h_coeffs_fast(
             if bin(mut c,context)? == 0 { continue }
         }
         coded[at] = 1
-        let flags = if i == last { 1u64<<pos } else { 0u64 }
+        let flags = yes(i == last)
         let count = if i == last { pos } else { 16u64 }
         let sub_base = sig_base+log_off+(if luma && at != 0 { 3u64 } else { 0u64 })
+        let contexts = H_SIG_STEPS[if log == 2 { 4u64 } else { pc }][scan]
+        let origin = if log == 2 { sig_base } else { sub_base }
+        let window = cabac_window(c)
         while count > 1 {
-            count -= 1
-            let point = sub[count].to_u64()
-            let context = if log == 2 { sig_base+H_SIG4[point] } else { sub_base+H_SIG_V[pc][point].to_u64() }
-            flags |= bin(mut c,context)?.to_u64()<<count
+            let offset = (contexts>>(4*(count-1)))&15
+            let context = origin+offset
+            let model = c.state[context]
+            while true {
+                count -= 1
+                let next = cabac_next(mut window,mut c,model)?
+                model = next>>1
+                flags = (flags<<1)|(next&1).to_u64()
+                if count <= 1 || ((contexts>>(4*(count-1)))&15) != offset { break }
+            }
+            c.state[context] = model
         }
         if count > 0 {
-            let context = if at == 0 { sig_base } else { sub_base+H_SIG_V[pc][0].to_u64() }
-            if (infer && flags == 0) || bin(mut c,context)? != 0 { flags |= 1 }
+            flags <<= 1
+            let context = if at == 0 { sig_base } else { sub_base+2 }
+            if (infer && flags == 0) || cabac_read(mut window,mut c,context)? != 0 { flags |= 1 }
         }
+        cabac_commit(mut c,window)
         if flags == 0 { continue }
         let n = flags.popcount()
         let set = if !luma { 4u64 } else if i > 0 { 2u64 } else { 0u64 }
         if large { set += 1 }
         let levels = [0i64;16]
         let hidden = hide && (63-flags.leading_zeros())-flags.trailing_zeros() > 3
-        large = h_levels(mut c,s,stat,15,n,set,hidden,mut levels)?
+        let (greater,signs) = h_magnitudes(mut c,s,stat,15,n,set,hidden,mut levels)?
+        large = greater != 0
         for k in 0u64..n {
             let bit = 63-flags.leading_zeros()
             flags ^= 1u64<<bit
@@ -296,12 +342,13 @@ priv fn h_coeffs_fast(
             let cx = gx*4+(point&3)
             let cy = gy*4+(point>>2)
             let idx = (cy<<log)+cx
+            let level = h_level(levels[k],greater,signs,n,k)
             let q = if flat {
-                std.num.clamp((levels[k]*factor16+round)>>shifts,-32768,32767)
+                std.num.clamp((level*factor16+round)>>shifts,-32768,32767)
             } else {
                 let m = if log <= 3 { scale.values[idx].to_i64() } else if idx == 0 { scale.dc }
                     else { scale.values[(cy>>(log-3))*8+(cx>>(log-3))].to_i64() }
-                std.num.clamp((levels[k]*factor*m+round)>>shifts,-32768,32767)
+                std.num.clamp((level*factor*m+round)>>shifts,-32768,32767)
             }
             if q != 0 {
                 coeff[idx] = q.to_i16()

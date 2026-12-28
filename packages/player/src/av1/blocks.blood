@@ -23,7 +23,7 @@ priv fn a1_segment(d: Av1, f: A1Frame, mut t: A1Tile, mut a: A1Block) -> u64 fai
     let pred = if a.left { left } else { top }
     let ctx = 0u64
     if a.top && a.left {
-        let diag = f.cells[(a.y-1)*h.cols+a.x-1].segment.to_u64()
+        let diag = a1_cell(f.grid,(a.y-1)*h.cols+a.x-1).segment.to_u64()
         if diag == top { pred = top }
         if top == left && top == diag { ctx = 2 }
         else if top == left || top == diag || left == diag { ctx = 1 }
@@ -116,9 +116,9 @@ priv fn a1_block(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64, size: u6
     let height = A1_BH[size]
     let has_uv = !h.s.mono && (w > h.s.sx || x&1 == 1) && (height > h.s.sy || y&1 == 1)
     let pos = y*h.cols+x
-    let a = A1Block { x, y, w, h: height, size, has_uv, top: y > t.top, left: x > t.left }
-    if a.top { a.above = f.cells[pos-h.cols] }
-    if a.left { a.west = f.cells[pos-1] }
+    let a = A1Block { x, y, w, h: height, size, has_uv, tile_left: t.left, tile_top: t.top, top: y > t.top, left: x > t.left }
+    if a.top { a.above = a1_cell(f.grid,pos-h.cols) }
+    if a.left { a.west = a1_cell(f.grid,pos-1) }
     a.cell.size = size.to_u8()
     if h.seg.early { a.seg = a1_segment(d,f,mut t,mut a)? }
     let pre = h.seg.mask[a.seg]
@@ -143,21 +143,16 @@ priv fn a1_block(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64, size: u6
     if a.cell.inter { a1_inter_modes(d,mut f,mut t,mut a)? }
     else { a1_intra_modes(mut f,mut t,mut a)? }
     if a.cell.palette[0] != 0 || a.cell.palette[1] != 0 { a1_map(mut f,mut t,mut a)? }
+    if has_uv { a.uv_tx = a1_chroma_tx(h,a)? }
+    f.grid.blocks.push(a.cell)
     a1_tx_size(mut f,mut t,mut a)?
-    if !a.cell.inter || a.cell.inter_intra {
-        a1_resolve_edges(d,mut f,mut t,a)
-        a1_touch_sb(mut f,t,a.y/h.s.sb)
+    if a.cell.inter {
+        a.queued = a1_schedule(d,mut f,a)
+        if f.predictions.is_empty() { a1_inter_prediction(d,mut f,mut t.work,a)? }
     }
-    if a.cell.inter && !a1_schedule(d,mut f,mut a) {
-        a1_touch_sb(mut f,t,a.y/h.s.sb)
-        a1_inter_prediction(d,mut f,mut t,a)?
-    }
+    let start = f.ordered_tx.len()
     a1_residual(mut f,mut t,a)?
-    if a.cell.pending != 0 {
-        let row = a.y/h.s.sb
-        f.predictions[row][a.cell.pending.to_u64()-1].tx_end = f.pending_tx[row].len().to_u32()
-    }
-    for j in y..std.num.min(y+height,h.rows) {
-        for i in x..std.num.min(x+w,h.cols) { f.cells[j*h.cols+i] = a.cell }
+    if !a.queued && !f.predictions.is_empty() {
+        f.ordered.push(A1Ordered { block: move a, first: start, last: f.ordered_tx.len() })
     }
 }

@@ -236,6 +236,7 @@ priv fn avc_scan4(mut coeff: [i64;16]) {
 }
 
 @overflow(wrap)
+@inline(always)
 priv fn inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc: bool, mut out: [i16], start: u64, stride: u64) {
     let m = [0i32;16]
     let k = (qp%6).to_u64()
@@ -243,8 +244,7 @@ priv fn inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc
     let any_ac = false
     if dc && dc_val != 0 { m[0] = dc_val.to_i32() }
     for entry in coeffs {
-        let i = entry.pos.to_u64()
-        let v = entry.val.to_i64()
+        let (i,v) = avc_unpack(entry)
         let p = SCAN4[i].to_u64()
         if p != 0 { any_ac = true }
         m[p] = if dc && i == 0 { v.to_i32() }
@@ -286,14 +286,14 @@ priv fn inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc
 }
 
 @overflow(wrap)
+@inline(always)
 priv fn inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [i16], start: u64) {
     let m = [0i32;64]
     let k = (qp%6).to_u64()
     let shift = qp/6
     let any_ac = false
     for entry in coeffs {
-        let i = entry.pos.to_u64()
-        let c = entry.val.to_i64()
+        let (i,c) = avc_unpack(entry)
         let p = SCAN8[i].to_u64()
         if p != 0 { any_ac = true }
         let v = Q8[k][Q8_SCALE[(p&3)+(((p>>3)&3)<<2)]]

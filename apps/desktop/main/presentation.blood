@@ -185,7 +185,7 @@ priv fn present_captions(mut pl: NativePlayer, mut win: ui.Window, mut p: app.Pl
 priv fn pump_playback(
     mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
     commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
-    free_rgb: std.sync.Channel<Vec<u8>>
+    free_rgb: std.sync.Channel<player.RgbBuffer>
 ) needs { std.sys.Clock, ui.WindowHost } {
     update_size(mut pl,sizes,scene.vp(),win.ui_scale())
     send_selection(mut pl,commands)
@@ -224,16 +224,14 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     let input = std.sync.Channel.new<Decoded>(2)
     let output = std.sync.Channel.new<Decoded>(2)
     let free_yuv = std.sync.Channel.new<player.VideoBuffer>(2)
-    let free_rgb = std.sync.Channel.new<Vec<u8>>(2)
+    let free_rgb = std.sync.Channel.new<player.RgbBuffer>(2)
     let pl = NativePlayer { item_id: "clip", generation: 1, paused: true }
     update_size(mut pl,sizes,ui.Size { w: 60.0, h: 40.0 },1.0)
     let _ = input.try_send(Decoded { generation: 1, event: .Failed { message: "old" } })
     reposition(mut pl,1.0,0)
     update_size(mut pl,sizes,ui.Size { w: 40.0, h: 30.0 },2.0)
     let chunk = player.Chunk { start: 1.0, end: 1.04 }
-    chunk.frame.width = 120
-    chunk.frame.height = 60
-    chunk.frame.pixels = Vec.filled(120*60*4,255u8)
+    chunk.frame = player.Frame.from_rgba(120,60,Vec.filled(120*60*4,255u8))
     let _ = input.try_send(Decoded { generation: 2, event: .Decoded { chunk: move chunk, network: 0 } })
     std.sync.Channel.close(input)
     provide { std.sys.Host, std.tasks.PoolTasks } { texture_worker(input,output,sizes,free_yuv,free_rgb) }

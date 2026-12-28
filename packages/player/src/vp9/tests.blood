@@ -1,5 +1,46 @@
 namespace player
 
+test "VP9 packed coefficient scans preserve the arithmetic cursor and reject short prefixes" {
+    let data: [u8;24] = [
+        0xd7,0x6a,0xb7,0x33,0x94,0x27,0xd1,0x48,0xb4,0xfd,0xe5,0xa6,
+        0x62,0x98,0x75,0x51,0xef,0xb5,0x80,0x23,0xda,0x7d,0xc0,0x41
+    ]
+    let p = N9Probs {}
+    n9_scans(mut p.scans)
+    let q = N9Quant { dc: 4, ac: 7 }
+    let short = 0u64
+    let complete = 0u64
+    for tx in 0u64..2 {
+        for i in 0u64..data.len() {
+            for end in i+1..data.len()+1 {
+                let a = vp_reader(data[i..end])?
+                let b = vp_reader(data[i..end])?
+                let model = N9_COEF+108*(4*tx+i%4)
+                let cache = [0u8;64]
+                let dense = [0i64;64]
+                let sparse: Vec<TransformCoeff> = []
+                let expected = try n9_tokens(mut a,mut p,mut dense,mut cache,tx,0,model,i%3,q,8)
+                let actual = try n9_tokens_sparse(mut b,mut p,mut sparse,mut cache,tx,0,model,i%3,q,8)
+                match expected {
+                    .Ok(n) => {
+                        assert actual is .Ok(n2) && n == n2
+                        assert a.range == b.range && a.value>>56 == b.value>>56
+                        assert 8*a.pos.to_i64()-a.count == 8*b.pos.to_i64()-b.count
+                        let decoded = [0i64;64]
+                        for item in sparse { decoded[coeff_index(item)] = coeff_level(item).to_i64() }
+                        for j in 0u64..64 { assert dense[j] == decoded[j] }
+                        if n > 1 { complete += 1 }
+                    }
+                    .Err(.Truncated) => { assert actual is .Err(.Truncated); short += 1 }
+                    .Err(.Video) => assert actual is .Err(.Video)
+                    .Err(e) => fail e
+                }
+            }
+        }
+    }
+    assert complete > 0 && short > 0
+}
+
 test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyframes" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion-vp9.webm")?
@@ -53,6 +94,20 @@ test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyf
     }
 }
 
+test "VP9 row padding keeps valid 4:4:4 pictures within the decoded sample limit" {
+    let h = N9Header {
+        format: N9Format { width: 4000, height: 2096, sx: 0, sy: 0 },
+        render_w: 4000, render_h: 2096, cols: 500, rows: 262
+    }
+    let (image,count) = n9_picture_planes(h)?
+    assert count == 4000*2096*3
+    assert image.planes[2].offset == 4000*2096*2
+    h.format.height += 8
+    h.render_h += 8
+    h.rows += 1
+    assert (try n9_picture_planes(h)) is .Err(.Limit)
+}
+
 test "VP9 tile columns preserve row context and combine counts for the next picture" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/columns.webm")?
@@ -60,14 +115,23 @@ test "VP9 tile columns preserve row context and combine counts for the next pict
         let t = movie.tracks[0]
         let d = Vp9 {}
         let queue: Vec<QueuedFrame> = []
+        let pool: Vec<VideoBuffer> = []
         let expected = [0xe8e2280au32,0x6321d785,0x5306700c,0x59c38545,0x51bdb4f9,0xf13d5588,0x37ba86a2,0xdc026ccb]
         let bytes = Vec.filled(768u64*704*3,0u8)
         assert t.samples.len() == expected.len()
         for i in 0u64..expected.len() {
             let s = t.samples[i]
-            let slot = n9_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
+            let ahead: Vec<VideoPacket> = []
+            for j in i+1..std.num.min(i+VP9_AHEAD,t.samples.len()) {
+                let next = t.samples[j]
+                ahead.push(VideoPacket { data: data[next.offset..next.offset+next.size.to_u64()].to_vec() })
+            }
+            let slot = n9_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()],ahead)?
             let picture = d.pictures[slot]
             assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+            let snapshot = n9_snapshot(picture,mut pool)
+            assert planar_crc(mut bytes,picture.planes,snapshot) == expected[i]
+            pool.push(VideoBuffer { samples: move snapshot, flat: picture.flat.clone(), stride: picture.planes[0].stride })
         }
     }
 }

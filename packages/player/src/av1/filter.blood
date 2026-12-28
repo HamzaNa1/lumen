@@ -73,7 +73,7 @@ priv fn a1_edge(mut pixels: [i16], at: u64, step: u64, filter: EdgeFilter) {
 }
 
 @overflow(wrap)
-priv fn a1_deblock(mut pixels: [i16], h: A1Header, cells: [A1Cell], transforms: [u8], info: VideoPlane, p: u64,
+priv fn a1_deblock(mut pixels: [i16], h: A1Header, grid: A1Grid, flat: [u32], info: VideoPlane, p: u64,
     horizontal: bool, first: u64, end: u64, origin: u64) {
     let i = if p == 0 { a1_num(horizontal) } else { p+1 }
     if p != 0 && h.level[i] == 0 { return }
@@ -85,24 +85,33 @@ priv fn a1_deblock(mut pixels: [i16], h: A1Header, cells: [A1Cell], transforms: 
     let sharp = h.sharpness
     let shift = if sharp > 4 { 2i64 } else if sharp > 0 { 1i64 } else { 0i64 }
     for row in first..end {
-        for col in 0u64..(info.width+3)/4 {
+        let x = 0u64
+        let width4 = 4u64>>info.sx
+        let tag_row = ((row<<info.sy)>>2)*((info.stride<<info.sx)/16)
+        while x < (info.width+3)/4 {
+            if !flat.is_empty() && flat[tag_row+x/width4] != 0 {
+                x += width4
+                continue
+            }
+            let col = x
+            x += 1
             let pos = 4*(if horizontal { row } else { col })
             if pos == 0 { continue }
             let at = row*h.cols+col
-            let tx = transforms[at].to_u64()
+            let k = ((row<<info.sy)|info.sy)*h.cols+((col<<info.sx)|info.sx)
+            let tx = if p == 0 { a1_luma_tx(grid,at) } else { a1_uv_tx(grid,k) }
             let size = if horizontal { A1_TH[tx] } else { A1_TW[tx] }
             if pos&(size-1) != 0 { continue }
-            let k = ((row<<info.sy)|info.sy)*h.cols+((col<<info.sx)|info.sx)
-            let cell = cells[k]
+            let cell = a1_cell(grid,k)
             if cell.skip && cell.refs[0] != 0 {
                 let b = cell.size.to_u64()
                 let n = if horizontal { A1_BH[b] } else { A1_BW[b] }
                 if pos&(std.num.max(4u64,(4*n)>>sub)-1) != 0 { continue }
             }
             let level = a1_filter_level(h,cell,i)
-            if level == 0 { level = a1_filter_level(h,cells[k-(step<<sub)],i) }
+            if level == 0 { level = a1_filter_level(h,a1_cell(grid,k-(step<<sub)),i) }
             if level == 0 { continue }
-            let previous = transforms[at-step].to_u64()
+            let previous = if p == 0 { a1_luma_tx(grid,at-step) } else { a1_uv_tx(grid,k-(step<<sub)) }
             let base = std.num.min(size,if horizontal { A1_TH[previous] } else { A1_TW[previous] })
             let width = if base == 4 { 0u64 } else if p != 0 { 2u64 } else if base == 8 { 3u64 } else { 6u64 }
             let bound = if horizontal { (4*h.rows)>>info.sy } else { (4*h.cols)>>info.sx }
@@ -110,28 +119,43 @@ priv fn a1_deblock(mut pixels: [i16], h: A1Header, cells: [A1Cell], transforms: 
             let limit = if sharp > 0 { std.num.clamp(level>>shift,1,9-sharp) } else { level }
             let filter = EdgeFilter { scale, width, limit: limit*scale, boundary: (2*(level+2)+limit)*scale, threshold: (level>>4)*scale }
             let start = info.offset+4*(row*info.stride+col)-origin
-            for j in 0u64..4 { a1_edge(mut pixels,start+j*next,stride,filter) }
+            if scale <= 4 {
+                filter_edge8(mut pixels,start,stride,next,filter,true)
+            } else {
+                for j in 0u64..4 { a1_edge(mut pixels,start+j*next,stride,filter) }
+            }
         }
     }
 }
 
-priv fn a1_finish(mut f: A1Frame, mut pool: Vec<Vec<i16>>) needs { std.tasks.Tasks } fails { Error } {
+priv fn a1_record(mut f: A1Frame) needs { std.tasks.Tasks } {
     a1_save_motion(mut f)
     if !f.updated.is_empty() { f.pic.cdf = std.mem.replace(mut f.updated,[]) }
     let h = f.pic.h
     if h.segments {
         f.pic.segments = Vec.filled(h.rows*h.cols,0u8)
-        for i in 0u64..f.cells.len() { f.pic.segments[i] = f.cells[i].segment }
+        for i in 0u64..f.grid.entries.len() { f.pic.segments[i] = a1_cell(f.grid,i).segment }
     }
+}
+
+priv fn a1_finish(d: Av1, mut f: A1Frame, mut pool: Vec<VideoBuffer>) needs { std.tasks.Tasks } fails { Error } {
+    let h = f.pic.h
+    if f.pic.pixels.is_empty() {
+        let last = f.pic.planes[2]
+        let buffer = take_wide(mut pool,last.offset+last.stride*last.rows)
+        f.pic.pixels = move buffer.samples
+        if buffer.stride == f.pic.planes[0].stride { f.pic.flat = move buffer.flat }
+    }
+    a1_reuse(d,mut f)
+    a1_predict_rows(d,mut f)?
     if h.level[0] != 0 || h.level[1] != 0 {
         let planes = f.pic.planes
-        let cells = f.cells.view_of()
-        let luma = f.tx.view_of()
-        let chroma = f.uv_tx.view_of()
+        let grid = f.grid
+        let flat = f.pic.flat.view_of()
         let count = if h.s.mono { 1u64 } else { 3u64 }
         let length = f.pic.pixels.len()
         let stride = 32*planes[0].stride
-        let workers = std.num.max(12u64,std.tasks.Tasks.width())
+        let workers = 8u64
         let span = if length < 524288 { length } else { ((length+workers*stride-1)/(workers*stride))*stride }
         // Filter independent rows vertically first. Horizontal edges meet at the band boundaries.
         std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels,span,|i, mut pixels| {
@@ -142,9 +166,8 @@ priv fn a1_finish(mut f: A1Frame, mut pool: Vec<Vec<i16>>) needs { std.tasks.Tas
                 if at >= last || at+pixels.len() <= info.offset { continue }
                 let first = (std.num.max(at,info.offset)-info.offset)/(4*info.stride)
                 let end = (std.num.min(at+pixels.len(),last)-info.offset+4*info.stride-1)/(4*info.stride)
-                let tx = if p == 0 { luma } else { chroma }
-                a1_deblock(mut pixels,h,cells,tx,info,p,false,first,end,at)
-                a1_deblock(mut pixels,h,cells,tx,info,p,true,first+1,end,at)
+                a1_deblock(mut pixels,h,grid,flat,info,p,false,first,end,at)
+                a1_deblock(mut pixels,h,grid,flat,info,p,true,first+1,end,at)
             }
         })
         let at = span
@@ -153,8 +176,7 @@ priv fn a1_finish(mut f: A1Frame, mut pool: Vec<Vec<i16>>) needs { std.tasks.Tas
                 let info = planes[p]
                 if at <= info.offset || at >= info.offset+info.stride*info.height { continue }
                 let row = (at-info.offset)/(4*info.stride)
-                let tx = if p == 0 { luma } else { chroma }
-                a1_deblock(mut f.pic.pixels,h,cells,tx,info,p,true,row,row+1,0)
+                a1_deblock(mut f.pic.pixels,h,grid,flat,info,p,true,row,row+1,0)
             }
             at += span
         }
@@ -162,5 +184,6 @@ priv fn a1_finish(mut f: A1Frame, mut pool: Vec<Vec<i16>>) needs { std.tasks.Tas
     let raw = a1_cdef(mut f,mut pool)
     if h.scale != 8 { a1_upscale(mut f.pic,mut raw)? }
     a1_restore(mut f,raw)
-    a1_recycle_yuv(mut pool,move raw)
+    recycle_wide(mut pool,move raw)
+    record_regions(mut f.pic.flat,f.pic.pixels,f.pic.planes)
 }

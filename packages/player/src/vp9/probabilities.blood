@@ -3,6 +3,7 @@ namespace player
 priv struct N9Probs {
     prob: [u8;2051] = N9_DEFAULT
     counts: Vec<u32> = []
+    scans: [u64;80] = [0;80]
 }
 
 priv fn n9_reader(data: [u8]) -> BoolReader fails { Error } {

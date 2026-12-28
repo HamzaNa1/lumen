@@ -63,7 +63,18 @@ priv fn a1_cfl(mut f: A1Frame, p: u64, x: u64, y: u64, w: u64, h: u64, alpha: i6
     }
 }
 
-priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
+// Each column in a tile is decoded top to bottom. Its first unfilled row bounds both predictors.
+priv fn a1_intra_edges(f: A1Frame, t: A1Tile, p: u64, x: u64, y: u64, w: u64, h: u64) -> u8 {
+    let info = f.pic.planes[p]
+    let stride = f.pic.h.cols
+    let right = y > (4*t.top)>>info.sy && x+w < (4*t.right)>>info.sx &&
+        t.above[p*stride+(x+w)/4].end_row.to_u64() >= y/4
+    let below = x > (4*t.left)>>info.sx && y+h < (4*t.bottom)>>info.sy &&
+        t.above[p*stride+x/4-1].end_row.to_u64() > (y+h)/4
+    (a1_num(right)+2*a1_num(below)).to_u8()
+}
+
+priv fn a1_intra(mut f: A1Frame, a: A1Block, p: u64, x: u64, y: u64, tx: u64, edges: u8) fails { Error } {
     let info = f.pic.planes[p]
     let w = A1_TW[tx]
     let h = A1_TH[tx]
@@ -75,15 +86,12 @@ priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, 
         a1_paint_palette(mut f,a,p,x,y,cw,ch)?
         return
     }
-    let stride = f.pic.h.cols
     let mid = 1i64<<(f.pic.h.s.depth-1)
-    let side = x > ((4*t.left)>>info.sx)
-    let above = y > ((4*t.top)>>info.sy)
+    let side = x > ((4*a.tile_left)>>info.sx)
+    let above = y > ((4*a.tile_top)>>info.sy)
     let longer = mode != 0 && mode != 13
-    let right = above && longer && x+w < (4*t.right)>>info.sx &&
-        f.decoded[(y/4-1)*stride+(x+w)/4]&(1u8<<p.to_u8()) != 0
-    let below = side && longer && y+h < (4*t.bottom)>>info.sy &&
-        f.decoded[((y+h)/4)*stride+x/4-1]&(1u8<<p.to_u8()) != 0
+    let right = longer && edges&1 != 0
+    let below = longer && edges&2 != 0
     let limit_x = std.num.min(a1_coded_extent(info.width,info.sx)-x,if right { 2*w } else { w })-1
     let limit_y = std.num.min(a1_coded_extent(info.height,info.sy)-y,if below { 2*h } else { h })-1
     let top = A1Edge {}
@@ -103,7 +111,7 @@ priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, 
     }
     if mode > 0 && mode <= 8 {
         let angle = A1_DIRECTION[mode]+3*(if p == 0 { a.y_angle } else { a.uv_angle })
-        a1_directional(mut f,t,a,p,x,y,w,h,mut top,mut left,angle,above,side)
+        a1_directional(mut f,a,p,x,y,w,h,mut top,mut left,angle,above,side)
         return
     }
     let dc = mid

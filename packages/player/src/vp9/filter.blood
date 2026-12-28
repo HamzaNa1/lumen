@@ -68,7 +68,7 @@ priv fn n9_level(h: N9Header, c: N9Cell) -> i64 {
 }
 
 @overflow(wrap)
-priv fn n9_filter_sb_into(mut pixels: [i16], origin: u64, h: N9Header, grid: [N9Cell], plane: VideoPlane, bx: u64, by: u64, horizontal: bool, skip_top: bool) {
+priv fn n9_filter_sb_into(mut pixels: [i16], origin: u64, h: N9Header, grid: N9Grid, stable: [u32], plane: VideoPlane, bx: u64, by: u64, horizontal: bool, skip_top: bool) {
     let sub = if horizontal { plane.sy } else { plane.sx }
     let other = if horizontal { plane.sx } else { plane.sy }
     let stride = if horizontal { plane.stride } else { 1u64 }
@@ -76,35 +76,45 @@ priv fn n9_filter_sb_into(mut pixels: [i16], origin: u64, h: N9Header, grid: [N9
     let scale = 1i64<<(h.format.depth-8)
     let sharp = h.sharpness
     let shift = if sharp > 4 { 2i64 } else if sharp > 0 { 1i64 } else { 0i64 }
-    let edge_start = if horizontal && skip_top { 1u64 } else { 0u64 }
-    for edge in edge_start..16u64>>sub {
-        let pos = ((if horizontal { by } else { bx })*8>>sub)+edge*4
-        let bound = if horizontal { plane.rows } else { plane.stride }
-        if pos == 0 || pos >= bound { continue }
-        for i in 0u64..8u64>>other {
-            let start = ((if horizontal { bx } else { by })*8>>other)+i*8
-            let length = if horizontal { plane.stride } else { plane.rows }
-            if start >= length { break }
+    let base = ((if horizontal { by } else { bx })*8)>>sub
+    let bound = if horizontal { plane.rows } else { plane.stride }
+    let end = std.num.min(bound,base+(64u64>>sub))
+    let start0 = ((if horizontal { bx } else { by })*8)>>other
+    let length = if horizontal { plane.stride } else { plane.rows }
+    for i in 0u64..8u64>>other {
+        let start = start0+i*8
+        if start >= length { break }
+        let count = std.num.min(8u64,length-start)
+        let pos = base
+        while pos < end {
             let x = if horizontal { start } else { pos }
             let y = if horizontal { pos } else { start }
             let col = (x>>3)<<plane.sx
             let row = (y>>3)<<plane.sy
-            let c = grid[row*h.cols+col]
+            let c = n9_cell(grid,row*h.cols+col)
             let wl = std.num.max(1u64,c.wl.to_u64())
             let hl = std.num.max(1u64,c.hl.to_u64())
             let tx = std.num.min(c.tx.to_u64(),std.num.min(wl-plane.sx,hl-plane.sy))
             let block = std.num.max(8u64,(4u64<<(if horizontal { hl } else { wl }))>>sub)
-            let boundary = pos%block == 0
-            let transform = edge%(1u64<<tx) == 0 && !(horizontal && plane.sx == 1 && h.cols&1 == 1 && edge&1 == 1 && x+4 >= plane.stride)
-            if !boundary && (!transform || (c.skip && c.refs[0] != 0)) { continue }
-            let lvl = n9_level(h,c)
+            let step = if c.skip && c.refs[0] != 0 { block } else { 4u64<<tx }
+            let edge = pos
+            pos += step
+            if edge == 0 || (skip_top && horizontal && edge == base) { continue }
+            if horizontal && plane.sx == 1 && h.cols&1 == 1 && edge&4 != 0 && x+4 >= plane.stride { continue }
+            if !stable.is_empty() {
+                let tag = (row/2)*(h.cols/2)+col/2
+                let previous = if horizontal { h.cols/2 } else { 1u64 }
+                if stable[tag] != 0 && (edge&((16u64>>sub)-1) != 0 || stable[tag-previous] == stable[tag]) { continue }
+            }
+            let lvl = c.level.to_i64()
             if lvl == 0 { continue }
-            let width = if tx == 0 && edge%8 == 0 { 1u64 } else { std.num.min(tx,2u64) }
-            if width == 2 && (pos < 8 || pos+8 > bound) { width = 1 }
+            let width = if tx == 0 && edge&31 == 0 { 1u64 } else { std.num.min(tx,2u64) }
+            if width == 2 && (edge < 8 || edge+8 > bound) { width = 1 }
             let lim = if sharp > 0 { std.num.clamp(lvl>>shift,1,9-sharp) } else { lvl }
             let f = EdgeFilter { scale, width, limit: lim*scale, boundary: (2*(lvl+2)+lim)*scale, threshold: (lvl>>4)*scale }
             let at = plane.offset+y*plane.stride+x-origin
-            for j in 0u64..std.num.min(8u64,length-start) { n9_edge(mut pixels,at+j*next,stride,f) }
+            if count == 8 && scale <= 4 { filter_edge8(mut pixels,at,stride,next,f,false) }
+            else { for j in 0u64..count { n9_edge(mut pixels,at+j*next,stride,f) } }
         }
     }
 }
@@ -116,12 +126,14 @@ priv struct N9Seam {
 }
 
 priv struct N9TopRow {
-    row: u64
+    offset: u64
     pixels: Vec<i16>
+    row: u64
+    step: u64
 }
 
 @overflow(wrap)
-priv fn n9_filter_sb_edge0(mut top: [i16], mut chunk: [i16], chunk_rows: u64, h: N9Header, grid: [N9Cell], plane: VideoPlane, bx: u64, by: u64) {
+priv fn n9_filter_sb_edge0(mut top: [i16], mut chunk: [i16], chunk_rows: u64, h: N9Header, grid: N9Grid, plane: VideoPlane, bx: u64, by: u64) {
     let sub = plane.sy
     let other = plane.sx
     let pos = (by*8)>>sub
@@ -142,21 +154,22 @@ priv fn n9_filter_sb_edge0(mut top: [i16], mut chunk: [i16], chunk_rows: u64, h:
         let x = x0+local_x
         let col = (x>>3)<<plane.sx
         let row = (pos>>3)<<plane.sy
-        let c = grid[row*h.cols+col]
+        let c = n9_cell(grid,row*h.cols+col)
         let wl = std.num.max(1u64,c.wl.to_u64())
         let hl = std.num.max(1u64,c.hl.to_u64())
         let tx = std.num.min(c.tx.to_u64(),std.num.min(wl-plane.sx,hl-plane.sy))
         let block = std.num.max(8u64,(4u64<<hl)>>sub)
         let boundary = pos%block == 0
         if !boundary && (c.skip && c.refs[0] != 0) { continue }
-        let lvl = n9_level(h,c)
+        let lvl = c.level.to_i64()
         if lvl == 0 { continue }
         let width = if tx == 0 { 1u64 } else { std.num.min(tx,2u64) }
         if width == 2 && (pos < 8 || pos+8 > plane.rows) { width = 1 }
         let lim = if sharp > 0 { std.num.clamp(lvl>>shift,1,9-sharp) } else { lvl }
         let f = EdgeFilter { scale, width, limit: lim*scale, boundary: (2*(lvl+2)+lim)*scale, threshold: (lvl>>4)*scale }
         let at = 8u64*64+local_x
-        for j in 0u64..std.num.min(8u64,sb_w-local_x) { n9_edge(mut strip,at+j,64,f) }
+        if local_x+8 <= sb_w && scale <= 4 { filter_edge8(mut strip,at,64,1,f,false) }
+        else { for j in 0u64..std.num.min(8u64,sb_w-local_x) { n9_edge(mut strip,at+j,64,f) } }
         modified = true
     }
     if modified {
@@ -175,136 +188,164 @@ priv fn n9_send_seam(ch: std.sync.Channel<N9Seam>, chunk: [i16], sb_h: u64, sb_w
     let _ = ch.send(move msg)
 }
 
-priv fn n9_filter(mut t: N9Tile) needs { std.tasks.Tasks } {
+@derive(Copy)
+priv struct N9Flat {
+    top: bool = false
+    inside: bool = false
+    left: bool = false
+}
+
+// A stable 16x16 region has the same color as its neighbors. Check both sides of each shared edge.
+@overflow(wrap)
+priv fn n9_filter_map(h: N9Header, stable: [u32], cols: u64, rows: u64) -> Vec<N9Flat> {
+    let map = Vec.filled(rows*cols,N9Flat {})
+    if stable.is_empty() { return move map }
+    let stride = h.cols/2
+    for r in 0u64..rows {
+        for c in 0u64..cols {
+            let at = r*4*stride+c*4
+            let flags = N9Flat { top: true, inside: true, left: true }
+            let width = std.num.min(4u64,stride-c*4)
+            for x in 0u64..width {
+                if stable[at+x] == 0 || (r != 0 && stable[at+x-stride] != stable[at+x]) { flags.top = false; break }
+            }
+            for y in 0u64..std.num.min(4u64,h.rows/2-r*4) {
+                let j = at+y*stride
+                if c != 0 && stable[j-1] != stable[j] { flags.left = false }
+                for x in 0u64..width {
+                    if stable[j+x] == 0 { flags.inside = false; break }
+                }
+                if !flags.inside { break }
+            }
+            map[r*cols+c] = flags
+        }
+    }
+    move map
+}
+
+priv fn n9_filter_strip(mut chunk: [i16], origin: u64, h: N9Header, grid: N9Grid, stable: [u32],
+    plane: VideoPlane, first: u64, end: u64, index: u64, map: [N9Flat], edges: [std.sync.Channel<N9Seam>], done: std.sync.Channel<N9TopRow>) {
+    let sb_h = 64u64>>plane.sy
+    let sb_w = 64u64>>plane.sx
+    let count = end-first
+    let cols = (h.cols+7)/8
+    let above = first > 0
+    let below = end < (h.rows+7)/8
+    let top = if above { Vec.filled(8*plane.stride,0i16) } else { [] }
+    // A row needs the right edge of the superblock above it to have been filtered.
+    for wave in 0u64..cols+count-1 {
+        let start = if wave < cols { 0u64 } else { wave+1-cols }
+        for r in start..std.num.min(count,wave+1) {
+            let col = wave-r
+            let row = first+r
+            let seam = r == 0 && above
+            let flat = map[row*cols+col]
+            if !flat.inside || !flat.left {
+                n9_filter_sb_into(mut chunk,origin,h,grid,stable,plane,col*8,row*8,false,false)
+            }
+            if seam && !flat.top && (try edges[index-1].recv()) is .Ok(msg) {
+                let x = msg.col*sb_w
+                for y in 0u64..8 { copy_samples(mut top,y*plane.stride+x,msg.pixels,y*64,msg.width) }
+                n9_filter_sb_edge0(mut top,mut chunk,std.num.min(sb_h,plane.rows-first*sb_h),h,grid,plane,col*8,row*8)
+            }
+            if !flat.inside || !flat.top {
+                n9_filter_sb_into(mut chunk,origin,h,grid,stable,plane,col*8,row*8,true,seam)
+            }
+            if below && r+1 == count {
+                if col != 0 && !map[end*cols+col-1].top { n9_send_seam(edges[index],chunk,count*sb_h,sb_w,plane.stride,col-1) }
+                if col+1 == cols && !map[end*cols+col].top { n9_send_seam(edges[index],chunk,count*sb_h,sb_w,plane.stride,col) }
+            }
+        }
+    }
+    if above { let _ = done.send(N9TopRow { offset: origin, pixels: move top, row: first, step: sb_w }) }
+}
+
+priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tasks } {
+    let grid = d.previous
     let h = t.h
     let planes = t.image.planes
-    let grid = t.grid.view_of()
-    let sb_rows = (h.rows+7)/8
-    let sb_cols = (h.cols+7)/8
-    let parallel = sb_rows >= 4 && planes[0].rows*planes[0].stride >= 262144 && std.tasks.Tasks.width() > 1
-    if parallel {
-        // Plane 0 (Y): 2-SB-row wavefront across all cores (17 chunks on 4K -> 16 seams).
-        let plane = planes[0]
-        let sb_h = 64u64
-        let sb_w = 64u64
-        let chunk_sbs = 2u64
-        let num_chunks = (sb_rows+chunk_sbs-1)/chunk_sbs
-        let chunk_span = chunk_sbs*sb_h*plane.stride
-        let plane_end = plane.offset+plane.rows*plane.stride
-        let chans = Vec.new_linear<std.sync.Channel<N9Seam>>()
-        for _ in 0u64..num_chunks-1 {
-            chans.push_linear(std.sync.Channel.new<N9Seam>(sb_cols))
+    let stable = t.image.flat.view_of()
+    let rows = (h.rows+7)/8
+    let cols = (h.cols+7)/8
+    let aligned = planes[1].offset == rows*64*planes[0].stride
+    if t.defer_inter || (aligned && rows >= 4 && planes[1].offset >= 262144 && std.tasks.Tasks.width() > 1) {
+        let map = if h.level > 0 { n9_filter_map(h,stable,cols,rows) } else { [] }
+        let span = planes[0].stride*256
+        let chunks = (t.image.pixels.len()+span-1)/span
+        let seams = if h.level == 0 { 0u64 } else { chunks-1-n9_num(planes[1].offset%span == 0)-n9_num(planes[2].offset%span == 0) }
+        let outgoing = Vec.new_linear<std.sync.Channel<N9Above>>()
+        if t.defer_inter {
+            for _ in 1u64..chunks { outgoing.push_linear(std.sync.Channel.new<N9Above>((h.cols*8+N9_GROUP-1)/N9_GROUP)) }
         }
-        let done_ch = std.sync.Channel.new<N9TopRow>(num_chunks)
-        let chan_view = chans.view_of()
-        let done_view = done_ch
-        std.tasks.par_for_chunks_mut<i16>(mut t.image.pixels[plane.offset..plane_end],chunk_span,|ci, mut chunk| {
-            let j0 = ci*chunk_sbs
-            let sbs_here = std.num.min(chunk_sbs,sb_rows-j0)
-            let origin = plane.offset+ci*chunk_span
-            let chunk_rows = chunk.len()/plane.stride
-            let top = if ci > 0 { Vec.filled(8*plane.stride,0i16) } else { [] }
-            let x_done = [0u64;2]
-            let sent = 0u64
-            for i in 0u64..sb_cols {
-                if ci > 0 {
-                    if (try chan_view[ci-1].recv()) is .Ok(msg) {
-                        let x0 = msg.col*sb_w
-                        for r in 0u64..8 { copy_samples(mut top,r*plane.stride+x0,msg.pixels,r*64,msg.width) }
-                    }
+        let messages = outgoing.view_of()
+        let channels = Vec.new_linear<std.sync.Channel<N9Seam>>()
+        if h.level > 0 {
+            for _ in 1u64..chunks { channels.push_linear(std.sync.Channel.new<N9Seam>(cols)) }
+        }
+        let done = std.sync.Channel.new<N9TopRow>(chunks)
+        let edges = channels.view_of()
+        let complete = done
+        let image = std.mem.replace(mut t.image.pixels,[])
+        let tile = t
+        std.tasks.par_for_chunks_mut<i16>(mut image,span,|i, mut band| {
+            let start = span*i
+            let last = start+band.len()
+            for p in 0u64..3 {
+                let plane = planes[2-p]
+                let step = (64u64>>plane.sy)*plane.stride
+                let limit = plane.offset+rows*step
+                if limit <= start || last <= plane.offset { continue }
+                let origin = std.num.max(start,plane.offset)
+                let stop = std.num.min(limit,last)
+                let first = (origin-plane.offset)/step
+                let end = (stop-plane.offset)/step
+                if tile.defer_inter {
+                    n9_rebuild_strip(d,mut band[origin-start..stop-start],origin,tile,parts,2-p,first,end,i,messages)
                 }
-                n9_filter_sb_into(mut chunk,origin,h,grid,plane,i*8,j0*8,false,false)
-                if ci > 0 {
-                    n9_filter_sb_edge0(mut top,mut chunk,std.num.min(sb_h,chunk_rows),h,grid,plane,i*8,j0*8)
-                    n9_filter_sb_into(mut chunk,origin,h,grid,plane,i*8,j0*8,true,true)
-                } else {
-                    n9_filter_sb_into(mut chunk,origin,h,grid,plane,i*8,j0*8,true,false)
-                }
-                x_done[0] = i+1
-                if sbs_here == 2 {
-                    let lim1 = if x_done[0] == sb_cols { sb_cols } else { x_done[0]-1 }
-                    while x_done[1] < lim1 {
-                        let i1 = x_done[1]
-                        n9_filter_sb_into(mut chunk,origin,h,grid,plane,i1*8,(j0+1)*8,false,false)
-                        n9_filter_sb_into(mut chunk,origin,h,grid,plane,i1*8,(j0+1)*8,true,false)
-                        x_done[1] = i1+1
-                    }
-                }
-                if ci+1 < num_chunks {
-                    let bottom_done = x_done[sbs_here-1]
-                    let send_lim = if bottom_done == sb_cols { sb_cols } else if bottom_done > 0 { bottom_done-1 } else { 0u64 }
-                    while sent < send_lim {
-                        n9_send_seam(chan_view[ci],chunk,sbs_here*sb_h,sb_w,plane.stride,sent)
-                        sent += 1
-                    }
+                if h.level > 0 {
+                    n9_filter_strip(mut band[origin-start..stop-start],origin,h,grid,stable,plane,first,end,i,map,edges,complete)
                 }
             }
-            if sbs_here == 2 {
-                while x_done[1] < sb_cols {
-                    let i1 = x_done[1]
-                    n9_filter_sb_into(mut chunk,origin,h,grid,plane,i1*8,(j0+1)*8,false,false)
-                    n9_filter_sb_into(mut chunk,origin,h,grid,plane,i1*8,(j0+1)*8,true,false)
-                    x_done[1] = i1+1
-                }
-            }
-            if ci+1 < num_chunks {
-                while sent < sb_cols {
-                    n9_send_seam(chan_view[ci],chunk,sbs_here*sb_h,sb_w,plane.stride,sent)
-                    sent += 1
-                }
-            }
-            if ci > 0 { let _ = done_view.send(N9TopRow { row: j0, pixels: move top }) }
         })
-        for _ in 0u64..num_chunks-1 {
-            if (try done_ch.recv()) is .Ok(msg) {
-                let dst_base = plane.offset+(msg.row*sb_h-7)*plane.stride
-                copy_samples(mut t.image.pixels,dst_base,msg.pixels,plane.stride,7*plane.stride)
-            }
-        }
-        chans.drain_with(|move ch| {
+        t.image.pixels = move image
+        outgoing.drain_with(|move ch| {
             std.sync.Channel.close(ch)
             std.sync.Channel.release(move ch)
         })
-        std.sync.Channel.close(done_ch)
-        std.sync.Channel.release(move done_ch)
-        // Planes 1 and 2 (U and V) are small and independent; run them in parallel without channel overhead.
-        let uv_start = planes[1].offset
-        let uv_span = planes[1].rows*planes[1].stride
-        let uv_end = planes[2].offset+planes[2].rows*planes[2].stride
-        if planes[2].offset == uv_start+uv_span && uv_end == uv_start+2*uv_span {
-            std.tasks.par_for_chunks_mut<i16>(mut t.image.pixels[uv_start..uv_end],uv_span,|part, mut pixels| {
-                let p_info = planes[1+part]
-                let orig = uv_start+part*uv_span
-                for j in 0u64..sb_rows {
-                    for i in 0u64..sb_cols {
-                        n9_filter_sb_into(mut pixels,orig,h,grid,p_info,i*8,j*8,false,false)
-                        n9_filter_sb_into(mut pixels,orig,h,grid,p_info,i*8,j*8,true,false)
-                    }
-                }
-            })
-        } else {
-            for p in 1u64..3 {
-                let p_info = planes[p]
-                for j in 0u64..sb_rows {
-                    for i in 0u64..sb_cols {
-                        n9_filter_sb_into(mut t.image.pixels,0,h,grid,p_info,i*8,j*8,false,false)
-                        n9_filter_sb_into(mut t.image.pixels,0,h,grid,p_info,i*8,j*8,true,false)
+        for _ in 0u64..seams {
+            if (try done.recv()) is .Ok(msg) {
+                let stride = msg.pixels.len()/8
+                let col = 0u64
+                while col < cols {
+                    if map[msg.row*cols+col].top { col += 1; continue }
+                    let start = col*msg.step
+                    col += 1
+                    while col < cols && !map[msg.row*cols+col].top { col += 1 }
+                    let n = std.num.min(stride,col*msg.step)-start
+                    for y in 1u64..8 {
+                        copy_samples(mut t.image.pixels,msg.offset-(8-y)*stride+start,msg.pixels,y*stride+start,n)
                     }
                 }
             }
         }
+        channels.drain_with(|move ch| {
+            std.sync.Channel.close(ch)
+            std.sync.Channel.release(move ch)
+        })
+        std.sync.Channel.close(done)
+        std.sync.Channel.release(move done)
         return
     }
-    let span = filter_span(planes,t.image.pixels.len())
+    let span = planes[1].offset
     std.tasks.par_for_chunks_mut<i16>(mut t.image.pixels,span,|part, mut pixels| {
         for p in 0u64..3 {
             let plane = planes[p]
             if plane.offset/span != part { continue }
             plane.offset -= span*part
-            for j in 0u64..sb_rows {
-                for i in 0u64..sb_cols {
-                    n9_filter_sb_into(mut pixels,0,h,grid,plane,i*8,j*8,false,false)
-                    n9_filter_sb_into(mut pixels,0,h,grid,plane,i*8,j*8,true,false)
+            for j in 0u64..rows {
+                for i in 0u64..cols {
+                    n9_filter_sb_into(mut pixels,0,h,grid,stable,plane,i*8,j*8,false,false)
+                    n9_filter_sb_into(mut pixels,0,h,grid,stable,plane,i*8,j*8,true,false)
                 }
             }
         }

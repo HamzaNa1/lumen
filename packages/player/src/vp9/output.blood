@@ -7,15 +7,15 @@ priv fn n9_render(mut colors: ColorOutput, pic: N9Picture, index: u64) -> Frame 
     let signal = video_signal(colors.container,primary,2,code,f.full)
     let y = pic.planes[0]
     let u = pic.planes[1]
-    if colors.deferred && code != 0 && u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset == y.rows*y.stride && !pic.pixels.is_empty() {
-        let source = PlanarSource { reference: index+1, pending_samples: pic.pixels.len(), signal, stride: y.stride, rows: y.rows }
+    if colors.deferred && code != 0 && u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset >= y.rows*y.stride && !pic.pixels.is_empty() {
+        let source = PlanarSource { flat: pic.flat.clone(), reference: index+1, pending_samples: pic.pixels.len(), signal, stride: y.stride, rows: u.offset/y.stride }
         return Frame { width: y.width, height: y.height, depth: f.depth, pixel_aspect: pic.aspect, chroma: 420, source: move source }
     }
     planar_frame(mut colors,signal,pic.pixels,pic.planes,f.depth,pic.aspect)
 }
 
-priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool, mut queue: Vec<QueuedFrame>) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    let index = n9_packet(mut decoder,mut queue,data)?
+priv fn n9_decode(mut decoder: Vp9, data: [u8], display: bool, mut queue: Vec<QueuedFrame>, ahead: [VideoPacket] = []) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let index = n9_packet(mut decoder,mut queue,data,ahead)?
     if display && index < decoder.pictures.len() { n9_render(mut decoder.colors,decoder.pictures[index],index) }
     else { Frame {} }
 }

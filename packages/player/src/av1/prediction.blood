@@ -41,7 +41,7 @@ priv fn a1_obmc(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block, b: A1Re
             let y = a.y+(if top { 0u64 } else { k })
             if x >= h.cols || y >= h.rows { break }
             let at = if top { (y-1)*h.cols+(x|1) } else { (y|1)*h.cols+x-1 }
-            let c = f.cells[at]
+            let c = a1_cell(f.grid,at)
             let size = c.size.to_u64()
             let step = std.num.clamp(if top { A1_BW[size] } else { A1_BH[size] },2u64,16u64)
             if c.refs[0] > 0 {
@@ -74,9 +74,9 @@ priv fn a1_buffers(mut work: A1Buffers, h: A1Header) {
     work.mask = Vec.filled(n*n,0u8)
 }
 
-priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) fails { Error } {
+priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut work: A1Buffers, a: A1Block) fails { Error } {
     let h = f.pic.h
-    a1_buffers(mut t.work,h)
+    a1_buffers(mut work,h)
     for p in 0u64..1+2*a1_num(a.has_uv) {
         let plane = f.pic.planes[p]
         let x = (a.x>>plane.sx)*4
@@ -88,7 +88,7 @@ priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) f
             let tx = 19u64
             for i in 0u64..19 { if A1_TW[i] == b.w && A1_TH[i] == b.h { tx = i; break } }
             if tx == 19 { fail .Malformed }
-            a1_intra(mut f,t,a,p,x,y,tx)?
+            a1_intra(mut f,a,p,x,y,tx,0)?
         }
         let divided = false
         if !h.intra && (w < 4 || height < 4) {
@@ -100,21 +100,21 @@ priv fn a1_inter_prediction(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) f
             for j in 0u64..rows {
                 for i in 0u64..cols {
                     if row+j == a.y && col+i == a.x { continue }
-                    if f.cells[(row+j)*h.cols+col+i].refs[0] == 0 { split = false }
+                    if a1_cell(f.grid,(row+j)*h.cols+col+i).refs[0] == 0 { split = false }
                 }
             }
             if split {
                 for j in 0u64..rows {
                     for i in 0u64..cols {
                         let area = A1Region { x: x+i*w, y: y+j*height, w, h: height, p }
-                        let c = if row+j == a.y && col+i == a.x { a.cell } else { f.cells[(row+j)*h.cols+col+i] }
-                        a1_predict_part(d,mut f,mut t.work,a,c,area)?
+                        let c = if row+j == a.y && col+i == a.x { a.cell } else { a1_cell(f.grid,(row+j)*h.cols+col+i) }
+                        a1_predict_part(d,mut f,mut work,a,c,area)?
                     }
                 }
                 divided = true
             }
         }
-        if !divided { a1_predict_part(d,mut f,mut t.work,a,a.cell,b)? }
-        if a.cell.motion == 1 { a1_obmc(d,mut f,mut t.work,a,b)? }
+        if !divided { a1_predict_part(d,mut f,mut work,a,a.cell,b)? }
+        if a.cell.motion == 1 { a1_obmc(d,mut f,mut work,a,b)? }
     }
 }

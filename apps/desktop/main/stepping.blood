@@ -1,13 +1,15 @@
 namespace desktop
 
-priv fn stash_pixels(mut pl: NativePlayer, move pixels: Vec<u8>) {
-    if pixels.len() >= 1920*1080*4 && pl.recycled_rgb.len() < 4 { pl.recycled_rgb.push(move pixels) }
+priv fn stash_pixels(mut pl: NativePlayer, i: u64) {
+    if pl.recycled_rgb.len() < 4 && pl.queued[i].frame.rgba().len() >= 1920*1080*4 {
+        let buf = pl.queued[i].frame.take_rgb()
+        pl.recycled_rgb.push(move buf)
+    }
 }
 
 priv fn clear_queue(mut pl: NativePlayer) {
     for i in 0u64..pl.queued.len() {
-        let px = std.mem.replace(mut pl.queued[i].frame.pixels,[])
-        stash_pixels(mut pl,move px)
+        stash_pixels(mut pl,i)
     }
     pl.queued.clear()
     pl.head = 0
@@ -40,8 +42,7 @@ priv fn trim_history(mut pl: NativePlayer) {
     for i in start..pl.queued.len() { pl.queued.swap(i-start,i) }
     let keep = pl.queued.len()-start
     for i in keep..pl.queued.len() {
-        let px = std.mem.replace(mut pl.queued[i].frame.pixels,[])
-        stash_pixels(mut pl,move px)
+        stash_pixels(mut pl,i)
     }
     pl.queued.truncate(keep)
     pl.head -= start

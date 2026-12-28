@@ -106,7 +106,7 @@ priv fn h_motion_neighbors(f: HFrame, s: HSequence, p: HParams, part: HPart, mer
                 if i == 1 && (part.shape == 1 || part.shape == 4 || part.shape == 5) { continue }
             }
         }
-        result[i] = f.vectors[h_neighbor(f,s,dx[i],dy[i]).motion]
+        result[i] = f.vectors[h_motion_id(h_neighbor(f,s,dx[i],dy[i]))]
     }
     result
 }
@@ -120,15 +120,16 @@ priv fn h_same_pair(a: [HVector;2], b: [HVector;2]) -> bool {
     true
 }
 
-priv fn h_merge(f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, idx: u64) -> [HVector;2] {
+priv fn h_merge(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, idx: u64, upper: u64 -> Option<HWppEdge>) -> [HVector;2] fails { Error } {
     if idx == 0 && part.index == 0 {
         let level = decoder.config.p.merge_level
         let y = part.y+part.h-1
         if part.x>>level != (part.x-1)>>level || part.y>>level != y>>level {
-            let left = f.vectors[h_neighbor(f,decoder.config.s,part.x-1,y).motion]
+            let left = f.vectors[h_motion_id(h_neighbor(f,decoder.config.s,part.x-1,y))]
             if h_has_mv(left) { return left }
         }
     }
+    h_wait_right(mut f,mut c,decoder.config.s,part,upper)?
     let near = h_motion_neighbors(f,decoder.config.s,decoder.config.p,part,true)
     let choices = [[HVector {};2];5]
     let n = 0u64

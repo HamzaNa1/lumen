@@ -138,6 +138,21 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                 store_reference(mut d,mut queued,move pic)
             }
             assert std.hash.crc32(image) == checksums[k]
+            if names[k] == "avc-batch" {
+                let player = Playback.open_deferred(index(data)?,Selection {})?
+                let renderer = VideoRenderer.new()
+                let rgb = RgbBuffer {}
+                for j in 0u64..t.samples.len() {
+                    let chunk = present(mut player,data)?
+                    let samples = chunk.frame.source.samples.view_of()
+                    assert samples.len() == size
+                    for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    let buffer = std.mem.replace(mut rgb,RgbBuffer {})
+                    let spent = renderer.render_reusing(mut chunk.frame,0,0,move buffer)
+                    player.recycle_samples(move spent)
+                    rgb = chunk.frame.take_rgb()
+                }
+            }
             let decoder = Avc.new(t.config)?
             let first = t.samples[0]
             let frame = decoder.decode(data[first.offset..first.offset+first.size.to_u64()],true)?

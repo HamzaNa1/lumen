@@ -177,7 +177,7 @@ priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
             if reset == 3 || (reset == 2 && i == h.context) { d.models[i] = N9_DEFAULT }
         }
         h.context = 0
-        d.previous.clear()
+        d.previous = N9Grid {}
     } else {
         h.delta = d.delta
         h.features = d.features

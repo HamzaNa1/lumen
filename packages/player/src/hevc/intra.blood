@@ -61,8 +61,12 @@ priv fn h_intra_modes(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i6
 }
 
 priv fn h_available(f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64) -> bool {
+    // Without constrained intra prediction the entire preceding row will be available at reconstruction.
+    if f.defer_right && y*h_sy(s,plane) < f.oy {
+        return x >= 0 && x*h_sx(s,plane) < s.width
+    }
     let pos = h_neighbor(f,s,x*h_sx(s,plane),y*h_sy(s,plane))
-    pos.ready&(1u8<<plane.to_u8()) != 0 && (!p.constrained || pos.mode >= 0)
+    pos.flags.to_u8()&(1u8<<plane.to_u8()) != 0 && (!p.constrained || pos.mode >= 0)
 }
 
 @overflow(wrap)
@@ -293,6 +297,6 @@ priv fn h_predict_band(mut pixels: [i16], pitch: u64, pos: u64, s: HSequence, pl
 priv fn h_predict(mut f: HFrame, s: HSequence, plane: u64, x: i64, y: i64, log: u64, mode: i64, available: [u64;3]) {
     let pitch = h_yuv_pitch(f,s,plane)
     let pos = h_yuv_at(f,s,plane,x,y)
-    let no_filt_cell = s.implicit_dpcm && f.cells[h_cell_at(f,s,x,y)].no_filter
+    let no_filt_cell = s.implicit_dpcm && f.cells[h_cell_at(f,s,x,y)].flags&H_NO_FILTER != 0
     h_predict_band(mut f.pic.yuv,pitch,pos,s,plane,log,mode,available,no_filt_cell)
 }

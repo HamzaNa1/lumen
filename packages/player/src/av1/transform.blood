@@ -290,7 +290,7 @@ priv fn a1_inverse(mut v: [i64], n: u64, family: u64, bound: i64) {
 
 @overflow(wrap)
 priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, origin: u64, x: u64, y: u64, tx: u64, kind: u64,
-    mut buf: [i64], eob: u64, lossless: bool, depth: i64, pending: bool) {
+    mut buf: [i64], eob: u64, lossless: bool, depth: i64) {
     let w = A1_TW[tx]
     let h = A1_TH[tx]
     let cw = std.num.min(info.stride-x,w)
@@ -309,7 +309,7 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, origin: u64, x: u64, y:
         for j in 0u64..ch {
             for i in 0u64..cw {
                 let k = at+j*info.stride+i
-                out[k] = if pending { std.num.clamp(dc,-max,max).to_i16() } else { std.num.clamp(out[k].to_i64()+dc,0,max).to_i16() }
+                out[k] = std.num.clamp(out[k].to_i64()+dc,0,max).to_i16()
             }
         }
         return
@@ -349,7 +349,7 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, origin: u64, x: u64, y:
             if dc == 0 { continue }
             for r in 0u64..ch {
                 let k = at+r*info.stride+i
-                out[k] = if pending { std.num.clamp(dc,-max,max).to_i16() } else { std.num.clamp(out[k].to_i64()+dc,0,max).to_i16() }
+                out[k] = std.num.clamp(out[k].to_i64()+dc,0,max).to_i16()
             }
         }
         return
@@ -371,7 +371,7 @@ priv fn a1_reconstruct(mut out: [i16], info: VideoPlane, origin: u64, x: u64, y:
             let k = at+r*info.stride+i
             let v = if ver == 2 { col[h-1-r] } else { col[r] }
             let delta = if lossless { v } else { a1_round(v,4) }
-            out[k] = if pending { std.num.clamp(delta,-max,max).to_i16() } else { std.num.clamp(out[k].to_i64()+delta,0,max).to_i16() }
+            out[k] = std.num.clamp(out[k].to_i64()+delta,0,max).to_i16()
         }
     }
 }

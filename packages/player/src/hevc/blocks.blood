@@ -36,21 +36,32 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
     let mode = if plane == 0 { cell.mode.to_i64() } else { cell.chroma.to_i64() }
     let delayed = !f.partitions.is_empty()
     // A derived chroma direction is the only one that equals the luma direction in 4:4:4.
-    let cross = p.cross && plane != 0 && cell.cbf && cell.mode == cell.chroma
+    let cross = p.cross && plane != 0 && cell.flags&H_CBF != 0 && cell.mode == cell.chroma
     let gain = if cross { h_residual_scale(mut c,plane-1)? } else { 0i64 }
-    if unit.bypassed { f.cells[h_cell_at(f,s,x,y)].no_filter = true }
+    if unit.bypassed { f.cells[h_cell_at(f,s,x,y)].flags |= H_NO_FILTER }
     if unit.intra {
         // Save availability before later transform blocks mark their samples ready.
         let available = h_spatial_mask(f,s,p,plane,x/sx,y/sy,log)
         if delayed {
-            f.spatial.push(HSpatial { plane, x: x/sx, y: y/sy, log, mode, coded: coded || gain != 0, available })
+            f.spatial.push(HSpatial {
+                start: f.residual_end.to_u32(), plane, x: x/sx, y: y/sy, log, mode, coded: coded || gain != 0, available
+            })
         } else { h_predict(mut f,s,plane,x/sx,y/sy,log,mode,available) }
     }
     if coded || gain != 0 {
         if !f.coded_ctb.is_empty() { f.coded_ctb[h_ctb_at(f,s,x,y)] = 1 }
         let luma = plane == 0
-        let pitch = h_yuv_pitch(f,s,plane)
-        let at = h_yuv_at(f,s,plane,x/sx,y/sy)
+        let pitch = if f.packed_residuals { n } else { h_yuv_pitch(f,s,plane) }
+        let at = if f.packed_residuals { f.residual_end } else { h_yuv_at(f,s,plane,x/sx,y/sy) }
+        if f.packed_residuals {
+            if f.residual_end+n*n > f.pic.yuv.len() { fail .Video }
+            if !unit.intra {
+                f.deltas[plane].push(HDelta {
+                    start: f.residual_end.to_u32(), x: (x/sx).to_u16(), y: ((y-f.oy)/sy).to_u8(), log: log.to_u8()
+                })
+            }
+            f.residual_end += n*n
+        }
         if coded && !p.cross && !unit.bypassed && !s.extended && depth <= 12 {
             let skip = p.skip && log <= p.skip_log && bin(mut c,HC_TR_SKIP+(if luma { 0u64 } else { 1u64 }))? != 0
             if !skip {
@@ -113,8 +124,8 @@ priv fn h_reconstruct(mut c: Entropy, mut f: HFrame, s: HSequence, p: HParams, s
     for j in 0u64..rows {
         let row = base+j*stride
         for i in 0u64..cols {
-            f.cells[row+i].ready |= bit_mask
-            if plane == 0 { f.cells[row+i].cbf = coded }
+            f.cells[row+i].flags |= bit_mask.to_u32()
+            if plane == 0 && coded { f.cells[row+i].flags |= H_CBF }
         }
     }
 }
@@ -191,8 +202,8 @@ priv fn h_pcm(mut c: Entropy, mut f: HFrame, s: HSequence, x: i64, y: i64, size:
         for i in 0i64..size/4 {
             let at = h_cell_at(f,s,x+i*4,y+j*4)
             f.cells[at].mode = 1
-            f.cells[at].no_filter = s.pcm_free
-            f.cells[at].ready = 7
+            if s.pcm_free { f.cells[at].flags |= H_NO_FILTER }
+            f.cells[at].flags |= H_READY
         }
     }
 }
@@ -210,14 +221,37 @@ priv fn h_clear_ctu(mut f: HFrame, s: HSequence, x: i64, y: i64, size: i64) {
     }
 }
 
-priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64) fails { Error } {
+@inline(always)
+@overflow(wrap)
+priv fn h_adjacent(f: HFrame, s: HSequence, x: i64, y: i64) -> (HCell,HCell) {
+    if f.clean.is_empty() { return (h_neighbor(f,s,x-1,y),h_neighbor(f,s,x,y-1)) }
+    let at = h_cell_at(f,s,x,y)
+    let left = if x == 0 { HCell {} } else { f.cells[at-1] }
+    let top = if y == 0 { HCell {} } else { f.cells[at-h_cell_stride(f,s)] }
+    (left,top)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_write_skip(mut f: HFrame, base: u64, stride: u64, side: u64, cell: HCell, state: u32) {
+    let v = cell
+    for j in 0u64..side {
+        let at = base+j*stride
+        v.flags = state|if j == 0 { H_Y_EDGE } else { 0u32 }
+        std.slice.fill(mut f.cells[at..at+side],v)
+        f.cells[at].flags |= H_X_EDGE
+    }
+}
+
+priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64, upper: u64 -> Option<HWppEdge>) fails { Error } {
     let s = decoder.config.s
     let p = decoder.config.p
     let size = 1i64<<log
     let bypassed = p.bypass && bin(mut c,HC_BYPASS)? != 0
     let skip = false
     if sh.kind != 2 {
-        let ctx = yes(h_neighbor(f,s,x-1,y).skip)+yes(h_neighbor(f,s,x,y-1).skip)
+        let (left,top) = h_adjacent(f,s,x,y)
+        let ctx = yes(left.flags&H_SKIP != 0)+yes(top.flags&H_SKIP != 0)
         skip = bin(mut c,HC_SKIP+ctx)? != 0
     }
     if !skip && log == s.ctb && f.bw != 0 { h_clear_ctu(mut f,s,x,y,size) }
@@ -234,7 +268,7 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
             h_intra_modes(mut c,mut f,s,x,y,size,split)?
         }
     } else {
-        residual = h_inter(mut c,mut f,decoder,sh,x,y,log,skip,split)?
+        residual = h_inter(mut c,mut f,decoder,sh,x,y,log,skip,split,upper)?
     }
     if residual { h_transform_tree(mut c,mut f,s,p,sh,unit,x,y,log,0,0,[true,true,false,false])? }
     else if !skip { h_mark(mut f,s,x,y,size,size,true) }
@@ -244,17 +278,9 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     let d_val = (s.ctb-log).to_i8()
     let qp_val = f.qp.to_i8()
     if skip {
-        let cell = HCell { skip: true, depth: d_val, qp: qp_val, no_filter: bypassed,
-            ready: 7, motion: (f.vectors.len()-1).to_u32() }
-        for j in 0u64..side {
-            let at = base+j*stride
-            let flags = if j == 0 { 2u8 } else { 0u8 }
-            cell.prediction = flags
-            cell.transform = flags
-            for i in 0u64..side { f.cells[at+i] = cell }
-            f.cells[at].prediction |= 1
-            f.cells[at].transform |= 1
-        }
+        let state = H_READY|H_SKIP|(if bypassed { H_NO_FILTER } else { 0u32 })|((f.vectors.len()-1).to_u32()<<10)
+        let cell = HCell { depth: d_val, qp: qp_val }
+        h_write_skip(mut f,base,stride,side,cell,state)
         return
     }
     for j in 0u64..side {
@@ -263,14 +289,13 @@ priv fn h_unit(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
             let at = row+i
             f.cells[at].depth = d_val
             f.cells[at].qp = qp_val
-            f.cells[at].skip = skip
-            if bypassed { f.cells[at].no_filter = true }
-            f.cells[at].ready = 7
+            if bypassed { f.cells[at].flags |= H_NO_FILTER }
+            f.cells[at].flags |= H_READY
         }
     }
 }
 
-priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64) fails { Error } {
+priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64, upper: u64 -> Option<HWppEdge>) fails { Error } {
     let s = decoder.config.s
     let p = decoder.config.p
     if x >= s.width || y >= s.height { return }
@@ -278,7 +303,8 @@ priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
     let split = x+size > s.width || y+size > s.height
     if !split && log > s.min_cu {
         let depth = s.ctb-log
-        let ctx = yes(h_neighbor(f,s,x-1,y).depth.to_i64() > depth)+yes(h_neighbor(f,s,x,y-1).depth.to_i64() > depth)
+        let (left,top) = h_adjacent(f,s,x,y)
+        let ctx = yes(left.depth.to_i64() > depth)+yes(top.depth.to_i64() > depth)
         split = bin(mut c,HC_SPLIT+ctx)? == 1
     }
     if sh.adjust && log >= p.offsets_log {
@@ -297,8 +323,8 @@ priv fn h_tree(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64,
         if log <= s.min_cu { fail .Video }
         if log == s.ctb && f.bw != 0 { h_clear_ctu(mut f,s,x,y,size) }
         for i in 0i64..4 {
-            h_tree(mut c,mut f,decoder,sh,x+i%2*(size/2),y+i/2*(size/2),log-1)?
+            h_tree(mut c,mut f,decoder,sh,x+i%2*(size/2),y+i/2*(size/2),log-1,upper)?
         }
-    } else { h_unit(mut c,mut f,decoder,sh,x,y,log)? }
+    } else { h_unit(mut c,mut f,decoder,sh,x,y,log,upper)? }
     if group { f.prev_qp = f.qp }
 }

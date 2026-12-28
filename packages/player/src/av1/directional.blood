@@ -55,25 +55,25 @@ priv fn a1_edge_at(edge: A1Edge, coord: i64, last: i64) -> i64 {
     (edge.v[k]*(32-frac)+edge.v[k+1]*frac+16)>>5
 }
 
-priv fn a1_smooth_neighbor(f: A1Frame, t: A1Tile, a: A1Block, p: u64) -> bool {
+priv fn a1_smooth_neighbor(f: A1Frame, a: A1Block, p: u64) -> bool {
     let info = f.pic.planes[p]
     let stride = f.pic.h.cols
     let x = (a.x>>info.sx)<<info.sx
     let y = (a.y>>info.sy)<<info.sy
-    if y > t.top {
-        let top = f.cells[(y-1)*stride+x+info.sx]
+    if y > a.tile_top {
+        let top = a1_cell(f.grid,(y-1)*stride+x+info.sx)
         let mode = if p == 0 { top.y } else { top.uv }
         if !top.inter && mode >= 9 && mode <= 11 { return true }
     }
-    if x > t.left {
-        let left = f.cells[(y+info.sy)*stride+x-1]
+    if x > a.tile_left {
+        let left = a1_cell(f.grid,(y+info.sy)*stride+x-1)
         let mode = if p == 0 { left.y } else { left.uv }
         if !left.inter && mode >= 9 && mode <= 11 { return true }
     }
     false
 }
 
-priv fn a1_directional(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, w: u64, h: u64,
+priv fn a1_directional(mut f: A1Frame, a: A1Block, p: u64, x: u64, y: u64, w: u64, h: u64,
     mut top: A1Edge, mut left: A1Edge, angle: i64, above: bool, side: bool) {
     let info = f.pic.planes[p]
     let max = (1i64<<f.pic.h.s.depth)-1
@@ -83,7 +83,7 @@ priv fn a1_directional(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y:
             top.v[1] = v
             left.v[1] = v
         }
-        let smooth = a1_smooth_neighbor(f,t,a,p)
+        let smooth = a1_smooth_neighbor(f,a,p)
         let right = if angle < 90 { h } else { 0u64 }
         let bottom = if angle > 180 { w } else { 0u64 }
         a1_edge_filter(mut top,above,std.num.min(a1_coded_extent(info.width,info.sx)-x,w)+right,w+right,w+h,smooth,angle-90,max)

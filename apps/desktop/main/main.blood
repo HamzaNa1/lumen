@@ -579,7 +579,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     }
 }
 
-priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<Vec<u8>>) -> u8 needs {
+priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
@@ -674,7 +674,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                 }
                 "video_probe" => {
                     let rate = if rt.player.head == rt.player.queued.len() { 0u64 } else { rt.player.queued[rt.player.head].audio.rate }
-                    let pixels = rt.player.frame.pixels
+                    let pixels = rt.player.frame.rgba()
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
                     let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
@@ -692,7 +692,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
     0u8
 }
 
-priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<Vec<u8>>) -> u8 needs {
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -879,7 +879,7 @@ pub fn main() -> u8 {
             let frames = std.sync.Channel.new<Decoded>(1)
             let sizes = std.sync.Channel.new<VideoTarget>(1)
             let free_yuv = std.sync.Channel.new<player.VideoBuffer>(4)
-            let free_rgb = std.sync.Channel.new<Vec<u8>>(4)
+            let free_rgb = std.sync.Channel.new<player.RgbBuffer>(4)
             let path = pulse_path()
             let sounds = std.sync.Channel.new<Sound>(SOUND_SLOTS+1)
             let timing = std.sync.Channel.new<DeviceTime>(4)

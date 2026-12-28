@@ -14,7 +14,23 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
         ]
         let d = Vp8 {}
         assert t.samples.len() == expected.len()
+        let packets: Vec<VideoPacket> = []
         for i in 0u64..t.samples.len() {
+            if i == 1 {
+                for sample in t.samples[1..7] {
+                    packets.push(VideoPacket { data: data[sample.offset..sample.offset+sample.size.to_u64()].to_vec() })
+                }
+                vp_plan_packets(d,mut packets)?
+            }
+            if !packets.is_empty() {
+                let packet = packets.remove(0) ?? { fail Error.Video }
+                let .Vp8 { work, spec } = move packet.plan else { fail Error.Video }
+                let pixels = Vec.filled(spec.w*spec.rows*384,0u8)
+                let flat: Vec<u8> = []
+                vp_reconstruct(d,mut pixels,spec.header,work,spec.w,spec.rows,mut flat)?
+                assert std.hash.crc32(pixels) == expected[i]
+                if !packets.is_empty() { vp_fill_packets(mut packets) }
+            }
             let s = t.samples[i]
             let show = vp_picture(mut d,data[s.offset..s.offset+s.size.to_u64()])?
             assert show

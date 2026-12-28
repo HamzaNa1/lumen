@@ -1,0 +1,196 @@
+namespace player
+
+@derive(Copy)
+priv struct N9Cursor {
+    start: u64 = 0
+    limit: u64 = 0
+    row: u64 = 0
+    reader: BoolCursor = BoolCursor {}
+}
+
+priv struct N9Batch {
+    pool: Vec<N9Tile>
+    partial: Vec<Vec<N9Tile>>
+    ready: bool = false
+}
+
+priv fn n9_metadata(d: Vp9) -> Vp9 {
+    let next = Vp9 { slots: d.slots, visible: d.visible, format: d.format, delta: d.delta, features: d.features, models: d.models }
+    for pic in d.pictures { next.pictures.push(N9Picture { format: pic.format }) }
+    move next
+}
+
+priv fn n9_forecast(d: Vp9, slots: [u64;8], index: u64) -> Vp9 {
+    let next = n9_metadata(d)
+    next.slots = slots
+    if index == next.pictures.len() { next.pictures.push(N9Picture { format: d.format }) }
+    else { next.pictures[index].format = d.format }
+    move next
+}
+
+priv fn n9_ahead_header(mut next: Vp9, packet: [u8]) -> (N9Header,N9Probs) fails { Error } {
+    if packet.is_empty() || packet.len() > MAX_PACKET || packet[packet.len()-1]>>5 == 6 { fail .Video }
+    let h = n9_header(mut next,packet)?
+    if h.existing < 8 || h.intra || h.resilient || !n9_parallel_picture(h) { fail .Video }
+    let p = N9Probs { prob: next.models[h.context] }
+    n9_compressed(mut h,mut p,packet[h.header..h.header+h.length])?
+    (h,move p)
+}
+
+priv fn n9_follow(mut next: Vp9, h: N9Header, p: N9Probs, packet: [u8]) -> (N9Header,N9Probs) fails { Error } {
+    if !h.parallel || h.tile_y != 0 || h.tile_x < 1 || h.tile_x > 3 { fail .Video }
+    n9_save(mut next,h,p)
+    next.format = h.format
+    next.delta = h.delta
+    next.features = h.features
+    next.visible = h.visible
+    let used = [false;10]
+    for i in 0u64..8 { if (h.refresh>>i)&1 == 0 { used[next.slots[i]] = true } }
+    let index = 0u64
+    while used[index] { index += 1 }
+    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { next.slots[i] = index } }
+    if index == next.pictures.len() { next.pictures.push(N9Picture { format: h.format }) }
+    else { next.pictures[index].format = h.format }
+    let (b,seed) = n9_ahead_header(mut next,packet)?
+    if !b.parallel || b.tile_y != 0 || b.tile_x != h.tile_x || b.format.width != h.format.width || b.format.height != h.format.height { fail .Video }
+    (b,move seed)
+}
+
+priv fn n9_resume(mut t: N9Tile, d: Vp9, data: [u8], stop: u64) fails { Error } {
+    let at = t.cursor
+    if stop > 0 && at.row >= stop { return }
+    let r = BoolReader { data: data[at.start..at.limit] }
+    bool_resume(mut r,at.reader)
+    n9_rows(d,mut t,mut r,at.row,t.h.rows,stop)?
+    if stop == 0 { t.cursor = N9Cursor {} }
+    else { t.cursor.start = at.start; t.cursor.limit = at.limit }
+}
+
+priv fn n9_prefix(d: Vp9, mut pool: Vec<N9Tile>, h: N9Header, seed: N9Probs, data: [u8], limits: [u64;8], percent: u64 = 0) needs { std.tasks.Tasks } fails { Error } {
+    let cols = 1u64<<h.tile_x
+    if pool.len() < cols {
+        pool.reserve(cols-pool.len())
+        while pool.len() < cols { pool.push(N9Tile {}) }
+    }
+    pool.truncate(cols)
+    std.tasks.par_for_chunks_mut<N9Tile>(mut pool,1,|i, mut slot| {
+        if slot[0].cursor.row != 0 {
+            if (try n9_resume(mut slot[0],d,data,limits[i])) is .Err(_) { slot[0].failed = true }
+        } else if (try n9_columns_into(mut slot[0],d,h,seed,data,i,i+1,true,limits[i],percent)) is .Err(_) {
+            slot[0].failed = true
+        }
+        if !slot[0].failed { n9_keep_column(mut slot[0]) }
+    })
+    for part in pool { if part.failed { fail .Video } }
+}
+
+@overflow(wrap)
+priv fn n9_keep_column(mut t: N9Tile) {
+    let rows = std.num.min(t.h.rows,t.cursor.row)
+    let width = t.right-t.left
+    let ids = Vec.filled(rows*width,0u32)
+    for y in 0u64..rows {
+        let start = y*t.h.cols+t.left
+        for i in 0u64..width { ids[y*width+i] = t.grid.ids[start+i] }
+    }
+    let cells: Vec<N9Cell> = []
+    cells.append_copy(t.grid.cells)
+    t.history = N9Grid { cells: move cells, ids: move ids }
+}
+
+priv fn n9_history(mut ctx: Vp9, mut prefix: [N9Tile]) -> [u64;8] {
+    let limits = [0u64;8]
+    for i in 0u64..prefix.len() {
+        limits[i] = prefix[i].cursor.row
+        ctx.columns.push(std.mem.replace(mut prefix[i].history,N9Grid {}))
+    }
+    limits
+}
+
+@inline(always)
+priv fn n9_colocated(d: Vp9, t: N9Tile, x: u64, y: u64) -> N9Cell {
+    if d.columns.is_empty() { return n9_cell(d.previous,y*t.h.cols+x) }
+    n9_cell(d.columns[t.column],y*(t.right-t.left)+x-t.left)
+}
+
+priv struct N9Stage {
+    prior: Vp9 = Vp9 {}
+    h: N9Header
+    seed: N9Probs
+    parts: Vec<N9Tile> = []
+    limits: [u64;8] = [0;8]
+    failed: bool = false
+}
+
+priv fn n9_parse_ahead(d: Vp9, mut task: N9Batch, ahead: [VideoPacket], slots: [u64;8], index: u64) needs { std.tasks.Tasks } fails { Error } {
+    let next = n9_forecast(d,slots,index)
+    let (h,p) = n9_ahead_header(mut next,ahead[0].data)?
+    let stages: Vec<N9Stage> = [N9Stage { h, seed: move p }]
+    let cols = 1u64<<h.tile_x
+    if cols <= std.tasks.Tasks.width() {
+        for i in 1u64..std.num.min(VP9_AHEAD-1,ahead.len()) {
+            let (header,seed) = n9_follow(mut next,stages[i-1].h,stages[i-1].seed,ahead[i].data) ?? { break }
+            stages.push(N9Stage { prior: n9_metadata(next), h: header, seed: move seed })
+        }
+    } else { task.partial.clear() }
+    // A tile row only reads motion and segmentation at the same positions in the preceding frame.
+    // On startup stagger the tiles by encoded bytes. Later passes stop at the previous frame’s completed row.
+    let count = stages.len()
+    for i in 0u64..count {
+        if i < task.partial.len() { stages[i].parts = std.mem.replace(mut task.partial[i],[]) }
+        else if i+1 == count {
+            stages[i].parts = std.mem.replace(mut task.pool,[])
+            for j in 0u64..stages[i].parts.len() { stages[i].parts[j].cursor = N9Cursor {} }
+        }
+        if i+1 == count { break }
+        if stages[i].parts.is_empty() {
+            let prior: view Vp9 = if i == 0 { d } else { stages[i].prior }
+            let frame = stages[i].h
+            let limits = if i == 0 { [h.rows;8] } else { stages[i].limits }
+            let data = ahead[i].data[frame.header+frame.length..]
+            let parts: Vec<N9Tile> = []
+            n9_prefix(prior,mut parts,frame,stages[i].seed,data,limits,100*(count-i-1)/count)?
+            stages[i].parts = move parts
+        }
+        let context = std.mem.replace(mut stages[i+1].prior,Vp9 {})
+        let limits = n9_history(mut context,mut stages[i].parts)
+        stages[i+1].limits = limits
+        stages[i+1].prior = move context
+    }
+    task.partial.clear()
+    std.tasks.par_for_chunks_mut<N9Stage>(mut stages,1,|i, mut slot| {
+        let parts = std.mem.replace(mut slot[0].parts,[])
+        let frame = slot[0].h
+        let data = ahead[i].data[frame.header+frame.length..]
+        if i == 0 {
+            let resume = !parts.is_empty() && parts[0].cursor.row != 0
+            if (try n9_tiles(d,mut parts,frame,slot[0].seed,data,resume)) is .Err(_) { slot[0].failed = true }
+        } else {
+            if (try n9_prefix(slot[0].prior,mut parts,frame,slot[0].seed,data,slot[0].limits)) is .Err(_) { slot[0].failed = true }
+        }
+        slot[0].parts = move parts
+    })
+    for stage in move stages {
+        if stage.failed { break }
+        if task.ready { task.partial.push(move stage.parts) }
+        else { task.pool = move stage.parts; task.ready = true }
+    }
+}
+
+// Reconstruction reads reference pixels. Future entropy decoding uses only motion and segmentation metadata.
+priv fn n9_ahead(d: Vp9, mut t: N9Tile, mut parts: [N9Tile], ahead: [VideoPacket], slots: [u64;8],
+    index: u64, move task: N9Batch) -> N9Batch needs { std.tasks.Tasks } {
+    let pending = std.sync.Channel.new<N9Batch>(1)
+    let _ = pending.send(move task)
+    let result = scope {
+        let parse = fork {
+            let work = pending.recv() ?? N9Batch { pool: [], partial: [] }
+            if (try n9_parse_ahead(d,mut work,ahead,slots,index)) is .Err(_) { work.partial.clear() }
+            work
+        }
+        n9_finish(d,mut t,mut parts)
+        std.tasks.Task.join_ok(move parse)
+    }
+    std.sync.Channel.release(move pending)
+    move result
+}

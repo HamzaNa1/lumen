@@ -8,12 +8,22 @@ priv struct N9Cell {
     segment: u8 = 0
     predicted: bool = false
     skip: bool = false
-    pending: u16 = 0
     refs: [u8;2] = [0;2]
     modes: [u8;4] = [0;4]
     uv: u8 = 0
+    level: u8 = 0
     filter: u8 = 4
     mv: [[MotionVector;2];4] = [[MotionVector {};2];4]
+}
+
+priv struct N9Grid {
+    ids: Vec<u32> = []
+    cells: Vec<N9Cell> = []
+}
+
+@inline
+priv fn n9_cell(grid: N9Grid, i: u64) -> N9Cell {
+    grid.cells[grid.ids[i].to_u64()]
 }
 
 priv struct N9Picture {
@@ -21,6 +31,7 @@ priv struct N9Picture {
     planes: [VideoPlane;3] = [VideoPlane {};3]
     aspect: f64 = 1.0
     pixels: Vec<i16> = []
+    flat: Vec<u32> = []
 }
 
 priv struct Vp9 {
@@ -28,9 +39,13 @@ priv struct Vp9 {
     models: [[u8;2051];4] = [N9_DEFAULT;4]
     pictures: Vec<N9Picture> = []
     slots: [u64;8] = [9;8]
-    previous: Vec<N9Cell> = []
-    pool_yuv: Vec<Vec<i16>> = []
+    previous: N9Grid = N9Grid {}
+    columns: Vec<N9Grid> = []
+    pool_yuv: Vec<VideoBuffer> = []
     pool_tiles: Vec<N9Tile> = []
+    spare: Vec<N9Tile> = []
+    partial: Vec<Vec<N9Tile>> = []
+    ready: bool = false
     format: N9Format = N9Format {}
     visible: bool = false
     key: bool = false
@@ -43,62 +58,53 @@ priv struct N9PendingInter {
     x: u16
     y: u16
     c: N9Cell
-    tx_start: u32 = 0
-    tx_end: u32 = 0
-    done: bool = false
+    copy: u64 = 0xffffffffffffffff
 }
 
 @derive(Copy)
 priv struct N9PendingTx {
     x: u16
     y: u16
-    plane: u8
     tx: u8
     kind: u8
-    done: bool = false
+    mode: u8 = 255
+    left: bool = false
+    right: bool = false
     count: u16
     start: u32
     nz_len: u16
-}
-
-@derive(Copy)
-priv struct N9Coeff {
-    pos: u16
-    val: i32
 }
 
 priv struct N9Tile {
     h: N9Header = N9Header {}
     p: N9Probs = N9Probs {}
     image: N9Picture = N9Picture { format: N9Format {} }
-    grid: Vec<N9Cell> = []
+    grid: N9Grid = N9Grid {}
+    history: N9Grid = N9Grid {}
+    column: u64 = 0
     top: Vec<u8> = []
     side: [u8;48] = [0;48]
     coeff: [i64;1024] = [0;1024]
     cache: [u8;1024] = [0;1024]
     left: u64 = 0
     right: u64 = 0
-    pixel_count: u64 = 0
     defer_inter: bool = false
     pending_inter: Vec<Vec<N9PendingInter>> = []
     pending_tx: Vec<Vec<N9PendingTx>> = []
-    tx_coeffs: Vec<N9Coeff> = []
-    sb_wrote: Vec<bool> = []
-    any_wrote: bool = false
+    need_above: Vec<[u64;3]> = []
+    tx_coeffs: Vec<TransformCoeff> = []
+    cursor: N9Cursor = N9Cursor {}
     failed: bool = false
 }
 
-priv fn n9_recycle_yuv(mut pool: Vec<Vec<i16>>, move yuv: Vec<i16>) {
-    if yuv.is_empty() || pool.len() >= 6 { return }
-    pool.push(move yuv)
-}
+priv const N9_SAMPLE_LIMIT: u64 = 25165824
 
-priv fn n9_take_yuv(mut pool: Vec<Vec<i16>>, len: u64) -> Vec<i16> {
-    while !pool.is_empty() {
-        let buf = pool.pop() ?? { break }
-        if buf.len() == len { return move buf }
-    }
-    Vec.filled(len,0i16)
+// Parallel strips need whole superblock rows. Keep the compact layout if padding exceeds the picture budget.
+priv fn n9_parallel_picture(h: N9Header) -> bool {
+    let cells = h.cols*h.rows
+    if cells < 8192 || cells > 131072 { return false }
+    let luma = h.cols*8*((h.rows+7)/8)*64
+    luma+2*(luma>>(h.format.sx+h.format.sy)) <= N9_SAMPLE_LIMIT
 }
 
 priv fn n9_picture_planes(h: N9Header) -> (N9Picture,u64) fails { Error } {
@@ -106,6 +112,7 @@ priv fn n9_picture_planes(h: N9Header) -> (N9Picture,u64) fails { Error } {
     let aspect = (h.render_w*fmt.height).to_f64()/(h.render_h*fmt.width).to_f64()
     let image = N9Picture { format: fmt, aspect }
     let count = 0u64
+    let storage_rows = if n9_parallel_picture(h) { 64*((h.rows+7)/8) } else { 8*h.rows }
     for i in 0u64..3 {
         let sx = if i == 0 { 0u64 } else { fmt.sx }
         let sy = if i == 0 { 0u64 } else { fmt.sy }
@@ -113,15 +120,17 @@ priv fn n9_picture_planes(h: N9Header) -> (N9Picture,u64) fails { Error } {
         let rows = (8*h.rows)>>sy
         image.planes[i] = VideoPlane { offset: count, stride, rows, width: (fmt.width+sx)>>sx,
             height: (fmt.height+sy)>>sy, sx, sy }
-        count += stride*rows
+        count += stride*(storage_rows>>sy)
     }
-    if count > 25165824 { fail .Limit }
+    if count > N9_SAMPLE_LIMIT { fail .Limit }
     (move image,count)
 }
 
-priv fn n9_picture(h: N9Header, mut pool: Vec<Vec<i16>>) -> N9Picture fails { Error } {
+priv fn n9_picture(h: N9Header, mut pool: Vec<VideoBuffer>) -> N9Picture fails { Error } {
     let (image,count) = n9_picture_planes(h)?
-    image.pixels = n9_take_yuv(mut pool,count)
+    let video = take_wide(mut pool,count)
+    image.pixels = move video.samples
+    if video.stride == image.planes[0].stride { image.flat = move video.flat }
     move image
 }
 
@@ -129,38 +138,46 @@ priv fn n9_boundary(k: u64, size: u64, shift: u64) -> u64 {
     std.num.min(size,((k*((size+7)/8))>>shift)*8)
 }
 
-priv fn n9_columns_into(mut t: N9Tile, d: Vp9, h: N9Header, seed: N9Probs, data: [u8], first: u64, limit: u64, defer_inter: bool) fails { Error } {
+priv fn n9_columns_into(mut t: N9Tile, d: Vp9, h: N9Header, seed: N9Probs, data: [u8], first: u64, limit: u64, defer_inter: bool, bottom_limit: u64 = 0, percent: u64 = 0) fails { Error } {
+    t.cursor = N9Cursor {}
+    t.column = first
     let (image,count) = n9_picture_planes(h)?
     t.h = h
-    t.pixel_count = count
     t.defer_inter = defer_inter
-    t.any_wrote = false
     t.p.prob = seed.prob
+    if defer_inter && t.p.scans[0] == 0 { n9_scans(mut t.p.scans) }
     if t.p.counts.len() != seed.counts.len() { t.p.counts = Vec.filled(seed.counts.len(),0u32) }
     else { for i in 0u64..t.p.counts.len() { t.p.counts[i] = 0 } }
     let prev_pix = std.mem.replace(mut t.image.pixels,[])
-    if defer_inter && first > 0 {
-        image.pixels = if prev_pix.len() == count { move prev_pix } else { [] }
+    if defer_inter {
+        image.pixels = []
     } else {
         image.pixels = if prev_pix.len() == count { move prev_pix } else { Vec.filled(count,0i16) }
     }
     t.image = move image
     let need_grid = h.cols*h.rows
-    if t.grid.len() != need_grid { t.grid = Vec.filled(need_grid,N9Cell {}) }
+    if t.grid.ids.len() != need_grid { t.grid.ids = Vec.filled(need_grid,0u32) }
+    t.grid.cells.clear()
     let need_top = h.cols*6+48
     if t.top.len() != need_top { t.top = Vec.filled(need_top,0u8) }
     else { for i in 0u64..need_top { t.top[i] = 0 } }
     if defer_inter {
         let sb_rows = (h.rows+7)/8
-        while t.pending_inter.len() < sb_rows { t.pending_inter.push([]) }
+        if t.pending_inter.len() < sb_rows {
+            t.pending_inter.reserve(sb_rows-t.pending_inter.len())
+            while t.pending_inter.len() < sb_rows { t.pending_inter.push([]) }
+        }
         t.pending_inter.truncate(sb_rows)
         for i in 0u64..sb_rows { t.pending_inter[i].clear() }
-        while t.pending_tx.len() < sb_rows { t.pending_tx.push([]) }
-        t.pending_tx.truncate(sb_rows)
-        for i in 0u64..sb_rows { t.pending_tx[i].clear() }
+        let plane_rows = sb_rows*3
+        if t.pending_tx.len() < plane_rows {
+            t.pending_tx.reserve(plane_rows-t.pending_tx.len())
+            while t.pending_tx.len() < plane_rows { t.pending_tx.push([]) }
+        }
+        t.pending_tx.truncate(plane_rows)
+        t.need_above = Vec.filled(sb_rows,[0u64;3])
+        for i in 0u64..plane_rows { t.pending_tx[i].clear() }
         t.tx_coeffs.clear()
-        if t.sb_wrote.len() != sb_rows { t.sb_wrote = Vec.filled(sb_rows,false) }
-        else { for i in 0u64..sb_rows { t.sb_wrote[i] = false } }
     }
     t.failed = false
     let rows = 1u64<<t.h.tile_y
@@ -181,25 +198,43 @@ priv fn n9_columns_into(mut t: N9Tile, d: Vp9, h: N9Header, seed: N9Probs, data:
             let bottom = n9_boundary(row+1,t.h.rows,t.h.tile_y)
             let y = n9_boundary(row,t.h.rows,t.h.tile_y)
             let r = n9_reader(data[at..end])?
-            while y < bottom {
-                t.side = [0;48]
-                let x = t.left
-                while x < t.right {
-                    n9_partition(d,mut t,mut r,x,y,3)?
-                    x += 8
-                }
-                y += 8
+            n9_rows(d,mut t,mut r,y,bottom,bottom_limit,percent)?
+            if bottom_limit != 0 {
+                t.cursor.start = at
+                t.cursor.limit = end
             }
             at = end
         }
     }
 }
 
-priv fn n9_exec_row_deferred(d: Vp9, h: N9Header, info: VideoPlane, plane: u64, origin: u64,
-    mut dst: [i16], mut coeff: [i64], inters: [N9PendingInter], txs: [N9PendingTx], coeffs: [N9Coeff]) {
-    let depth = h.format.depth
+priv fn n9_rows(d: Vp9, mut t: N9Tile, mut r: BoolReader, first: u64, bottom: u64, stop: u64, percent: u64 = 0) fails { Error } {
+    let y = first
+    while y < bottom {
+        t.side = [0;48]
+        let x = t.left
+        while x < t.right {
+            n9_partition(d,mut t,mut r,x,y,3)?
+            x += 8
+        }
+        y += 8
+        if stop > 0 && (y >= stop || (percent != 0 && 100*r.pos >= percent*r.data.len())) { break }
+    }
+    if stop > 0 {
+        t.cursor = N9Cursor { row: y, reader: bool_cursor(r) }
+    }
+}
+
+priv fn n9_inter_row(d: Vp9, h: N9Header, info: VideoPlane, plane: u64, origin: u64,
+    mut dst: [i16], inters: [N9PendingInter]) {
     for job in inters {
-        if job.done { continue }
+        if job.copy != 0xffffffffffffffff {
+            if job.copy != 0 {
+                let pic = d.pictures[h.references[job.c.refs[0].to_u64()]]
+                copy_regions(pic.pixels,mut dst,info,origin,job.x.to_u64()/2,job.y.to_u64()/2,job.copy)
+            }
+            continue
+        }
         let c = job.c
         let base_x = (job.x.to_u64()*8)>>info.sx
         let base_y = (job.y.to_u64()*8)>>info.sy
@@ -207,77 +242,120 @@ priv fn n9_exec_row_deferred(d: Vp9, h: N9Header, info: VideoPlane, plane: u64, 
         let hl = std.num.max(1u64,c.hl.to_u64())-info.sy
         n9_predict_plane_slice(d,mut dst,info,origin,h,plane,c,base_x,base_y,4u64<<wl,4u64<<hl)
     }
-    for job in txs {
-        if job.done || job.plane.to_u64() != plane { continue }
-        let n = 4u64<<job.tx.to_u64()
-        let area = n*n
-        if job.count == 1 && job.kind == 0 && !h.lossless {
-            coeff[0] = if job.nz_len > 0 { coeffs[job.start.to_u64()].val.to_i64() } else { 0i64 }
-        } else {
-            for k in 0u64..area { coeff[k] = 0 }
-            for k in 0u64..job.nz_len.to_u64() {
-                let e = coeffs[job.start.to_u64()+k]
-                coeff[e.pos.to_u64()] = e.val.to_i64()
+}
+
+@inline
+priv fn n9_run_tx(mut dst: [i16], info: VideoPlane, origin: u64, h: N9Header, job: N9PendingTx, coeffs: [TransformCoeff], mut coeff: [i64]) {
+    let depth = h.format.depth
+    let n = 4u64<<job.tx.to_u64()
+    if n == 8 && job.kind == 0 && job.count > 1 && !h.lossless {
+        let x = job.x.to_u64()
+        let y = job.y.to_u64()
+        let at = info.offset+y*info.stride+x-origin
+        let start = job.start.to_u64()
+        if x+8 <= info.stride && y+8 <= info.rows &&
+            inverse_dct8(mut dst,at,info.stride,coeffs[start..start+job.nz_len.to_u64()],depth,false) { return }
+    }
+    if job.count == 1 && job.kind == 0 && !h.lossless {
+        coeff[0] = if job.nz_len > 0 { coeff_level(coeffs[job.start.to_u64()]).to_i64() } else { 0i64 }
+    } else {
+        for k in 0u64..n*n { coeff[k] = 0 }
+        for k in 0u64..job.nz_len.to_u64() {
+            let e = coeffs[job.start.to_u64()+k]
+            coeff[coeff_index(e)] = coeff_level(e).to_i64()
+        }
+    }
+    n9_reconstruct_at(mut dst,info,origin,job.x.to_u64(),job.y.to_u64(),mut coeff,n,job.kind.to_u64(),job.count.to_u64(),h.lossless,depth)
+}
+
+priv const N9_GROUP: u64 = 256
+
+priv struct N9Above {
+    samples: [i16;256] = [0;256]
+}
+
+priv fn n9_transform_row(mut dst: [i16], info: VideoPlane, origin: u64, h: N9Header,
+    prior: [i16], end: u64, txs: [N9PendingTx], coeffs: [TransformCoeff], mut first: u64, mut coeff: [i64]) {
+    while first < txs.len() {
+        let job = txs[first]
+        if job.x.to_u64() >= end { break }
+        first += 1
+        if job.mode != 255 {
+            let n = 4u64<<job.tx.to_u64()
+            n9_intra(mut dst,info,job.x.to_u64(),job.y.to_u64(),n,job.left,job.right,job.mode,h.format.depth,origin,prior)
+        }
+        if job.count != 0 { n9_run_tx(mut dst,info,origin,h,job,coeffs,mut coeff) }
+    }
+}
+
+priv fn n9_rebuild_strip(d: Vp9, mut strip: [i16], origin: u64, final: N9Tile, parts: [N9Tile], plane: u64,
+    first: u64, end: u64, index: u64, messages: [std.sync.Channel<N9Above>]) {
+    let h = final.h
+    let info = final.image.planes[plane]
+    let need = final.need_above[first][plane]
+    let send = if end == final.need_above.len() { 0u64 } else { final.need_above[end][plane] }
+    for part in parts {
+        need |= part.need_above[first][plane]
+        if end != final.need_above.len() { send |= part.need_above[end][plane] }
+    }
+    let prior = if need != 0 { Vec.filled(info.stride,0i16) } else { [] }
+    let coeff = [0i64;1024]
+    for row in first..end {
+        n9_inter_row(d,h,info,plane,origin,mut strip,final.pending_inter[row])
+        for part in parts { n9_inter_row(d,h,info,plane,origin,mut strip,part.pending_inter[row]) }
+    }
+    // Finish each group across the strip so the next strip can use its bottom samples immediately.
+    // A band of four luma superblock rows spans at most sixteen 4:2:0 chroma rows.
+    let next = [[0u64;8];16]
+    let step = if (need|send) == 0 { h.cols*8 } else { N9_GROUP }
+    for group in 0u64..(h.cols*8+step-1)/step {
+        let x = group*(step>>info.sx)
+        let count = std.num.min(info.stride-x,step>>info.sx)
+        if (need>>group)&1 != 0 && (try messages[index-1].recv()) is .Ok(top) {
+            copy_samples(mut prior,x,top.samples,0,count)
+        }
+        let right = ((group+1)*step)>>info.sx
+        for row in first..end {
+            n9_transform_row(mut strip,info,origin,h,prior,right,final.pending_tx[3*row+plane],final.tx_coeffs,mut next[row-first][0],mut coeff)
+            for j in 0u64..parts.len() {
+                let part = parts[j]
+                n9_transform_row(mut strip,info,origin,h,prior,right,part.pending_tx[3*row+plane],part.tx_coeffs,mut next[row-first][j+1],mut coeff)
             }
         }
-        n9_reconstruct_at(mut dst,info,origin,job.x.to_u64(),job.y.to_u64(),mut coeff,n,job.kind.to_u64(),job.count.to_u64(),h.lossless,depth)
+        if (send>>group)&1 != 0 {
+            let above = N9Above {}
+            copy_samples(mut above.samples,0,strip,strip.len()-info.stride+x,count)
+            let _ = messages[index].send(move above)
+        }
     }
 }
 
-priv fn n9_run_deferred(d: Vp9, mut final: N9Tile, parts: [N9Tile]) needs { std.tasks.Tasks } {
-    let h = final.h
-    let f_inter = std.mem.replace(mut final.pending_inter,[])
-    let f_tx = std.mem.replace(mut final.pending_tx,[])
-    let f_coeffs = std.mem.replace(mut final.tx_coeffs,[])
-    for plane in 0u64..3 {
-        let info = final.image.planes[plane]
-        let p_end = info.offset+info.rows*info.stride
-        let span = (64u64>>info.sy)*info.stride
-        std.tasks.par_for_chunks_mut<i16>(mut final.image.pixels[info.offset..p_end],span,|sb_row, mut dst| {
-            let origin = info.offset+sb_row*span
-            let coeff = [0i64;1024]
-            n9_exec_row_deferred(d,h,info,plane,origin,mut dst,mut coeff,f_inter[sb_row],f_tx[sb_row],f_coeffs)
-            for part in parts {
-                n9_exec_row_deferred(d,h,info,plane,origin,mut dst,mut coeff,part.pending_inter[sb_row],part.pending_tx[sb_row],part.tx_coeffs)
-            }
-        })
-    }
-    final.pending_inter = move f_inter
-    final.pending_tx = move f_tx
-    final.tx_coeffs = move f_coeffs
-}
-
-priv fn n9_tiles(mut d: Vp9, h: N9Header, seed: N9Probs, data: [u8]) -> N9Tile needs { std.tasks.Tasks } fails { Error } {
+priv fn n9_tiles(d: Vp9, mut pool: Vec<N9Tile>, h: N9Header, seed: N9Probs, data: [u8], resume: bool = false) needs { std.tasks.Tasks } fails { Error } {
     let cols = 1u64<<h.tile_x
-    let n = h.cols*h.rows
     let width = std.tasks.Tasks.width()
-    let defer_inter = !h.intra && n >= 8192 && n <= 131072 && width > 1
-    if cols == 1 || n < 8192 || n > 131072 || width < 2 {
-        let t = N9Tile { image: n9_picture(h,mut d.pool_yuv)? }
-        n9_columns_into(mut t,d,h,seed,data,0,cols,defer_inter)?
-        if defer_inter { n9_run_deferred(d,mut t,[]) }
-        return move t
+    let parallel = width > 1 && n9_parallel_picture(h)
+    let defer_inter = !h.intra && parallel
+    if cols == 1 || !parallel {
+        if pool.is_empty() { pool.push(N9Tile {}) }
+        pool.truncate(1)
+        n9_columns_into(mut pool[0],d,h,seed,data,0,cols,defer_inter)?
+        return
     }
     // A tile row uses pixels from the row above. Columns are independent until deblocking.
     let workers = std.num.min(cols,std.num.min(width,8u64))
     while cols%workers != 0 && workers > 1 { workers -= 1 }
     let span = cols/workers
-    let pool = std.mem.replace(mut d.pool_tiles,[])
     while pool.len() < workers { pool.push(N9Tile {}) }
-    let yuv_pool = std.mem.replace(mut d.pool_yuv,[])
-    if pool[0].image.pixels.is_empty() && !yuv_pool.is_empty() {
-        let (_,count) = n9_picture_planes(h)?
-        pool[0].image.pixels = n9_take_yuv(mut yuv_pool,count)
-    }
-    d.pool_yuv = move yuv_pool
+    pool.truncate(workers)
     std.tasks.par_for_chunks_mut<N9Tile>(mut pool[..workers],1,|i, mut slot| {
-        if (try n9_columns_into(mut slot[0],d,h,seed,data,i*span,(i+1)*span,defer_inter)) is .Err(_) {
+        if resume {
+            if (try n9_resume(mut slot[0],d,data,0)) is .Err(_) { slot[0].failed = true }
+        } else if (try n9_columns_into(mut slot[0],d,h,seed,data,i*span,(i+1)*span,defer_inter)) is .Err(_) {
             slot[0].failed = true
         }
     })
     for i in 0u64..workers {
         if pool[i].failed {
-            d.pool_tiles = move pool
             fail .Video
         }
     }
@@ -286,28 +364,27 @@ priv fn n9_tiles(mut d: Vp9, h: N9Header, seed: N9Probs, data: [u8]) -> N9Tile n
     let bounds = [0u64;9]
     for i in 0u64..workers+1 { bounds[i] = n9_boundary(i*span,h.cols,h.tile_x) }
     // Merge grid and pixels from workers 1..workers into final in parallel.
+    let bases = [0u32;9]
+    for wi in 1u64..workers {
+        bases[wi] = final.grid.cells.len().to_u32()
+        final.grid.cells.append_copy(parts[wi-1].grid.cells)
+    }
     let grid_rows = std.num.max(1u64,(h.rows+15)/16)
-    std.tasks.par_for_chunks_mut<N9Cell>(mut final.grid,grid_rows*h.cols,|chunk_i, mut dst| {
+    std.tasks.par_for_chunks_mut<u32>(mut final.grid.ids,grid_rows*h.cols,|chunk_i, mut dst| {
         let y0 = chunk_i*grid_rows
         let cnt = dst.len()/h.cols
         for wi in 1u64..workers {
             let x0 = bounds[wi]
             let x1 = bounds[wi+1]
-            let src_grid = parts[wi-1].grid.view_of()
+            let src_grid = parts[wi-1].grid.ids.view_of()
             for ry in 0u64..cnt {
                 let g_off = (y0+ry)*h.cols
                 let d_off = ry*h.cols
-                for x in x0..x1 { dst[d_off+x] = src_grid[g_off+x] }
+                for x in x0..x1 { dst[d_off+x] = src_grid[g_off+x]+bases[wi] }
             }
         }
     })
-    let any_part_wrote = !defer_inter
-    if defer_inter {
-        for wi in 1u64..workers {
-            if parts[wi-1].any_wrote { any_part_wrote = true; break }
-        }
-    }
-    if any_part_wrote {
+    if !defer_inter {
         for plane in final.image.planes {
             let sb_span = (64u64>>plane.sy)*plane.stride
             let p_end = plane.offset+plane.rows*plane.stride
@@ -315,7 +392,6 @@ priv fn n9_tiles(mut d: Vp9, h: N9Header, seed: N9Probs, data: [u8]) -> N9Tile n
                 let y0 = sb_row*(64u64>>plane.sy)
                 let cnt = dst.len()/plane.stride
                 for wi in 1u64..workers {
-                    if defer_inter && (!parts[wi-1].any_wrote || !parts[wi-1].sb_wrote[sb_row]) { continue }
                     let start = (8*bounds[wi])>>plane.sx
                     let len = (8*(bounds[wi+1]-bounds[wi]))>>plane.sx
                     let src_pix = parts[wi-1].image.pixels.view_of()
@@ -328,64 +404,89 @@ priv fn n9_tiles(mut d: Vp9, h: N9Header, seed: N9Probs, data: [u8]) -> N9Tile n
             })
         }
     }
-    if defer_inter { n9_run_deferred(d,mut final,parts) }
     for wi in 1u64..workers {
         for i in 0u64..parts[wi-1].p.counts.len() { final.p.counts[i] += parts[wi-1].p.counts[i] }
     }
-    if defer_inter {
-        pool[0].pending_inter = std.mem.replace(mut final.pending_inter,[])
-        pool[0].pending_tx = std.mem.replace(mut final.pending_tx,[])
-        pool[0].tx_coeffs = std.mem.replace(mut final.tx_coeffs,[])
-    }
-    d.pool_tiles = move pool
-    move final
+    pool[0] = move final
 }
 
-priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8]) -> u64 needs { std.tasks.Tasks } fails { Error } {
-    let h = n9_header(mut d,data)?
-    if h.existing < 8 {
-        let pos = d.slots[h.existing]
-        if pos >= d.pictures.len() { fail .Video }
-        return pos
+priv fn n9_finish(d: Vp9, mut t: N9Tile, mut parts: [N9Tile]) needs { std.tasks.Tasks } {
+    if t.defer_inter { n9_reuse(d,mut t,mut parts) }
+    if t.defer_inter || t.h.level > 0 { n9_rebuild(d,mut t,parts) }
+    record_regions(mut t.image.flat,t.image.pixels,t.image.planes)
+}
+
+priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {
+    let parts = std.mem.replace(mut d.pool_tiles,[])
+    if !d.ready {
+        let header = n9_header(mut d,data)?
+        if header.existing < 8 {
+            let pos = d.slots[header.existing]
+            if pos >= d.pictures.len() { fail .Video }
+            d.pool_tiles = move parts
+            return pos
+        }
+        let p = N9Probs { prob: d.models[header.context] }
+        n9_compressed(mut header,mut p,data[header.header..header.header+header.length])?
+        n9_tiles(d,mut parts,header,p,data[header.header+header.length..])?
     }
-    let p = N9Probs { prob: d.models[h.context] }
-    n9_compressed(mut h,mut p,data[h.header..h.header+h.length])?
-    let t = n9_tiles(mut d,h,p,data[h.header+h.length..])?
-    if h.level > 0 { n9_filter(mut t) }
+    d.ready = false
+    let t = std.mem.replace(mut parts[0],N9Tile {})
+    let h = t.h
+    if t.defer_inter { t.image = n9_picture(h,mut d.pool_yuv)? }
     n9_save(mut d,h,t.p)
     d.key = h.key
     d.visible = h.visible
     d.format = h.format
     d.delta = h.delta
     d.features = h.features
-    d.previous = move t.grid
+    let previous = std.mem.replace(mut d.previous,std.mem.replace(mut t.grid,N9Grid {}))
     // Several logical slots can point to the same picture. Recycle a physical picture only after its last slot changes.
     let used = [false;10]
     for i in 0u64..8 {
         if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
     }
-    for i in 0u64..d.pictures.len() {
-        if !used[i] { release_samples(mut queue,i+1,mut d.pictures[i].pixels) }
-    }
     let index = 0u64
     while used[index] { index += 1 }
-    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { d.slots[i] = index } }
-    if index == d.pictures.len() { d.pictures.push(move t.image) }
-    else {
-        let old = std.mem.replace(mut d.pictures[index],move t.image)
-        n9_recycle_yuv(mut d.pool_yuv,move old.pixels)
+    let slots = d.slots
+    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { slots[i] = index } }
+    if t.defer_inter && !ahead.is_empty() {
+        let task = N9Batch { pool: std.mem.replace(mut d.spare,[]), partial: std.mem.replace(mut d.partial,[]) }
+        let done = n9_ahead(d,mut t,mut parts[1..],ahead,slots,index,move task)
+        d.ready = done.ready
+        d.spare = move done.pool
+        d.partial = move done.partial
+    } else {
+        d.partial.clear()
+        n9_finish(d,mut t,mut parts[1..])
     }
+    for i in 0u64..d.pictures.len() {
+        if !used[i] {
+            release_samples(mut queue,i+1,mut d.pictures[i].pixels)
+            if !d.pictures[i].pixels.is_empty() && d.pool_yuv.len() < 4 {
+                let old = std.mem.replace(mut d.pictures[i],N9Picture { format: N9Format {} })
+                d.pool_yuv.push(VideoBuffer { samples: move old.pixels, stride: old.planes[0].stride, flat: move old.flat })
+            }
+        }
+    }
+    d.slots = slots
+    let image = std.mem.replace(mut t.image,N9Picture { format: N9Format {} })
+    t.grid = move previous
+    parts[0] = move t
+    d.pool_tiles = if d.ready { std.mem.replace(mut d.spare,move parts) } else { move parts }
+    if index == d.pictures.len() { d.pictures.push(move image) }
+    else { d.pictures[index] = move image }
     if h.visible { index } else { 9u64 }
 }
 
-priv fn n9_packet(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8]) -> u64 needs { std.tasks.Tasks } fails { Error } {
+priv fn n9_packet(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {
     if data.is_empty() || data.len() > MAX_PACKET { fail .Malformed }
     let tag = data[data.len()-1].to_u64()
     let width = ((tag>>3)&3)+1
     let frames = (tag&7)+1
     let size = 2+width*frames
     if tag>>5 != 6 || size > data.len() || data[data.len()-size].to_u64() != tag {
-        return n9_unit(mut d,mut queue,data)?
+        return n9_unit(mut d,mut queue,data,ahead)?
     }
     let end = data.len()-size
     let pos = 0u64
