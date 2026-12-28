@@ -119,3 +119,22 @@ test "AV1 sign runs match individual half bits across refills" {
         }
     }
 }
+
+test "AV1 packed coefficient models match general four-way decoding through adaptation" {
+    let bytes = Vec.from_fn(4096,|i| ((i*73+19)^(i>>3)).to_u8())
+    for adaptive in [false,true] {
+        let cdf = a1_model(93,[])
+        let plain = a1_reader(bytes,cdf.clone(),adaptive)?
+        let packed = a1_reader(bytes,move cdf,adaptive)?
+        let cur = A1Interval { range: packed.range<<48, value: packed.value, left: packed.left }
+        for _ in 0u64..96 {
+            for context in [0u64,84,219,419,420,577,624] {
+                let expected = a1_sym(mut plain,ACDF_COEFF_BASE,context,4)?
+                assert a1_sym4(mut packed,ACDF_COEFF_BASE,context,mut cur)? == expected
+                assert cur.range == plain.range<<48 && cur.value == plain.value && cur.left == plain.left
+            }
+        }
+        let saved = a1_export(mut packed)
+        for j in 0u64..saved.len() { assert saved[j] == plain.cdf[j] }
+    }
+}

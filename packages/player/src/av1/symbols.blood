@@ -54,7 +54,8 @@ priv fn a1_reader(data: [u8], move cdf: Vec<u16>, adapt: bool) -> A1Reader fails
     let size = (r.cdf.len()-ACDF_COEFF_BASE)/5
     for i in 0u64..size {
         let j = ACDF_COEFF_BASE+5*i
-        r.models[i] = ((32768-r.cdf[j].to_u64())|((32768-r.cdf[j+1].to_u64())<<17)|((32768-r.cdf[j+2].to_u64())<<34)|(r.cdf[j+4].to_u64()<<54))
+        r.models[i] = ((32768-r.cdf[j].to_u64())<<24)|((32768-r.cdf[j+1].to_u64())<<41)|
+            ((32768-r.cdf[j+2].to_u64())<<7)|(r.cdf[j+4].to_u64()<<58)
     }
     a1_refill(mut r,15)?
     r.value <<= 15
@@ -110,15 +111,16 @@ priv fn a1_export(mut r: A1Reader) -> Vec<u16> {
     for i in 0u64..r.models.len() {
         let m = r.models[i]
         let j = ACDF_COEFF_BASE+5*i
-        r.cdf[j] = (32768-(m&65535)).to_u16()
-        r.cdf[j+1] = (32768-((m>>17)&65535)).to_u16()
-        r.cdf[j+2] = (32768-((m>>34)&65535)).to_u16()
-        r.cdf[j+4] = (m>>54).to_u16()
+        r.cdf[j] = (32768-((m>>24)&65535)).to_u16()
+        r.cdf[j+1] = (32768-((m>>41)&65535)).to_u16()
+        r.cdf[j+2] = (32768-((m>>7)&65535)).to_u16()
+        r.cdf[j+4] = (m>>58).to_u16()
     }
     std.mem.replace(mut r.cdf,[])
 }
 
-priv const A1_RISE: [u64;4] = [0,1,131073,17180000257]
+// The middle cut is tested first. Its product lands in the high 16 bits beside the code.
+priv const A1_RISE: [u64;4] = [0,1u64<<24,(1u64<<24)|(1u64<<41),(1u64<<24)|(1u64<<41)|(1u64<<7)]
 
 // Keep both the range and the code left-aligned while reading a run of coefficient levels.
 @derive(Copy)
@@ -136,12 +138,12 @@ priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64, mut cur: A1Interval) -
     let level = 0u64
     let model = r.models[off]
     let r8 = cur.range>>56
-    let unit = 1u64|(1u64<<17)|(1u64<<34)
+    let unit = A1_RISE[3]
     // Clear six low bits per lane before scaling all three boundaries at once.
     let inv = model&(unit*0x7fc0)
-    let cuts = inv*r8+(24u64<<6)+(16u64<<23)+(8u64<<40)
-    let cut0 = (cuts<<41)&0xffff000000000000u64
-    let cut1 = (cuts<<24)&0xffff000000000000u64
+    let cuts = inv*r8+(24u64<<30)+(16u64<<47)+(8u64<<13)
+    let cut0 = (cuts<<17)&0xffff000000000000u64
+    let cut1 = cuts&0xffff000000000000u64
     let low = 0u64
     let diff = cur.range
     if cur.value >= cut1 {
@@ -150,7 +152,7 @@ priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64, mut cur: A1Interval) -
         low = if one { cut1 } else { cut0 }
         diff = if one { cut0-cut1 } else { cur.range-cut0 }
     } else {
-        let cut2 = (cuts<<7)&0xffff000000000000u64
+        let cut2 = (cuts<<34)&0xffff000000000000u64
         let three = cur.value < cut2
         level = 2+a1_num(three)
         low = if three { 0u64 } else { cut2 }
@@ -170,14 +172,14 @@ priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64, mut cur: A1Interval) -
     }
     if r.adapt {
         let rise = A1_RISE[level]
-        if model >= (32u64<<54) {
+        if model >= (32u64<<58) {
             let down = ((model+rise*127)>>7)&(unit*511)
             r.models[off] = model+(rise<<8)-down
         } else {
-            let count = model>>54
+            let count = model>>58
             let shift = 5+(count>>4)
             let down = ((model+rise*((1u64<<shift)-1))>>shift)&(unit*(65535u64>>shift))
-            r.models[off] = model+(rise<<(15-shift))-down+(1u64<<54)
+            r.models[off] = model+(rise<<(15-shift))-down+(1u64<<58)
         }
     }
     level
@@ -242,6 +244,7 @@ priv fn a1_prob(mut r: A1Reader, base: u64, context: u64) -> bool fails { Error 
     v
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { Error } {
     let off = base+(n+1)*context
@@ -262,14 +265,17 @@ priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { 
     if r.adapt {
         let count = r.cdf[off+n].to_u64()
         let shift = 4+a1_num(n >= 4)+a1_num(count > 15)+a1_num(count > 31)
-        for i in 0u64..symbol {
-            let c = r.cdf[off+i].to_u64()
-            r.cdf[off+i] = (c-(c>>shift)).to_u16()
-        }
-        for i in symbol..n-1 {
-            let c = r.cdf[off+i].to_u64()
-            r.cdf[off+i] = (c+((32768-c)>>shift)).to_u16()
-        }
+        // The general CDFs precede the coefficient tables. Keep the sentinel, count and adjacent CDFs intact.
+        let values = std.simd.u16x16.load_slice(r.cdf,off)
+        let lanes = std.simd.u16x16.from_array([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15])
+        let shifts = std.simd.u16x16.splat(shift.to_u16())
+        let up = lanes >= std.simd.u16x16.splat(symbol.to_u16())
+        let target = std.simd.u16x16.splat(32768)
+        let down = values>>shifts
+        let lift = (target-values)>>shifts
+        let result = std.simd.u16x16.select(up,values+lift,values-down)
+        let valid = lanes < std.simd.u16x16.splat((n-1).to_u16())
+        std.simd.u16x16.store_slice(std.simd.u16x16.select(valid,result,values),mut r.cdf,off)
         if count < 32 { r.cdf[off+n] += 1 }
     }
     symbol

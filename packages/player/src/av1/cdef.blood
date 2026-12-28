@@ -92,6 +92,7 @@ priv fn a1_limit_delta(d: simd<i16,8>, threshold: simd<i16,8>, shift: simd<i16,8
 }
 
 @inline(always)
+@overflow(trap)
 priv fn a1_cdef_input(src: [i16], at: u64, step: u64) -> simd<i16,8> {
     let first = std.simd.i16x8.load_slice(src,at)
     if step == 0 { return first }
@@ -107,13 +108,24 @@ priv fn a1_cdef_input(src: [i16], at: u64, step: u64) -> simd<i16,8> {
 priv fn a1_cdef_row(src: [i16], at: u64, step: u64, delta: [i64;6], pri: i64, sec: i64, dp: i64, ds: i64,
     odd: bool) -> simd<i16,8> {
     let v = a1_cdef_input(src,at,step)
+    // Primary taps alone have total weight 12/16, so the result stays within the sample extrema.
+    if sec == 0 {
+        let t = std.simd.i16x8.splat(pri.to_i16())
+        let shift = std.simd.i16x8.splat(dp.to_i16())
+        let a = a1_cdef_input(src,(at.to_i64()-delta[2]).to_u64(),step)-v
+        let b = a1_cdef_input(src,(at.to_i64()+delta[2]).to_u64(),step)-v
+        let c = a1_cdef_input(src,(at.to_i64()-delta[3]).to_u64(),step)-v
+        let d = a1_cdef_input(src,(at.to_i64()+delta[3]).to_u64(),step)-v
+        let near = a1_limit_delta(a,t,shift)+a1_limit_delta(b,t,shift)
+        let far = a1_limit_delta(c,t,shift)+a1_limit_delta(d,t,shift)
+        let sum = if odd { (near+far)*std.simd.i16x8.splat(3) } else { near*std.simd.i16x8.splat(4)+far*std.simd.i16x8.splat(2) }
+        let signed = sum+(sum>>std.simd.i16x8.splat(15))
+        return v+((signed+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
+    }
     let lo = v
     let hi = v
     let sum = std.simd.i16x8.splat(0)
-    // Either tap set alone has total weight 12/16, so unused taps cannot affect clipping.
-    let start = if sec == 0 { 2u64 } else { 0u64 }
-    let last = if sec == 0 { 4u64 } else { 6u64 }
-    for k in start..last {
+    for k in 0u64..6 {
         let primary = k/2 == 1
         let strength = if primary { pri } else { sec }
         if strength == 0 { continue }
@@ -160,7 +172,8 @@ priv fn a1_cdef_block(mut dst: [i16], origin: u64, src: [i16], plane: VideoPlane
             } else {
                 let v = a1_cdef_row(src,at,stride,delta,pri,sec,dp,ds,odd)
                 let lanes = std.simd.i16x8.to_array(v)
-                for k in 0u64..4 { dst[at-origin+k] = lanes[k]; dst[at-origin+stride+k] = lanes[k+4] }
+                let _ = std.slice.copy_from(mut dst[at-origin..at-origin+4],lanes[..4])
+                let _ = std.slice.copy_from(mut dst[at-origin+stride..at-origin+stride+4],lanes[4..])
                 j += 2
             }
         }
@@ -197,6 +210,7 @@ priv fn a1_cdef_block(mut dst: [i16], origin: u64, src: [i16], plane: VideoPlane
 
 @derive(Copy)
 priv struct A1Strength {
+    col: u16 = 0
     dir: u8 = 0
     idx: u8 = 255
     luma: u8 = 0
@@ -210,18 +224,23 @@ priv fn a1_directions(mut decisions: [A1Strength], start: u64, f: A1Frame) {
     let cols = h.cols/2
     for j in 0u64..decisions.len()/cols {
         let row = start+j
-        for col in 0u64..cols {
-            let group = (row/8)*((h.cols+15)/16)+col/8
+        // Each row starts with its active blocks, followed by untouched entries with idx 255.
+        let next = j*cols
+        for i in 0u64..(cols+7)/8 {
+            let group = (row/8)*((h.cols+15)/16)+i
             let idx = f.strength[group].to_u64()
             if idx == 255 { continue }
             let values = h.cdef[idx]
             if (values[0]|values[1]|values[2]|values[3]) == 0 { continue }
-            let at = 2*row*h.cols+2*col
-            if a1_cell(f.grid,at).skip && a1_cell(f.grid,at+1).skip && a1_cell(f.grid,at+h.cols).skip && a1_cell(f.grid,at+h.cols+1).skip { continue }
-            let d = a1_direction(f.pic.pixels,8*row*stride+8*col,stride,shift)
-            let power = ilog((d.variance>>6).to_u64())
-            let gain = if d.variance == 0 { 0i64 } else { 4+std.num.clamp(power.to_i64()-1,0,12) }
-            decisions[j*cols+col] = A1Strength { idx: idx.to_u8(), dir: d.index.to_u8(), luma: gain.to_u8() }
+            for col in i*8..std.num.min(i*8+8,cols) {
+                let at = 2*row*h.cols+2*col
+                if a1_cell(f.grid,at).skip && a1_cell(f.grid,at+1).skip && a1_cell(f.grid,at+h.cols).skip && a1_cell(f.grid,at+h.cols+1).skip { continue }
+                let d = a1_direction(f.pic.pixels,8*row*stride+8*col,stride,shift)
+                let power = ilog((d.variance>>6).to_u64())
+                let gain = if d.variance == 0 { 0i64 } else { 4+std.num.clamp(power.to_i64()-1,0,12) }
+                decisions[next] = A1Strength { col: col.to_u16(), idx: idx.to_u8(), dir: d.index.to_u8(), luma: gain.to_u8() }
+                next += 1
+            }
         }
     }
 }
@@ -245,11 +264,12 @@ priv fn a1_filter_rows(mut dst: [i16], origin: u64, src: [i16], h: A1Header, pla
             let limit = (std.num.min(blk_end,origin+dst.len())-plane.offset)/pitch
             let damping = h.damping+shift-a1_num(p != 0).to_i64()
             for row in start..limit {
-                for col in 0u64..h.cols/2 {
-                    let b = map[row*(h.cols/2)+col]
+                for i in 0u64..h.cols/2 {
+                    let b = map[row*(h.cols/2)+i]
+                    if b.idx == 255 { break }
+                    let col = b.col.to_u64()
                     let x = col*nw
                     let y = row*nh
-                    if b.idx == 255 { continue }
                     let values = h.cdef[b.idx.to_u64()]
                     let pri = values[index]<<shift
                     let sec = values[index+1]<<shift

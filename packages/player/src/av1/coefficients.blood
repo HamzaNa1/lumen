@@ -68,6 +68,8 @@ priv const A1_DIAGONAL_BASE: [u8;11] = [0,1,1,6,6,6,6,6,6,6,21]
 
 priv struct A1Levels {
     // Index zero stands in for missing neighbors. DC occupies that slot and is decoded last.
+    // The scan position and base probability index each fit in one byte for 8x8 and 16x16.
+    diagonal: [u16;320] = [0;320]
     neighbors: [[u8;3];320] = [[0;3];320]
     mask8: [u64;64] = [0;64]
     mask16_lo: [u64;256] = [0;256]
@@ -88,6 +90,8 @@ priv fn a1_diagonals(mut levels: A1Levels) {
         let order = [0u64;256]
         for i in 0u64..w*w {
             let at = A1_SCAN[start+i].to_u64()
+            let base = 2*tx*42+A1_DIAGONAL_BASE[std.num.min(i,10u64)].to_u64()
+            levels.diagonal[i+64*(tx-1)] = ((base<<8)|at).to_u16()
             order[at] = i
             let x = at&(w-1)
             let y = at/w
@@ -142,7 +146,7 @@ priv fn a1_levels_class(mut r: A1Reader, mut levels: A1Levels, eob: u64, tx: u64
     let size = if diagonal { w*h } else { pitch*(h+4) }
     for i in 0u64..size { levels.samples[i] = 0 }
     let scan_base = A1_SCAN_BASE[tx]
-    let ctx42 = 42*ctx
+    let ctx42 = if diagonal { 42*plane } else { 42*ctx }
     let br_off = 21*(if ctx < 8 { ctx } else { 6+plane })
     let base_tx = 25*tx
     let sums = 0u64
@@ -188,13 +192,14 @@ priv fn a1_levels_class(mut r: A1Reader, mut levels: A1Levels, eob: u64, tx: u64
         count += a1_num(level != 0)
         if i == 0 { break }
         i -= 1
-        at = if cls == 0 { A1_SCAN[scan_base+i].to_u64() } else { a1_pos(tx,cls,i) }
+        let tag = if diagonal { levels.diagonal[i+64*(tx-1)].to_u64() } else { 0u64 }
+        at = if diagonal { tag&255 } else if cls == 0 { A1_SCAN[scan_base+i].to_u64() } else { a1_pos(tx,cls,i) }
         x = at&(w-1)
         y = at>>log_w
         pos = at+4*y
         let c = 0u64
         if diagonal {
-            c = A1_DIAGONAL_BASE[std.num.min(i,10u64)].to_u64()+((A1_DIAGONAL_CTX>>(4*(sums&15)))&15)
+            c = (tag>>8)+((A1_DIAGONAL_CTX>>(4*(sums&15)))&15)
         } else {
             let sum = levels.samples[pos+1].to_u64()+levels.samples[pos+pitch].to_u64()
             if cls == 0 {
