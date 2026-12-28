@@ -137,6 +137,35 @@ test "HEVC deferred rendering with recycled YUV and RGB buffers matches direct o
     }
 }
 
+test "HEVC uniform predictions preserve recycled blocks across luma and chroma row layouts" {
+    let sequence = HSequence { width: 64, height: 32, depth: 10, chroma_depth: 10, format: 1, ctb: 4, cols: 4, rows: 2 }
+    let decoder = Hevc { config: HConfig { s: move sequence } }
+    let s = decoder.config.s
+    let dark = 0x40000000u32|(1023u32<<10)|(130u32<<20)
+    let light = 0x40000000u32|1023u32|(1u32<<10)|(915u32<<20)
+    let keep = 0x40000000u32|11u32|(11u32<<10)|(11u32<<20)
+    let jobs: Vec<HMotionBlock> = []
+    for tag in [H_POSITION,dark,dark,light] {
+        let x = (jobs.len()*16).to_u16()
+        jobs.push(HMotionBlock { x, y: 16, w: 16, h: 16, motion: 0, tag })
+    }
+    let prediction: Vec<Sum8> = []
+    let vectors = [[HVector {};2]]
+    for alternating in [false,true] {
+        let pixels = Vec.filled(64*32*3/2,11i16)
+        let count = if alternating { 1u64 } else { 3u64 }
+        for p in 0u64..count {
+            let span = (16/h_sy(s,p)).to_u64()*h_surface_pitch(s,p,alternating)
+            let start = h_surface_base(s,p,alternating)+span
+            h_predict_row(mut pixels[start..start+span],mut prediction,decoder,HSlice {},jobs,vectors,p,start,alternating)
+        }
+        for col in 0u64..4 {
+            assert h_flat_ctu(pixels,s,16*col,0,alternating) == keep
+            assert h_flat_ctu(pixels,s,16*col,16,alternating) == [keep,dark,dark,light][col]
+        }
+    }
+}
+
 test "HEVC tile job builder partitions multi-tile and multi-slice frames safely" {
     let s = HSequence { cols: 4, rows: 4, width: 256, height: 256, ctb: 6 }
     let p_tiles = HParams { tiles: true, cols: [0,2,4], rows: [0,2,4] }

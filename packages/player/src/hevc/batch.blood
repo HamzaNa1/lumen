@@ -6,7 +6,8 @@ priv struct HMotionBlock {
     w: u8
     h: u8
     motion: u32
-    reuse: bool = false
+    // H_POSITION keeps the recycled pixels. Otherwise a nonzero tag is a verified 10-bit YUV color.
+    tag: u32 = 0
 }
 
 priv struct HSpatial {
@@ -89,24 +90,44 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
     }
 }
 
-// Adjacent prediction units with identical motion can read and write whole scanlines together.
+@overflow(wrap)
+priv fn h_fill_prediction(mut pixels: [i16], s: HSequence, layout: HOutLayout, part: HPart, first: u64, last: u64, tag: u32) {
+    for plane in first..last {
+        let color = ((tag>>(10*plane.to_u32()))&1023).to_i16()
+        let (out,pitch) = h_out_dest(layout,s,plane,part)
+        let w = (part.w/h_sx(s,plane)).to_u64()
+        let h = (part.h/h_sy(s,plane)).to_u64()
+        for y in 0u64..h {
+            let at = out+y*pitch
+            std.slice.fill(mut pixels[at..at+w],color)
+        }
+    }
+}
+
+// Adjacent prediction units with identical motion or color can write whole scanlines together.
 priv fn h_predict_row(mut pixels: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice, jobs: [HMotionBlock],
     vectors: [[HVector;2]], plane: u64, origin: u64, alternating: bool = false) {
     let last = if alternating { 3u64 } else { plane+1 }
     let i = 0u64
     while i < jobs.len() {
         let job = jobs[i]
-        if job.reuse { i += 1; continue }
+        if job.tag == H_POSITION { i += 1; continue }
         let pair = vectors[job.motion]
         let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
         let end = i+1
-        if (pair[0].x|pair[0].y|pair[1].x|pair[1].y)&3 == 0 {
+        if job.tag != 0 || (pair[0].x|pair[0].y|pair[1].x|pair[1].y)&3 == 0 {
             while end < jobs.len() {
                 let b = jobs[end]
-                if b.reuse || b.x.to_i64() != part.x+part.w || b.y != job.y || b.h != job.h || !h_same_pair(pair,vectors[b.motion]) { break }
+                if b.tag != job.tag || b.x.to_i64() != part.x+part.w || b.y != job.y || b.h != job.h { break }
+                if job.tag == 0 && !h_same_pair(pair,vectors[b.motion]) { break }
                 part.w += b.w.to_i64()
                 end += 1
             }
+        }
+        if job.tag != 0 {
+            h_fill_prediction(mut pixels,decoder.config.s,HOutLayout { origin, alternating },part,plane,last,job.tag)
+            i = end
+            continue
         }
         if end > i+1 && h_copy_motion(mut pixels,decoder,sh,part,pair,plane,last,HOutLayout { origin, alternating }) {
             i = end

@@ -628,7 +628,10 @@ priv fn h_decode_wpp_row_into(
     let bb = if has_prev { 1i64 } else { 0i64 }
     h_reset_local_frame(mut rf,s,0,oy,s.width,bh,0,row,s.cols,1,by,bc,bb,deferred_mc,true)
     if rf.clean.len() != s.cols.to_u64() { rf.clean = Vec.filled(s.cols.to_u64(),0u8) }
-    rf.pic.tags = if certify { Vec.filled(s.cols.to_u64(),0u32) } else { [] }
+    if certify {
+        if rf.pic.tags.len() != s.cols.to_u64() { rf.pic.tags = Vec.filled(s.cols.to_u64(),0u32) }
+        else { std.slice.fill(mut rf.pic.tags,0u32) }
+    } else { rf.pic.tags.clear() }
     rf.tile = 0
     rf.slice = sh.first
     rf.qp = sh.qp
@@ -642,6 +645,7 @@ priv fn h_decode_wpp_row_into(
         tc: sh.tc, across: sh.across, chroma: sh.chroma
     }
     let predicted = 0u64
+    let chunk = 4u64
     let origin = oy.to_u64()*h_surface_pitch(s,0,alternating)
     rf.upper_col = -1
     // The second CTU supplies the initial CABAC state. Later CTUs only need the upper right for some motion candidates.
@@ -660,12 +664,12 @@ priv fn h_decode_wpp_row_into(
             let need = if rf.defer_right && col != 0 { col } else { std.num.min(col+1,s.cols-1) }
             while rf.upper_col < need {
                 let channel = chans[row.to_u64()-1]
-                let edge = if deferred_mc && rf.partitions[0].len()-predicted >= 2 {
+                let edge = if deferred_mc && rf.partitions[0].len()-predicted >= chunk {
                     match channel.try_recv() {
                         .Ok(message) => move message
                         .Err(_) => {
-                            // Check the upper row again after two predictions so a backlog cannot stall the wavefront.
-                            let end = predicted+2
+                            // Check the upper row again after each chunk so a backlog cannot stall the wavefront.
+                            let end = predicted+chunk
                             h_predict_row(mut pixels,mut rf.prediction,decoder,sh,rf.partitions[0][predicted..end],rf.vectors,0,origin,alternating)
                             predicted = end
                             continue
@@ -714,9 +718,11 @@ priv fn h_decode_wpp_row_into(
                     if tag != prev { tag = 0 }
                 }
                 rf.pic.tags[col.to_u64()] = tag
-                if tag != 0 && !recycled.is_empty() && recycled[(row*s.cols+col).to_u64()] == tag {
+                if tag != 0 {
                     let last = rf.partitions[0].len()-1
-                    rf.partitions[0][last].reuse = true
+                    if !recycled.is_empty() && recycled[(row*s.cols+col).to_u64()] == tag {
+                        rf.partitions[0][last].tag = H_POSITION
+                    } else if tag&H_POSITION == 0 { rf.partitions[0][last].tag = tag }
                 }
             }
         }

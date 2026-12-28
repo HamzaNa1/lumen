@@ -175,7 +175,7 @@ priv fn h_deblock(mut f: HFrame, s: HSequence, p: HParams, wave: [HFrame] = [], 
     if alternating {
         // The horizontal pass needs four luma rows or two chroma rows on either side of each edge.
         let pitch = h_surface_pitch(s,0,true)
-        let rows = 32u64
+        let rows = 16u64
         std.tasks.par_for_chunks_mut<i16>(mut out[4*pitch..],rows*pitch,|r, mut band| {
             let top = 4+r*rows
             for plane in 0u64..3 {
