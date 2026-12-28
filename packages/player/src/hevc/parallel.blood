@@ -26,14 +26,13 @@ priv struct HWppCtu {
     block: HCtb = HCtb {}
     nc: u8 = 0
     nmv: u8 = 0
-    yw: u8 = 0
-    cw: u8 = 0
     cells: [HCell;16] = [HCell {};16]
     mvs: [[HVector;2];16] = [[HVector {};2];16]
-    y_edge: [i16;64] = [0;64]
-    u_edge: [i16;64] = [0;64]
-    v_edge: [i16;64] = [0;64]
-    state: [u8;180] = [0;180]
+    // Deferred rows send no pixels. Only the second CTU carries the next row's CABAC state.
+    y_edge: Vec<i16> = []
+    u_edge: Vec<i16> = []
+    v_edge: Vec<i16> = []
+    state: Vec<u8> = []
 }
 
 priv fn h_take_cells(mut pool: HPool, len: u64) -> Vec<HCell> {
@@ -544,11 +543,11 @@ priv fn h_receive_top(mut rf: HFrame, mut c: Entropy, s: HSequence, common: HCtb
     if !deferred_mc {
         let px = msg.col<<s.ctb
         let dst_y = h_yuv_at(rf,s,0,px,oy-1)
-        copy_samples(mut rf.pic.yuv,dst_y,msg.y_edge,0,msg.yw.to_u64())
+        copy_samples(mut rf.pic.yuv,dst_y,msg.y_edge,0,msg.y_edge.len())
         if planes > 1 {
             let dst_u = h_yuv_at(rf,s,1,px/sx1,oy/sy1-1)
             let dst_v = h_yuv_at(rf,s,2,px/sx1,oy/sy1-1)
-            let ccw = msg.cw.to_u64()
+            let ccw = msg.u_edge.len()
             copy_samples(mut rf.pic.yuv,dst_u,msg.u_edge,0,ccw)
             copy_samples(mut rf.pic.yuv,dst_v,msg.v_edge,0,ccw)
         }
@@ -750,7 +749,7 @@ priv fn h_decode_wpp_row_into(
             repeat = 0
             continue
         }
-        let msg = HWppCtu { col, block, nc: nc.to_u8(), yw: cw.to_u8() }
+        let msg = HWppCtu { col, block, nc: nc.to_u8() }
         let nmv = 0u64
         let last = 0u32
         for ci in 0u64..nc {
@@ -768,18 +767,17 @@ priv fn h_decode_wpp_row_into(
         msg.nmv = nmv.to_u8()
         if !deferred_mc {
             let sy_at = h_yuv_at(rf,s,0,x,oy+bh-1)
-            copy_samples(mut msg.y_edge,0,rf.pic.yuv,sy_at,cw)
+            msg.y_edge = rf.pic.yuv[sy_at..sy_at+cw].to_vec()
             if planes > 1 {
                 let ccw = cw/sx1.to_u64()
-                msg.cw = ccw.to_u8()
                 let su_at = h_yuv_at(rf,s,1,x/sx1,(oy+bh)/sy1-1)
                 let sv_at = h_yuv_at(rf,s,2,x/sx1,(oy+bh)/sy1-1)
-                copy_samples(mut msg.u_edge,0,rf.pic.yuv,su_at,ccw)
-                copy_samples(mut msg.v_edge,0,rf.pic.yuv,sv_at,ccw)
+                msg.u_edge = rf.pic.yuv[su_at..su_at+ccw].to_vec()
+                msg.v_edge = rf.pic.yuv[sv_at..sv_at+ccw].to_vec()
             }
         }
         if col == 1 {
-            for k in 0u64..HC_RICE+4 { msg.state[k] = c.state[k] }
+            msg.state = c.state[..HC_RICE+4].to_vec()
         }
         let _ = chans[row.to_u64()].send(.Data { block: [move msg] })
     }
@@ -866,7 +864,12 @@ priv fn h_run_wpp(mut f: HFrame, mut pool: HPool, decoder: Hevc, sh: HSlice, byt
     let work = slots.view_of()
     let span = h_surface_pitch(s,0,alternating)<<s.ctb.to_u64()
     std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[..size],span,|r, mut pixels| {
-        let row = work[r].with(|mut slot| { std.mem.replace(mut slot,HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }) })
+        let row = work[r].with(|mut slot| {
+            // The worker owns the scratch buffers until it puts this row back.
+            std.mem.replace(mut slot,HFrame {
+                pic: HPicture { yuv: [] }, cells: [], blocks: [], prediction: [], vectors: [], coeff16: [], temp16: []
+            })
+        })
         let decoded = try h_decode_wpp_row_into(mut row,decoder,sh,bytes,init,r.to_i64(),deferred_mc,chan_view,recycled,certify,mut pixels,alternating)
         if decoded is .Err(_) || (deferred_mc && !h_finish_row(mut pixels,row,decoder,sh,r,nrows,edges,alternating)) {
             row.count = -1
@@ -954,7 +957,8 @@ priv fn h_run_wpp(mut f: HFrame, mut pool: HPool, decoder: Hevc, sh: HSlice, byt
     }
     if certify {
         let pixels = f.pic.yuv.view_of()
-        let frame_tags = Vec.filled((s.cols*s.rows).to_u64(),0u32)
+        let n = (s.cols*s.rows).to_u64()
+        let frame_tags = if recycled.len() == n { move recycled } else { Vec.filled(n,0u32) }
         let id = std.sync.next_unique_id()
         // Stop assigning position tags when the ID no longer fits. A wrapped ID could match a recycled surface.
         let fresh = if id < H_POSITION.to_u64() { id.to_u32()|H_POSITION } else { 0u32 }
