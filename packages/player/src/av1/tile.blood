@@ -94,6 +94,16 @@ priv fn a1_tile(d: Av1, mut f: A1Frame, mut t: A1Tile) fails { Error } {
     t.above = Vec.filled(h.cols*3,A1Context {})
     let y = t.top
     while y < t.bottom {
+        // An above-right candidate can point into an undecoded block in the same superblock row.
+        let end = std.num.min(y+h.s.sb,t.bottom)
+        for j in y..end {
+            let at = j*h.cols
+            std.slice.fill(mut f.grid.entries[at+t.left..at+t.right],0u32)
+        }
+        let stride = (h.cols+15)/16
+        for j in y/16..(end+15)/16 {
+            std.slice.fill(mut f.strength[j*stride+t.left/16..j*stride+(t.right+15)/16],255u8)
+        }
         t.side = [A1Context {};96]
         let x = t.left
         while x < t.right {

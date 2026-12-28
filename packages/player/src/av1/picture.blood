@@ -44,7 +44,6 @@ priv struct A1Frame {
     luma_right: u64 = 0
     luma_bottom: u64 = 0
     next: u64 = 0
-    dirty: bool = false
     updated: Vec<u16> = []
     grid: A1Grid = A1Grid {}
     predictions: Vec<Vec<A1Pending>> = []
@@ -120,7 +119,6 @@ priv fn a1_take_frame(mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuff
             f.luma_right = 0
             f.luma_bottom = 0
             f.next = 0
-            f.dirty = true
             f.updated.clear()
             f.tx_coeffs.clear()
             f.ordered.clear()
@@ -131,33 +129,8 @@ priv fn a1_take_frame(mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuff
         let old_pixels = std.mem.replace(mut f.pic.pixels,[])
         recycle_wide(mut pool_yuv,move old_pixels)
     }
-    let f = A1Frame { pic: move pic, dirty: !h.s.mono }
+    let f = A1Frame { pic: move pic }
     move f
-}
-
-priv fn a1_clear_tile(mut f: A1Frame, tile_idx: u64) {
-    let h = f.pic.h
-    let x = tile_idx%h.nx
-    let y = tile_idx/h.nx
-    let left = h.x[x]
-    let right = h.x[x+1]
-    let top = h.y[y]
-    let bottom = h.y[y+1]
-    let n = h.rows*h.cols
-    if f.grid.entries.len() == n {
-        for j in top..bottom {
-            let at = j*h.cols+left
-            let lim = at+right-left
-            std.slice.fill(mut f.grid.entries[at..lim],0u32)
-        }
-    }
-    let sn = ((h.cols+15)/16)*((h.rows+15)/16)
-    if f.strength.len() == sn {
-        let stride = (h.cols+15)/16
-        for j in top/16..(bottom+15)/16 {
-            std.slice.fill(mut f.strength[j*stride+left/16..j*stride+(right+15)/16],255u8)
-        }
-    }
 }
 
 priv struct A1Refresh {
@@ -203,7 +176,6 @@ priv fn a1_tile_range(d: Av1, mut f: A1Frame, data: [u8], seed: Vec<u16>, tiles:
     let h = f.pic.h
     for part in tiles {
         let i = part.index
-        if f.dirty { a1_clear_tile(mut f,i) }
         let x = i%h.nx
         let y = i/h.nx
         let reader = a1_reader(data[part.start..part.end],seed.clone(),h.adapt)?
@@ -229,6 +201,19 @@ priv struct A1MergeSpan {
     right: u64
     top: u64
     bottom: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn a1_merge_cells(mut dst: [u32], src: [u32], base: u32) {
+    let step = std.simd.u32x4.splat(base)
+    let k = 0u64
+    while k+4 <= dst.len() {
+        let values = std.simd.u32x4.load_slice(src,k)
+        std.simd.u32x4.store_slice(step+values,mut dst,k)
+        k += 4
+    }
+    for i in k..dst.len() { dst[i] = base+src[i] }
 }
 
 priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuffer>,
@@ -287,7 +272,7 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>,
     }
     let sib_view = frames.view_of()
     let span_view = spans.view_of()
-    let cell_chunk = std.num.max(8u64,(h.rows+15)/16)*h.cols
+    let cell_chunk = std.num.max(8u64,(h.rows+7)/8)*h.cols
     let base = [0u32;4]
     for wi in 1u64..workers {
         base[wi] = f.grid.blocks.len().to_u32()
@@ -305,7 +290,7 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>,
                 let dst_at = (j-r0)*h.cols+sp.left
                 let src_at = j*h.cols+sp.left
                 let len = sp.right-sp.left
-                for k in 0u64..len { dst[dst_at+k] = base[sp.sib]+src[src_at+k] }
+                a1_merge_cells(mut dst[dst_at..dst_at+len],src[src_at..src_at+len],base[sp.sib])
             }
         }
     })
