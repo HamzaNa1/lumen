@@ -23,7 +23,7 @@ priv struct A1Picture {
     flat: Vec<u32> = []
     cdf: Vec<u16> = []
     segments: Vec<u8> = []
-    field: Vec<A1Field> = []
+    field: Vec<u32> = []
 }
 
 @derive(Copy)
@@ -57,7 +57,7 @@ priv struct A1Frame {
 }
 
 priv struct A1Tile {
-    projected: Vec<A1Field> = []
+    projected: Vec<u32> = []
     work: A1Buffers = A1Buffers {}
     coefficients: Vec<i64> = []
     levels: A1Levels = A1Levels {}
@@ -148,16 +148,14 @@ priv fn a1_clear_tile(mut f: A1Frame, tile_idx: u64) {
         for j in top..bottom {
             let at = j*h.cols+left
             let lim = at+right-left
-            for k in at..lim {
-                f.grid.entries[k] = 0
-            }
+            std.slice.fill(mut f.grid.entries[at..lim],0u32)
         }
     }
     let sn = ((h.cols+15)/16)*((h.rows+15)/16)
     if f.strength.len() == sn {
         let stride = (h.cols+15)/16
         for j in top/16..(bottom+15)/16 {
-            for k in j*stride+left/16..j*stride+(right+15)/16 { f.strength[k] = 255 }
+            std.slice.fill(mut f.strength[j*stride+left/16..j*stride+(right+15)/16],255u8)
         }
     }
 }

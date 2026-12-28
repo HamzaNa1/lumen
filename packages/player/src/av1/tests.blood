@@ -138,3 +138,32 @@ test "AV1 packed coefficient models match general four-way decoding through adap
         for j in 0u64..saved.len() { assert saved[j] == plain.cdf[j] }
     }
 }
+
+test "AV1 temporal fields preserve signed motion and reject unusable reference distances" {
+    provide { std.tasks.PoolTasks } {
+        let h = A1Header { s: A1Sequence { temporal: true, order: 7 }, cols: 12, rows: 2, intra: false, hint: 40 }
+        h.hints[1] = 9
+        h.hints[2] = 8
+        h.distance[1] = -31
+        h.distance[2] = -32
+        let f = A1Frame { pic: A1Picture { h, grain: A1Grain {} } }
+        let edge = MotionVector { x: -4095, y: 4095 }
+        let other = MotionVector { x: 4095, y: -4095 }
+        let zero = MotionVector {}
+        f.grid.blocks = [
+            A1Cell { refs: [1,0], mv: [edge,zero] },
+            A1Cell { refs: [1,1], mv: [edge,other] },
+            A1Cell { refs: [1,2], mv: [edge,other] },
+            A1Cell { refs: [1,0], mv: [MotionVector { x: -4096 },zero] },
+            A1Cell { refs: [1,0] }
+        ]
+        f.grid.entries = Vec.filled(24u64,0u32)
+        for i in 0u64..5 { f.grid.entries[15+2*i] = i.to_u32() }
+        a1_save_motion(mut f)
+        let field = f.pic.field
+        assert field[0] == field[1] && a1_unpack_field(field[0]).mv == edge
+        assert a1_unpack_field(field[0]).span == 31 && a1_unpack_field(field[2]).mv == other
+        assert field[3] == 0 && field[4] == 0
+        assert a1_unpack_field(field[5]).span == 31 && a1_unpack_field(field[5]).mv == zero
+    }
+}

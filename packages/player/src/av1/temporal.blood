@@ -6,28 +6,52 @@ priv struct A1Field {
     span: i16 = 0
 }
 
+// Zero means unavailable. A zero motion vector still carries its valid reference distance.
+// Both signed components fit in 13 bits and projection only accepts distances from 1 to 31.
+@inline(always)
+@overflow(wrap)
+priv fn a1_pack_field(mv: MotionVector, span: i16) -> u32 {
+    if span <= 0 || span > 31 { return 0u32 }
+    ((mv.x.to_u32()&8191)<<5)|(mv.y.to_u32()<<18)|span.to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn a1_unpack_field(bits: u32) -> A1Field {
+    let v = bits.to_i32()
+    let mv = MotionVector { x: ((v<<14)>>19).to_i16(), y: (v>>18).to_i16() }
+    A1Field { mv, span: (v&31).to_i16() }
+}
+
 priv fn a1_save_motion(mut f: A1Frame) needs { std.tasks.Tasks } {
     let h = f.pic.h
     if h.intra || !h.s.temporal || h.refresh == 0 { return }
     let stride = h.cols/2
-    f.pic.field = Vec.filled(stride*(h.rows/2),A1Field {})
+    f.pic.field = Vec.filled(stride*(h.rows/2),0u32)
     let grid = f.grid
     let spans = [0i16;8]
     for r in 1u64..8 {
         if h.distance[r] < 0 { spans[r] = a1_dist(h.hint,h.hints[r],h.s.order).to_i16() }
     }
-    std.tasks.par_for_chunks_mut<A1Field>(mut f.pic.field,stride,|y, mut row| {
+    std.tasks.par_for_chunks_mut<u32>(mut f.pic.field,stride,|y, mut row| {
         let start = (2*y+1)*h.cols+1
+        let last = ~0u32
+        let packed = 0u32
         for x in 0u64..stride {
-            let c = a1_cell(grid,start+2*x)
+            let at = a1_block_index(grid,start+2*x)
+            if at == last { row[x] = packed; continue }
+            last = at
+            let c = grid.blocks[at]
+            packed = 0u32
             for i in 0u64..2 {
                 let r = c.refs[i].to_u64()
                 if r == 0 || h.distance[r] >= 0 { continue }
                 let mv = c.mv[i]
                 if mv.x.to_i64().abs() < 4096 && mv.y.to_i64().abs() < 4096 {
-                    row[x] = A1Field { mv, span: spans[r] }
+                    packed = a1_pack_field(mv,spans[r])
                 }
             }
+            row[x] = packed
         }
     })
 }
@@ -51,7 +75,7 @@ priv fn a1_motion_field(d: Av1, h: A1Header, mut t: A1Tile) {
     let right = (t.right+1)/2
     let top = t.top/2
     let bottom = (t.bottom+1)/2
-    t.projected = Vec.filled((right-left)*(bottom-top),A1Field {})
+    t.projected = Vec.filled((right-left)*(bottom-top),0u32)
     // Projections stay in their eight-row band and reach at most one adjacent eight-column group.
     let x0 = std.num.max(left/8*8,8u64)-8
     let x1 = std.num.min(((right+7)/8*8)+8,stride)
@@ -73,21 +97,22 @@ priv fn a1_motion_field(d: Av1, h: A1Header, mut t: A1Tile) {
         if pic.field.is_empty() { continue }
         for y in y0..y1 {
             for x in x0..x1 {
-                let sample = pic.field[y*stride+x]
-                if sample.span <= 0 || sample.span > 31 { continue }
-                if sample.mv.x == 0 && sample.mv.y == 0 {
+                let bits = pic.field[y*stride+x]
+                if bits == 0 { continue }
+                if bits <= 31 {
                     if x >= left && x < right && y >= top && y < bottom {
-                        t.projected[(y-top)*(right-left)+x-left] = sample
+                        t.projected[(y-top)*(right-left)+x-left] = bits
                     }
                     continue
                 }
+                let sample = a1_unpack_field(bits)
                 let v = a1_project(sample,delta)
                 let px = x.to_i64()+sign*(v.x.to_i64()/64)
                 let py = y.to_i64()+sign*(v.y.to_i64()/64)
                 let base = x.to_i64()&-8
                 if (py>>3) != (y.to_i64()>>3) || px < base-8 || px >= base+16 { continue }
                 if px < left.to_i64() || px >= right.to_i64() || py < top.to_i64() || py >= bottom.to_i64() { continue }
-                t.projected[(py.to_u64()-top)*(right-left)+px.to_u64()-left] = sample
+                t.projected[(py.to_u64()-top)*(right-left)+px.to_u64()-left] = bits
             }
         }
     }
@@ -97,15 +122,16 @@ priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x:
     if x < t.left || y < t.top || x >= t.right || y >= t.bottom { return }
     let h = f.pic.h
     let stride = (t.right+1)/2-t.left/2
-    let source = t.projected[(y/2-t.top/2)*stride+x/2-t.left/2]
+    let bits = t.projected[(y/2-t.top/2)*stride+x/2-t.left/2]
     let first = a.x == x && a.y == y
     if first { s.zero = 1 }
-    if source.span == 0 { return }
+    if bits == 0 { return }
+    let source = a1_unpack_field(bits)
     let pair = [MotionVector {};2]
     let close = true
     for i in 0u64..1+a1_num(a.cell.refs[1] > 0) {
         let delta = a1_dist(h.hint,h.hints[a.cell.refs[i].to_u64()],h.s.order)
-        let v = if source.mv.x == 0 && source.mv.y == 0 { MotionVector {} } else { a1_low(h,a1_project(source,delta)) }
+        let v = if bits <= 31 { MotionVector {} } else { a1_low(h,a1_project(source,delta)) }
         if (v.x.to_i64()-s.global[i].x.to_i64()).abs() >= 16 || (v.y.to_i64()-s.global[i].y.to_i64()).abs() >= 16 {
             close = false
         }

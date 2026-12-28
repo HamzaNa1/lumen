@@ -36,9 +36,10 @@ priv struct A1Grid {
 }
 
 @inline(always)
-priv fn a1_cell(grid: A1Grid, at: u64) -> A1Cell {
-    grid.blocks[grid.entries[at]&0x3fffff]
-}
+priv fn a1_block_index(grid: A1Grid, at: u64) -> u32 { grid.entries[at]&0x3fffff }
+
+@inline(always)
+priv fn a1_cell(grid: A1Grid, at: u64) -> A1Cell { grid.blocks[a1_block_index(grid,at)] }
 
 @inline(always)
 priv fn a1_luma_tx(grid: A1Grid, at: u64) -> u64 { (grid.entries[at]>>27).to_u64() }
