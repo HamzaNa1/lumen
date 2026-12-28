@@ -36,10 +36,12 @@ priv fn vp_coeffs(mut r: BoolReader, probs: [u8], kind: u64, context: u64, dc: i
         let token = vp_short_token(mut r,probs,base,i == start || prev != 0)?
         if token == VP_STOP { break }
         if token == 0 { prev = 0; continue }
-        let v = if token == 1 { 1i32 } else { vp_magnitude(mut r,probs,base)? }
+        let unit = token != VP_LARGE
+        let v = if unit { 1i32 } else { vp_magnitude(mut r,probs,base)? }
         let scale = if i == 0 { dc } else { ac }
-        values[SCAN4[i].to_u64()] = if vp_sign(mut r)? { -v*scale } else { v*scale }
-        prev = token
+        let negative = if unit { token == VP_NEG_ONE } else { vp_sign(mut r)? }
+        values[SCAN4[i].to_u64()] = if negative { -v*scale } else { v*scale }
+        prev = if unit { 1u64 } else { 2u64 }
         nz = 1
     }
     nz

@@ -236,17 +236,25 @@ priv fn vp_sign(mut r: BoolReader) -> bool fails { Error } {
     let shift = if rem < 128 { 1u64 } else { 0u64 }
     r.range = rem<<shift
     r.value = (r.value-(if negative { split<<56 } else { 0u64 }))<<shift
-    r.count -= shift.to_i64()
+    vp_consume_sign(mut r,shift)?
+    negative
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_consume_sign(mut r: BoolReader, bits: u64) fails { Error } {
+    r.count -= bits.to_i64()
     if r.count < 8 {
         if r.pos < r.data.len() { vp_refill(mut r) }
         else if r.count < -8 { fail .Truncated }
     }
-    negative
 }
 
+priv const VP_LARGE: u64 = 2
+priv const VP_NEG_ONE: u64 = 3
 priv const VP_STOP: u64 = 11
 
-// VP8 and VP9 share the first three decisions. Each uses at most seven bits.
+// VP8 and VP9 share the first three decisions and the sign of a unit coefficient.
 // The two codecs use different probability trees for magnitudes above one.
 @inline(always)
 @overflow(wrap)
@@ -277,19 +285,29 @@ priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -
     let range1 = width<<s1
     let value1 = (value-(if nz { zero<<56 } else { 0u64 }))<<s1
     r.count -= (s0+s1).to_i64()
-    r.range = range1
-    r.value = value1
-    if r.count < -8 { fail .Truncated }
     if nz {
         let one = 1+(((range1-1)*probs[offset+2].to_u64())>>8)
-        let large = (value1>>56) >= one
-        let size = if large { range1-one } else { one }
-        let s2 = VP_SHIFT[size].to_u64()
-        r.range = size<<s2
-        r.value = (value1-(if large { one<<56 } else { 0u64 }))<<s2
-        r.count -= s2.to_i64()
+        if (value1>>56) < one {
+            let shift = VP_SHIFT[one].to_u64()
+            // The sign bisects the normalized interval. Only an unshifted odd width rounds up.
+            let odd = one&(one>>7)
+            let middle = one+odd
+            let neg = (value1>>55) >= middle
+            r.range = if neg { (one<<shift)-odd } else { (one<<shift)+odd }
+            r.value = (value1-(if neg { middle<<55 } else { 0u64 }))<<(shift+1)
+            vp_consume_sign(mut r,shift+1)?
+            return if neg { VP_NEG_ONE } else { 1u64 }
+        }
+        let size = range1-one
+        let shift = VP_SHIFT[size].to_u64()
+        r.range = size<<shift
+        r.value = (value1-(one<<56))<<shift
+        r.count -= shift.to_i64()
         if r.count < -8 { fail .Truncated }
-        return if large { 2u64 } else { 1u64 }
+        return VP_LARGE
     }
+    if r.count < -8 { fail .Truncated }
+    r.range = range1
+    r.value = value1
     0
 }

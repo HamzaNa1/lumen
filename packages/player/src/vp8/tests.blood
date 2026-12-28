@@ -14,6 +14,21 @@ test "VP8 and VP9 normalize both sides of every boolean split" {
             let rest = if high { 0u64 } else { code }
             assert r.value == rest<<shift
         }
+        // Put the arithmetic code immediately below and at the sign threshold for a unit coefficient.
+        let one = 1+((253*prob)>>8)
+        let shift = one.to_u8().leading_zeros().to_u64()
+        let middle = (((one<<shift)+1)>>1)<<(56-shift)
+        for negative in [false,true] {
+            let code = (1u64<<56)+middle-(if negative { 0u64 } else { 1u64 })
+            let plain = BoolReader { data: source, value: code, count: 40 }
+            let packed = BoolReader { data: source, value: code, count: 40 }
+            assert boolean(mut plain,0)?
+            assert !boolean(mut plain,prob.to_u8())?
+            assert vp_sign(mut plain)? == negative
+            let token = vp_short_token(mut packed,[0u8,0,prob.to_u8()],0,false)?
+            assert token == (if negative { VP_NEG_ONE } else { 1u64 })
+            assert packed.range == plain.range && packed.value == plain.value && packed.count == plain.count
+        }
     }
 }
 

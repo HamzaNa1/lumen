@@ -156,13 +156,20 @@ priv fn n9_read_tokens(mut r: BoolReader, mut p: N9Probs, mut out: Vec<Transform
     for i in 0u64..area {
         let at = 0u64
         let token = 0u64
+        let minus_one = false
         if packed {
             let item = p.scans[16*tx+i]
             at = (item>>48)&255
             let offset = model+(item>>56)+3*(((sums&15)+1)>>1)
-            token = vp_short_token(mut r,p.prob,offset,eob)?
-            if token == VP_STOP { break }
-            if token == 2 { token = n9_large_token(mut r,p,offset)? }
+            let short = vp_short_token(mut r,p.prob,offset,eob)?
+            if short == VP_STOP { break }
+            if short == 0 {
+                eob = false
+                sums >>= 4
+                continue
+            }
+            minus_one = short == VP_NEG_ONE
+            token = if short == VP_LARGE { n9_large_token(mut r,p,offset)? } else { 1u64 }
             sums = (sums>>4)+(item&0xffffffffffffu64)*N9_ENERGY[token].to_u64()
         } else {
             at = N9_SCAN[scan+i].to_u64()
@@ -178,7 +185,8 @@ priv fn n9_read_tokens(mut r: BoolReader, mut p: N9Probs, mut out: Vec<Transform
         let v = (if token == 1 { 1i64 } else { n9_magnitude(mut r,token,depth)? })*(if i == 0 { q.dc } else { q.ac })
         if tx == 3 { v >>= 1 }
         if v > 1i64<<(7+depth) { fail .Video }
-        let signed = if vp_sign(mut r)? { -v } else { v }
+        let negative = if packed && token == 1 { minus_one } else { vp_sign(mut r)? }
+        let signed = if negative { -v } else { v }
         if signed != 0 { out.push(transform_coeff(at,signed)) }
         count = i+1
     }
