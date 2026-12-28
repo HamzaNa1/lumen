@@ -104,10 +104,31 @@ priv fn h_magnitudes(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64
     let base = HC_G1+4*set
     let flag_count = std.num.min(n,8u64)
     let window = cabac_window(c)
-    for k in 0u64..flag_count {
-        let context = if greater_one == 0 { std.num.min(k+1,3u64) } else { 0u64 }
-        let bit = cabac_read(mut window,mut c,base+context)?.to_u64()
-        greater_one |= bit<<k
+    // Before the first one, contexts advance from 1 to 3 and stay there. All later flags use context 0.
+    let i = 0u64
+    while i < flag_count && i < 2 && greater_one == 0 {
+        greater_one = cabac_read(mut window,mut c,base+i+1)?.to_u64()<<i
+        i += 1
+    }
+    if i < flag_count && greater_one == 0 {
+        let model = c.state[base+3]
+        while i < flag_count && greater_one == 0 {
+            let code = cabac_next(mut window,mut c,model)?
+            model = code>>1
+            greater_one = (code&1).to_u64()<<i
+            i += 1
+        }
+        c.state[base+3] = model
+    }
+    if i < flag_count {
+        let model = c.state[base]
+        while i < flag_count {
+            let code = cabac_next(mut window,mut c,model)?
+            model = code>>1
+            greater_one |= (code&1).to_u64()<<i
+            i += 1
+        }
+        c.state[base] = model
     }
     let greater_two = if greater_one != 0 { cabac_read(mut window,mut c,HC_G2+set)?.to_u64() } else { 0u64 }
     cabac_commit(mut c,window)
@@ -283,7 +304,6 @@ priv fn h_coeffs_fast(
     let large = false
     let max_x = 0u64
     let max_y = 0u64
-    let ac = false
     let factor16 = factor*16
     let sig_base = if luma { HC_SIG } else { HC_SIG+27 }
     let log_off = if !luma { if log == 3 { 9u64 } else { 12u64 } }
@@ -335,9 +355,12 @@ priv fn h_coeffs_fast(
         let hidden = hide && (63-flags.leading_zeros())-flags.trailing_zeros() > 3
         let (greater,signs) = h_magnitudes(mut c,s,stat,15,n,set,hidden,mut levels)?
         large = greater != 0
-        for k in 0u64..n {
-            let bit = 63-flags.leading_zeros()
-            flags ^= 1u64<<bit
+        // The lowest set bit is the last coded coefficient in the group.
+        let k = n
+        while flags != 0 {
+            k -= 1
+            let bit = flags.trailing_zeros()
+            flags &= flags-1
             let point = sub[bit].to_u64()
             let cx = gx*4+(point&3)
             let cy = gy*4+(point>>2)
@@ -354,9 +377,8 @@ priv fn h_coeffs_fast(
                 coeff[idx] = q.to_i16()
                 if cx > max_x { max_x = cx }
                 if cy > max_y { max_y = cy }
-                if idx != 0 { ac = true }
             }
         }
     }
-    (max_x,max_y,ac)
+    (max_x,max_y,max_x != 0 || max_y != 0)
 }

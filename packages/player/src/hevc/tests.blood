@@ -185,6 +185,30 @@ test "HEVC significance runs use the scalar context for each position in all thr
             }
         }
     }
+    let data = [0u8;256]
+    for i in 0u64..256 { data[i] = ((i*73+254)&255).to_u8() }
+    let s = HSequence {}
+    for mode in [0i64,7,25] {
+        for hide in [false,true] {
+            let normal = Entropy { b: Bits { data }, cabac: true, range: 510 }
+            let fast = Entropy { b: Bits { data }, cabac: true, range: 510 }
+            cabac_start(mut normal)?
+            cabac_start(mut fast)?
+            let expected = [0i64;1024]
+            let coeff = [0i16;64]
+            h_coeffs(mut normal,s,3,true,false,mode,hide,mut expected)?
+            let (last_x,last_y,ac) = h_coeffs_fast(mut fast,s,3,true,mode,hide,1,4,8,true,HScaling {},mut coeff)?
+            let max_x = 0u64
+            let max_y = 0u64
+            for i in 0u64..64 {
+                assert coeff[i].to_i64() == expected[i]
+                if expected[i] != 0 { max_x = std.num.max(max_x,i%8); max_y = std.num.max(max_y,i/8) }
+            }
+            assert last_x == max_x && last_y == max_y && ac == (max_x+max_y != 0)
+            assert normal.b.pos == fast.b.pos && normal.avail == fast.avail
+            assert normal.offset == fast.offset && normal.range == fast.range
+        }
+    }
 }
 
 test "grouped CABAC bypass reads preserve the arithmetic offset across refills and stop at the last bit" {
