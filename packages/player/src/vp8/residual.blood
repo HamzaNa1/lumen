@@ -7,7 +7,6 @@ priv const VP8_CAT_PROB: [u8;26] = [
 @inline
 @overflow(wrap)
 priv fn vp_magnitude(mut r: BoolReader, probs: [u8], base: u64) -> i32 fails { Error } {
-    if !boolean(mut r,probs[base+2])? { return 1 }
     if !boolean(mut r,probs[base+3])? {
         if !boolean(mut r,probs[base+4])? { return 2 }
         return if boolean(mut r,probs[base+5])? { 4i32 } else { 3i32 }
@@ -24,7 +23,7 @@ priv fn vp_magnitude(mut r: BoolReader, probs: [u8], base: u64) -> i32 fails { E
 
 priv const VP8_BAND: [u64;16] = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
 
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn vp_coeffs(mut r: BoolReader, probs: [u8], kind: u64, context: u64, dc: i32, ac: i32,
     mut values: [i32]) -> u64 fails { Error } {
@@ -34,12 +33,13 @@ priv fn vp_coeffs(mut r: BoolReader, probs: [u8], kind: u64, context: u64, dc: i
     let kind_base = kind*8
     for i in start..16 {
         let base = ((kind_base+VP8_BAND[i])*3+prev)*11
-        if (i == start || prev != 0) && !boolean(mut r,probs[base])? { break }
-        if !boolean(mut r,probs[base+1])? { prev = 0; continue }
-        let v = vp_magnitude(mut r,probs,base)?
+        let token = vp_short_token(mut r,probs,base,i == start || prev != 0)?
+        if token == VP_STOP { break }
+        if token == 0 { prev = 0; continue }
+        let v = if token == 1 { 1i32 } else { vp_magnitude(mut r,probs,base)? }
         let scale = if i == 0 { dc } else { ac }
-        values[SCAN4[i].to_u64()] = if boolean(mut r,128)? { -v*scale } else { v*scale }
-        prev = if v == 1 { 1 } else { 2 }
+        values[SCAN4[i].to_u64()] = if vp_sign(mut r)? { -v*scale } else { v*scale }
+        prev = token
         nz = 1
     }
     nz

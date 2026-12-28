@@ -206,3 +206,70 @@ priv fn vp_partitions(data: [u8], count: u64) -> Vec<BoolReader> fails { Error }
     }
     parts
 }
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_sign(mut r: BoolReader) -> bool fails { Error } {
+    let split = (r.range+1)>>1
+    let negative = r.value >= split<<56
+    let rem = if negative { r.range-split } else { split }
+    let shift = if rem < 128 { 1u64 } else { 0u64 }
+    r.range = rem<<shift
+    r.value = (r.value-(if negative { split<<56 } else { 0u64 }))<<shift
+    r.count -= shift.to_i64()
+    if r.count < 8 {
+        if r.pos < r.data.len() { vp_refill(mut r) }
+        else if r.count < -8 { fail .Truncated }
+    }
+    negative
+}
+
+priv const VP_STOP: u64 = 11
+
+// VP8 and VP9 share the first three decisions. Each uses at most seven bits.
+// The two codecs use different probability trees for magnitudes above one.
+@inline(always)
+@overflow(wrap)
+priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -> u64 fails { Error } {
+    if r.count < 21 && r.pos < r.data.len() { vp_refill(mut r) }
+    let range = r.range
+    let value = r.value
+    let s0 = 0u64
+    if eob {
+        let end = 1+(((range-1)*probs[offset].to_u64())>>8)
+        if value < end<<56 {
+            let bits = (end.to_u32().leading_zeros()-24).to_u64()
+            r.range = end<<bits
+            r.value = value<<bits
+            r.count -= bits.to_i64()
+            if r.count < -8 { fail .Truncated }
+            return VP_STOP
+        }
+        let tail = range-end
+        s0 = (tail.to_u32().leading_zeros()-24).to_u64()
+        range = tail<<s0
+        value = (value-(end<<56))<<s0
+    }
+    let zero = 1+(((range-1)*probs[offset+1].to_u64())>>8)
+    let nz = value >= zero<<56
+    let width = if nz { range-zero } else { zero }
+    let s1 = (width.to_u32().leading_zeros()-24).to_u64()
+    let range1 = width<<s1
+    let value1 = (value-(if nz { zero<<56 } else { 0u64 }))<<s1
+    r.count -= (s0+s1).to_i64()
+    r.range = range1
+    r.value = value1
+    if r.count < -8 { fail .Truncated }
+    if nz {
+        let one = 1+(((range1-1)*probs[offset+2].to_u64())>>8)
+        let large = value1 >= one<<56
+        let size = if large { range1-one } else { one }
+        let s2 = (size.to_u32().leading_zeros()-24).to_u64()
+        r.range = size<<s2
+        r.value = (value1-(if large { one<<56 } else { 0u64 }))<<s2
+        r.count -= s2.to_i64()
+        if r.count < -8 { fail .Truncated }
+        return if large { 2u64 } else { 1u64 }
+    }
+    0
+}

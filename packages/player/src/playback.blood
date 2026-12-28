@@ -687,7 +687,8 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
         if p.collecting == 0 && !p.packets.is_empty() {
             let n = p.packets.len()
             let samples = p.movie.tracks[p.video].samples
-            let extend = (n < VIDEO_AHEAD && (p.packets[n-1].plan is .Avc { .. } || p.packets[n-1].plan is .Vp8 { .. })) ||
+            let extend = (n < AVC_AHEAD && p.packets[n-1].plan is .Avc { .. }) ||
+                (n < VP8_AHEAD && p.packets[n-1].plan is .Vp8 { .. }) ||
                 (n == 1 && p.v is .Av1Video { .. }) || (n < VP9_AHEAD && p.v is .Vp9Video { .. })
             if extend && video_batch(p.v,samples,p.next_v,cached) > n {
                 p.collecting = 1
@@ -733,7 +734,8 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
     .Present { chunk: move chunk }
 }
 
-priv const VIDEO_AHEAD: u64 = 8
+priv const AVC_AHEAD: u64 = 8
+priv const VP8_AHEAD: u64 = 6
 priv const VP9_AHEAD: u64 = 5
 
 priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.tasks.Tasks } fails { Error } {
@@ -791,12 +793,12 @@ priv fn video_batch(v: VideoDecoder, samples: [Sample], index: u64, cached: Samp
     let count = match v {
         .H264 { decoder } => {
             let s = decoder.config.sps
-            if decoder.config.pps.cabac && avc_batchable(s,(s.mbw*s.mbh).to_u64()) && s.refs == 1 && decoder.refs.len() == 1 { VIDEO_AHEAD } else { 1u64 }
+            if decoder.config.pps.cabac && avc_batchable(s,(s.mbw*s.mbh).to_u64()) && s.refs == 1 && decoder.refs.len() == 1 { AVC_AHEAD } else { 1u64 }
         }
         .Vp9Video { decoder } => if decoder.previous.ids.len() >= 8192 && decoder.previous.ids.len() <= 131072 { VP9_AHEAD } else { 1u64 }
         .Av1Video { decoder } => if !decoder.pictures.is_empty() && decoder.pictures[0].h.cols*decoder.pictures[0].h.rows >= 32768 { 2u64 } else { 1u64 }
         .Visual { decoder } => if decoder.layer.format == .Mpeg4 && decoder.layer.mbw*decoder.layer.mbh >= 1024 { 3u64 } else { 1u64 }
-        .Vp8Video { decoder } => if decoder.width*decoder.height >= 262144 { VIDEO_AHEAD } else { 1u64 }
+        .Vp8Video { decoder } => if decoder.width*decoder.height >= 262144 { VP8_AHEAD } else { 1u64 }
         .TheoraVideo { decoder } => if decoder.order.len() >= 16384 && decoder.order.len() <= 220000 { 8u64 } else { 1u64 }
         _ => 1u64
     }

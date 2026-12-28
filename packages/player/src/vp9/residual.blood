@@ -134,68 +134,6 @@ priv fn n9_scans(mut scans: [u64;80]) {
     }
 }
 
-priv const N9_STOP: u64 = 11
-
-// The end-of-block, zero and one decisions each consume at most seven bits.
-@inline(always)
-@overflow(wrap)
-priv fn n9_short_token(mut r: BoolReader, p: N9Probs, offset: u64, eob: bool) -> u64 fails { Error } {
-    if r.count < 21 && r.pos < r.data.len() { vp_refill(mut r) }
-    let range = r.range
-    let value = r.value
-    let s0 = 0u64
-    if eob {
-        let end = 1+(((range-1)*p.prob[offset].to_u64())>>8)
-        if value < end<<56 {
-            let _ = boolean(mut r,p.prob[offset])?
-            return N9_STOP
-        }
-        let tail = range-end
-        s0 = (tail.to_u32().leading_zeros()-24).to_u64()
-        range = tail<<s0
-        value = (value-(end<<56))<<s0
-    }
-    let zero = 1+(((range-1)*p.prob[offset+1].to_u64())>>8)
-    let nz = value >= zero<<56
-    let width = if nz { range-zero } else { zero }
-    let s1 = (width.to_u32().leading_zeros()-24).to_u64()
-    let range1 = width<<s1
-    let value1 = (value-(if nz { zero<<56 } else { 0u64 }))<<s1
-    r.count -= (s0+s1).to_i64()
-    r.range = range1
-    r.value = value1
-    if r.count < -8 { fail .Truncated }
-    if nz {
-        let one = 1+(((range1-1)*p.prob[offset+2].to_u64())>>8)
-        let large = value1 >= one<<56
-        let size = if large { range1-one } else { one }
-        let s2 = (size.to_u32().leading_zeros()-24).to_u64()
-        r.range = size<<s2
-        r.value = (value1-(if large { one<<56 } else { 0u64 }))<<s2
-        r.count -= s2.to_i64()
-        if r.count < -8 { fail .Truncated }
-        return if large { n9_large_token(mut r,p,offset)? } else { 1u64 }
-    }
-    0
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn n9_sign(mut r: BoolReader) -> bool fails { Error } {
-    let split = (r.range+1)>>1
-    let negative = r.value >= split<<56
-    let rem = if negative { r.range-split } else { split }
-    let shift = n9_num(rem < 128)
-    r.range = rem<<shift
-    r.value = (r.value-(if negative { split<<56 } else { 0u64 }))<<shift
-    r.count -= shift.to_i64()
-    if r.count < 8 {
-        if r.pos < r.data.len() { vp_refill(mut r) }
-        else if r.count < -8 { fail .Truncated }
-    }
-    negative
-}
-
 @overflow(wrap)
 priv fn n9_tokens_sparse(mut r: BoolReader, mut p: N9Probs, mut out: Vec<TransformCoeff>, mut cache: [u8],
     tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64) -> u64 fails { Error } {
@@ -222,8 +160,9 @@ priv fn n9_read_tokens(mut r: BoolReader, mut p: N9Probs, mut out: Vec<Transform
             let item = p.scans[16*tx+i]
             at = (item>>48)&255
             let offset = model+(item>>56)+3*(((sums&15)+1)>>1)
-            token = n9_short_token(mut r,p,offset,eob)?
-            if token == N9_STOP { break }
+            token = vp_short_token(mut r,p.prob,offset,eob)?
+            if token == VP_STOP { break }
+            if token == 2 { token = n9_large_token(mut r,p,offset)? }
             sums = (sums>>4)+(item&0xffffffffffffu64)*N9_ENERGY[token].to_u64()
         } else {
             at = N9_SCAN[scan+i].to_u64()
@@ -239,7 +178,7 @@ priv fn n9_read_tokens(mut r: BoolReader, mut p: N9Probs, mut out: Vec<Transform
         let v = (if token == 1 { 1i64 } else { n9_magnitude(mut r,token,depth)? })*(if i == 0 { q.dc } else { q.ac })
         if tx == 3 { v >>= 1 }
         if v > 1i64<<(7+depth) { fail .Video }
-        let signed = if n9_sign(mut r)? { -v } else { v }
+        let signed = if vp_sign(mut r)? { -v } else { v }
         if signed != 0 { out.push(transform_coeff(at,signed)) }
         count = i+1
     }

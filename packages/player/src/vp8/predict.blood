@@ -166,6 +166,7 @@ priv fn vp_clamp_u8(v: i32) -> u8 {
 }
 
 @inline(always)
+@overflow(trap)
 priv fn vp_load8(src: [u8], at: u64) -> simd<i16,8> {
     let a = src[at..at+8]
     std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
@@ -432,8 +433,7 @@ priv fn vp_add_residual_plane(mut dst: [u8], start: u64, stride: u64, n: u64, ba
             let b = dst[at+stride..at+stride+4]
             let pred = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
                 b[0].to_i16(),b[1].to_i16(),b[2].to_i16(),b[3].to_i16()])
-            let cut = std.simd.i16x8.splat(255)
-            let value = pred+std.simd.i16x8.min(cut,std.simd.i16x8.load_slice(residual,roff+8*y))
+            let value = std.simd.i16x8.sat_add(pred,std.simd.i16x8.load_slice(residual,roff+8*y))
             vp_store8(mut dst,at,value,stride)
         }
     }
@@ -490,7 +490,13 @@ priv fn vp_mean_edge(pix: [u8], at: u64, stride: u64, n: u64, x: u64, y: u64, le
     let count = 0u64
     if y != 0 {
         if top != 0 { sum += top.to_u64()*n }
-        else { for k in 0u64..n { sum += vp_north(pix,above,at+k,stride).to_u64() } }
+        else {
+            let edge = if at < stride { above } else { pix }
+            let start = if at < stride { at } else { at-stride }
+            let v = vp_load8(edge,start)
+            if n == 16 { v += vp_load8(edge,start+8) }
+            sum += std.simd.i16x8.reduce_add(v).to_u64()
+        }
         count += n
     }
     if x != 0 {
