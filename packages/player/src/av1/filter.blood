@@ -1,5 +1,7 @@
 namespace player
 
+@inline(always)
+@overflow(wrap)
 priv fn a1_filter_level(h: A1Header, c: A1Cell, i: u64) -> i64 {
     let v = std.num.clamp(h.level[i]+c.lf[i].to_i64(),0,63)
     v = std.num.clamp(v+h.seg.value[c.segment.to_u64()][i+1],0,63)
@@ -90,7 +92,7 @@ priv fn a1_deblock(mut pixels: [i16], h: A1Header, grid: A1Grid, flat: [u32], in
         let tag_row = ((row<<info.sy)>>2)*((info.stride<<info.sx)/16)
         while x < (info.width+3)/4 {
             if !flat.is_empty() && flat[tag_row+x/width4] != 0 {
-                x += width4
+                x = (x|(width4-1))+1
                 continue
             }
             let col = x
@@ -101,12 +103,18 @@ priv fn a1_deblock(mut pixels: [i16], h: A1Header, grid: A1Grid, flat: [u32], in
             let k = ((row<<info.sy)|info.sy)*h.cols+((col<<info.sx)|info.sx)
             let tx = if p == 0 { a1_luma_tx(grid,at) } else { a1_uv_tx(grid,k) }
             let size = if horizontal { A1_TH[tx] } else { A1_TW[tx] }
-            if pos&(size-1) != 0 { continue }
+            // There are no edges inside a transform, or inside a skipped inter block.
+            let boundary = pos&(size-1) == 0
+            if !horizontal || !boundary { x = (col|((A1_TW[tx]>>2)-1))+1 }
+            if !boundary { continue }
             let cell = a1_cell(grid,k)
             if cell.skip && cell.refs[0] != 0 {
                 let b = cell.size.to_u64()
                 let n = if horizontal { A1_BH[b] } else { A1_BW[b] }
-                if pos&(std.num.max(4u64,(4*n)>>sub)-1) != 0 { continue }
+                let outer = pos&(std.num.max(4u64,(4*n)>>sub)-1) == 0
+                let across = std.num.max(1u64,A1_BW[b]>>info.sx)
+                if !horizontal || !outer { x = (col|(across-1))+1 }
+                if !outer { continue }
             }
             let level = a1_filter_level(h,cell,i)
             if level == 0 { level = a1_filter_level(h,a1_cell(grid,k-(step<<sub)),i) }

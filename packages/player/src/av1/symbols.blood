@@ -32,6 +32,15 @@ priv fn a1_model(q: i64, saved: [u16]) -> Vec<u16> {
 // The top sixteen bits hold the arithmetic code. The low bits include up to fourteen inverted padding bits.
 @overflow(wrap)
 priv fn a1_refill(mut r: A1Reader, count: u64) fails { Error } {
+    // A wrapped count means renormalization consumed up to fifteen more bits than were buffered.
+    if r.left > 48 && r.pos+8 <= r.data.len() {
+        let bits = ~std.bytes.load_u64_be(r.data,r.pos)
+        r.pos += 6
+        r.available -= 48
+        r.value |= (bits>>16)<<(0u64-r.left)
+        r.left += 48
+        return
+    }
     let v = 0u64
     if r.pos+4 <= r.data.len() {
         v = std.bytes.load_u32_be(r.data,r.pos).to_u64()

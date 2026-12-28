@@ -123,6 +123,19 @@ test "AV1 sign runs match individual half bits across refills" {
             }
         }
     }
+    // A bit at a time refills after renormalization. A run refills before consuming its bits.
+    let payload = Vec.from_fn(17,|i| (i*117+29).to_u8())
+    let available = 8*payload.len()+14
+    let single = A1Reader { data: payload, cdf: [], adapt: false, available, range: 32776 }
+    let batch = A1Reader { data: payload, cdf: [], adapt: false, available, range: 32776 }
+    for _ in 0u64..available/15 {
+        let expected = 0u32
+        for _ in 0u64..15 { expected = (expected<<1)|a1_num(a1_half_bit(mut single)?).to_u32() }
+        assert a1_signs(mut batch,15)? == expected
+        assert single.left+single.available == batch.left+batch.available
+    }
+    assert (try a1_half_bit(mut single)) is .Err(.Truncated)
+    assert (try a1_signs(mut batch,1)) is .Err(.Truncated)
 }
 
 test "AV1 packed coefficient models match general four-way decoding through adaptation" {
