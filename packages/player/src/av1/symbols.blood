@@ -225,7 +225,13 @@ priv fn a1_signs(mut r: A1Reader, n: u64) -> u32 fails { Error } {
 @overflow(wrap)
 priv fn a1_literal(mut r: A1Reader, n: u64) -> u64 fails { Error } {
     let v = 0u64
-    for _ in 0u64..n { v = (v<<1)|a1_num(a1_half_bit(mut r)?) }
+    for i in 0u64..n {
+        let left = n-i
+        if left >= 3 && left <= 16 && (r.range&255) == 8 {
+            return (v<<left)|a1_signs(mut r,left)?.to_u64()
+        }
+        v = (v<<1)|a1_num(a1_half_bit(mut r)?)
+    }
     v
 }
 
@@ -246,21 +252,43 @@ priv fn a1_prob(mut r: A1Reader, base: u64, context: u64) -> bool fails { Error 
 
 @inline(always)
 @overflow(wrap)
-priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { Error } {
+priv fn a1_cut(r: A1Reader, off: u64, n: u64, i: u64) -> u64 {
+    let f = 32768u64-r.cdf[off+i].to_u64()
+    (((r.range>>8)*(f>>6))>>1)+4*(n-i-1)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64, from_end: bool = false) -> u64 fails { Error } {
     let off = base+(n+1)*context
     let symbol = 0u64
     let hi = r.range
-    let r8 = r.range>>8
-    loop {
-        let f = 32768u64-r.cdf[off+symbol].to_u64()
-        let lo = ((r8*(f>>6))>>1)+4*(n-symbol-1)
-        if r.value >= (lo<<48) {
-            a1_renorm(mut r,lo,hi)?
-            break
+    if base == ACDF_INTER_TX_TYPE_SET1 && r.value >= (a1_cut(r,off,n,7)<<48) && r.value < (a1_cut(r,off,n,6)<<48) {
+        // The default two-dimensional DCT is symbol seven in A1_INTER1.
+        symbol = 7
+        a1_renorm(mut r,a1_cut(r,off,n,7),a1_cut(r,off,n,6))?
+    } else if from_end {
+        // Long transforms often end in the last band. Its lower boundary is always zero.
+        symbol = n-1
+        let lo = 0u64
+        while symbol > 0 {
+            let above = a1_cut(r,off,n,symbol-1)
+            if r.value < (above<<48) { hi = above; break }
+            lo = above
+            symbol -= 1
         }
-        hi = lo
-        symbol += 1
-        if symbol == n { fail .Malformed }
+        a1_renorm(mut r,lo,hi)?
+    } else {
+        loop {
+            let lo = a1_cut(r,off,n,symbol)
+            if r.value >= (lo<<48) {
+                a1_renorm(mut r,lo,hi)?
+                break
+            }
+            hi = lo
+            symbol += 1
+            if symbol == n { fail .Malformed }
+        }
     }
     if r.adapt {
         let count = r.cdf[off+n].to_u64()

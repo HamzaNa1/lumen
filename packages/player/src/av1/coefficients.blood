@@ -45,7 +45,7 @@ priv fn a1_eob(mut r: A1Reader, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 
     let off = [ACDF_EOB_PT_16,ACDF_EOB_PT_32,ACDF_EOB_PT_64,ACDF_EOB_PT_128,
         ACDF_EOB_PT_256,ACDF_EOB_PT_512,ACDF_EOB_PT_1024][log]
     let c = if log < 5 { 2*plane+a1_num(cls != 0) } else { plane }
-    let pt = 1+a1_sym(mut r,off,c,log+5)?
+    let pt = 1+a1_sym(mut r,off,c,log+5,true)?
     if pt <= 2 { return pt }
     let shift = pt-3
     let high = a1_num(a1_prob(mut r,ACDF_EOB_EXTRA,ctx*9+shift)?)

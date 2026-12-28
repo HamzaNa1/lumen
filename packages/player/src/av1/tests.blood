@@ -106,7 +106,7 @@ test "AV1 sign runs match individual half bits across refills" {
     let bytes = [0x9bu8,0x24,0xa8,0x12]
     for i in 128u64..256 {
         let range = (i<<8)+8
-        for n in [5u64,9,16] {
+        for n in [3u64,5,9,16] {
             for v in [0u64,range/2-1,range/2,range-1] {
                 let single = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: (v<<48)|(5u64<<45) }
                 let batch = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: single.value }
@@ -165,5 +165,22 @@ test "AV1 temporal fields preserve signed motion and reject unusable reference d
         assert a1_unpack_field(field[0]).span == 31 && a1_unpack_field(field[2]).mv == other
         assert field[3] == 0 && field[4] == 0
         assert a1_unpack_field(field[5]).span == 31 && a1_unpack_field(field[5]).mv == zero
+    }
+}
+
+test "AV1 transform and end-of-block shortcuts preserve arithmetic and adaptive state" {
+    let bytes = Vec.from_fn(4096,|i| ((i*73+19)^(i>>3)).to_u8())
+    for adaptive in [false,true] {
+        let cdf = a1_model(93,[])
+        let plain = a1_reader(bytes,cdf.clone(),adaptive)?
+        let fast = a1_reader(bytes,move cdf,adaptive)?
+        for _ in 0u64..1536 {
+            let tx = a1_sym(mut plain,ACDF_INTER_TX_TYPE_SET1+17,0,16)?
+            assert a1_sym(mut fast,ACDF_INTER_TX_TYPE_SET1,1,16)? == tx
+            let eob = a1_sym(mut plain,ACDF_EOB_PT_64,0,7)?
+            assert a1_sym(mut fast,ACDF_EOB_PT_64,0,7,true)? == eob
+            assert fast.range == plain.range && fast.value == plain.value && fast.left == plain.left
+        }
+        for i in 0u64..plain.cdf.len() { assert plain.cdf[i] == fast.cdf[i] }
     }
 }
