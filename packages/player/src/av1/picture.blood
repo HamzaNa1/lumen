@@ -272,7 +272,7 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>,
     }
     let sib_view = frames.view_of()
     let span_view = spans.view_of()
-    let cell_chunk = std.num.max(8u64,(h.rows+7)/8)*h.cols
+    let cell_chunk = std.num.max(8u64,(h.rows+3)/4)*h.cols
     let base = [0u32;4]
     for wi in 1u64..workers {
         base[wi] = f.grid.blocks.len().to_u32()

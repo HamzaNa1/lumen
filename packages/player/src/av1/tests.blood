@@ -146,7 +146,7 @@ test "AV1 packed coefficient models match general four-way decoding through adap
 
 test "AV1 temporal fields preserve signed motion and reject unusable reference distances" {
     provide { std.tasks.PoolTasks } {
-        let h = A1Header { s: A1Sequence { temporal: true, order: 7 }, cols: 12, rows: 2, intra: false, hint: 40 }
+        let h = A1Header { s: A1Sequence { temporal: true, order: 7 }, cols: 50, rows: 34, intra: false, hint: 40 }
         h.hints[1] = 9
         h.hints[2] = 8
         h.distance[1] = -31
@@ -160,16 +160,36 @@ test "AV1 temporal fields preserve signed motion and reject unusable reference d
             A1Cell { refs: [1,1], mv: [edge,other] },
             A1Cell { refs: [1,2], mv: [edge,other] },
             A1Cell { refs: [1,0], mv: [MotionVector { x: -4096 },zero] },
-            A1Cell { refs: [1,0] }
+            A1Cell { refs: [1,0] },
+            A1Cell { refs: [1,0], mv: [MotionVector { x: -128 },zero] }
         ]
-        f.grid.entries = Vec.filled(24u64,0u32)
-        for i in 0u64..5 { f.grid.entries[15+2*i] = i.to_u32() }
+        f.grid.entries = Vec.filled(h.rows*h.cols,3u32)
+        f.grid.entries[h.cols+1] = 0
+        for i in 0u64..5 { f.grid.entries[h.cols+3+2*i] = i.to_u32() }
+        // Two vectors enter the tile from the left. Only the second lands on a stationary reference.
+        let row = 17*h.cols
+        for x in [6u64,7] { f.grid.entries[row+2*x+1] = 5 }
+        f.grid.entries[row+19] = 4
+        f.grid.entries[h.rows*h.cols-1] = 4
         a1_save_motion(mut f)
         let field = f.pic.field
         assert field[0] == field[1] && a1_unpack_field(field[0]).mv == edge
         assert a1_unpack_field(field[0]).span == 31 && a1_unpack_field(field[2]).mv == other
         assert field[3] == 0 && field[4] == 0
         assert a1_unpack_field(field[5]).span == 31 && a1_unpack_field(field[5]).mv == zero
+
+        let d = Av1 {}
+        d.pictures.push(move f.pic)
+        d.pictures.push(A1Picture { h: A1Header { s: h.s }, grain: A1Grain {} })
+        h.refs = [1u64;8]
+        h.refs[1] = 0
+        h.hints[4] = 1
+        let r = A1Reader { data: [], cdf: [], adapt: false, available: 0 }
+        let tile = A1Tile { r: move r, left: 16, right: h.cols, top: 16, bottom: h.rows, q: 0 }
+        a1_motion_field(d,h,mut tile)
+        assert a1_unpack_field(tile.projected[0]).mv.x == -128
+        assert tile.projected[1] == 31 && tile.projected[2] == 0
+        assert tile.projected[17*9-1] == 31
     }
 }
 
