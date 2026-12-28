@@ -93,9 +93,7 @@ priv fn n9_keep_column(mut t: N9Tile) {
         let start = y*t.h.cols+t.left
         for i in 0u64..width { ids[y*width+i] = t.grid.ids[start+i] }
     }
-    let cells: Vec<N9Cell> = []
-    cells.append_copy(t.grid.cells)
-    t.history = N9Grid { cells: move cells, ids: move ids }
+    t.history = N9Grid { cells: t.grid.cells.clone(), ids: move ids }
 }
 
 priv fn n9_history(mut ctx: Vp9, mut prefix: [N9Tile]) -> [u64;8] {

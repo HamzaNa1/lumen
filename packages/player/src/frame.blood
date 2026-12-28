@@ -249,6 +249,19 @@ priv fn render_samples(mut r: VideoRenderer, mut frame: Frame, width: u64, heigh
 @inline
 priv fn clip_pixel(v: i64, depth: i64) -> i16 { std.num.clamp(v,0,(1i64<<depth)-1).to_i16() }
 
+@inline(always)
+@overflow(wrap)
+priv fn copy_block_ids(mut dst: [u32], src: [u32], base: u32) {
+    let step = std.simd.u32x4.splat(base)
+    let k = 0u64
+    while k+4 <= dst.len() {
+        let values = std.simd.u32x4.load_slice(src,k)
+        std.simd.u32x4.store_slice(step+values,mut dst,k)
+        k += 4
+    }
+    for i in k..dst.len() { dst[i] = base+src[i] }
+}
+
 // A run of whole macroblocks always spans a multiple of eight samples.
 @inline(always)
 @overflow(wrap)

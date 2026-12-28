@@ -363,27 +363,17 @@ priv fn n9_tiles(d: Vp9, mut pool: Vec<N9Tile>, h: N9Header, seed: N9Probs, data
     let parts = pool[1..workers]
     let bounds = [0u64;9]
     for i in 0u64..workers+1 { bounds[i] = n9_boundary(i*span,h.cols,h.tile_x) }
-    // Merge grid and pixels from workers 1..workers into final in parallel.
-    let bases = [0u32;9]
     for wi in 1u64..workers {
-        bases[wi] = final.grid.cells.len().to_u32()
-        final.grid.cells.append_copy(parts[wi-1].grid.cells)
-    }
-    let grid_rows = std.num.max(1u64,(h.rows+15)/16)
-    std.tasks.par_for_chunks_mut<u32>(mut final.grid.ids,grid_rows*h.cols,|chunk_i, mut dst| {
-        let y0 = chunk_i*grid_rows
-        let cnt = dst.len()/h.cols
-        for wi in 1u64..workers {
-            let x0 = bounds[wi]
-            let x1 = bounds[wi+1]
-            let src_grid = parts[wi-1].grid.ids.view_of()
-            for ry in 0u64..cnt {
-                let g_off = (y0+ry)*h.cols
-                let d_off = ry*h.cols
-                for x in x0..x1 { dst[d_off+x] = src_grid[g_off+x]+bases[wi] }
-            }
+        let grid = parts[wi-1].grid
+        let base = final.grid.cells.len().to_u32()
+        final.grid.cells.append_copy(grid.cells)
+        for i in 0u64..parts[wi-1].p.counts.len() { final.p.counts[i] += parts[wi-1].p.counts[i] }
+        for y in 0u64..h.rows {
+            let start = y*h.cols+bounds[wi]
+            let end = y*h.cols+bounds[wi+1]
+            copy_block_ids(mut final.grid.ids[start..end],grid.ids[start..end],base)
         }
-    })
+    }
     if !defer_inter {
         for plane in final.image.planes {
             let sb_span = (64u64>>plane.sy)*plane.stride
@@ -403,9 +393,6 @@ priv fn n9_tiles(d: Vp9, mut pool: Vec<N9Tile>, h: N9Header, seed: N9Probs, data
                 }
             })
         }
-    }
-    for wi in 1u64..workers {
-        for i in 0u64..parts[wi-1].p.counts.len() { final.p.counts[i] += parts[wi-1].p.counts[i] }
     }
     pool[0] = move final
 }
