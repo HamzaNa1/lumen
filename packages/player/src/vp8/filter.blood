@@ -97,13 +97,35 @@ priv fn vp_signed8(v: simd<i16,8>) -> simd<i16,8> {
 
 @inline(always)
 @overflow(wrap)
+priv fn vp_unpack_pair(values: [i16;8]) -> (simd<i16,8>,simd<i16,8>) {
+    let bits = std.simd.i16x8.from_array(values)
+    let mask = std.simd.i16x8.splat(255)
+    (bits&mask,(bits>>std.simd.i16x8.splat(8))&mask)
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn vp_read_pair(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>) {
     if across == 1 { return (vp_load8(pix,at),vp_load8(pix,at+step)) }
     let values = [0i16;8]
     for k in 0u64..8 { values[k] = std.bytes.load_u16_le(pix,at+k*across).to_i16() }
-    let bits = std.simd.i16x8.from_array(values)
-    let mask = std.simd.i16x8.splat(255)
-    (bits&mask,(bits>>std.simd.i16x8.splat(8))&mask)
+    vp_unpack_pair(values)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_read4(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>,simd<i16,8>,simd<i16,8>) {
+    if across == 1 { return (vp_load8(pix,at-2*step),vp_load8(pix,at-step),vp_load8(pix,at),vp_load8(pix,at+step)) }
+    let a = [0i16;8]
+    let b = [0i16;8]
+    for j in 0u64..8 {
+        let v = std.bytes.load_u32_le(pix,at-2+j*across)
+        a[j] = v.to_i16()
+        b[j] = (v>>16).to_i16()
+    }
+    let (p1,p0) = vp_unpack_pair(a)
+    let (q0,q1) = vp_unpack_pair(b)
+    (p1,p0,q0,q1)
 }
 
 @inline(always)
@@ -117,8 +139,7 @@ priv fn vp_write_edge(mut pix: [u8], across: u64, at: u64, v: simd<i16,8>) {
 @inline(always)
 @overflow(wrap)
 priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, inner: i32, threshold: i32, mb: bool) {
-    let (p1,p0) = vp_read_pair(pix,at-2*step,step,across)
-    let (q0,q1) = vp_read_pair(pix,at,step,across)
+    let (p1,p0,q0,q1) = vp_read4(pix,at,step,across)
     if !std.simd.boolx8.any((p0 != q0)|(p1 != q1)) { return }
     let one = std.simd.i16x8.splat(1)
     let two = std.simd.i16x8.splat(2)
@@ -126,18 +147,22 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
     let zero = std.simd.i16x8.splat(0)
     let allowed = two*vp_diff8(p0,q0)+(vp_diff8(p1,q1)>>one) <= std.simd.i16x8.splat(limit.to_i16())
     if !std.simd.boolx8.any(allowed) { return }
-    let (p3,p2) = vp_read_pair(pix,at-4*step,step,across)
-    let (q2,q3) = vp_read_pair(pix,at+2*step,step,across)
     let var = std.simd.i16x8.max(vp_diff8(p1,p0),vp_diff8(q0,q1))
-    let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
-        std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))
-    let pass = allowed & (std.simd.i16x8.max(var,outer) <= std.simd.i16x8.splat(inner.to_i16()))
-    if !std.simd.boolx8.any(pass) { return }
     let high = var > std.simd.i16x8.splat(threshold.to_i16())
     let side = vp_signed8(p1-q1)
     let extra = if mb { side } else { std.simd.i16x8.select(high,side,zero) }
-    let delta = std.simd.i16x8.select(pass,vp_signed8(extra+three*(q0-p0)),zero)
-    if !std.simd.boolx8.any(delta != zero) { return }
+    let delta = vp_signed8(extra+three*(q0-p0))
+    // Strong filtering rounds magnitudes through 2 to zero. The weak filter rounds through 3 to zero.
+    let changes = vp_diff8(delta,zero) > (if mb { two } else { three })
+    let permit = allowed & (var <= std.simd.i16x8.splat(inner.to_i16())) & changes
+    if !std.simd.boolx8.any(permit) { return }
+    let (p3,p2) = vp_read_pair(pix,at-4*step,step,across)
+    let (q2,q3) = vp_read_pair(pix,at+2*step,step,across)
+    let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
+        std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))
+    let pass = permit & (outer <= std.simd.i16x8.splat(inner.to_i16()))
+    if !std.simd.boolx8.any(pass) { return }
+    delta = std.simd.i16x8.select(pass,delta,zero)
     let a = vp_signed8(delta+std.simd.i16x8.splat(4))>>three
     let b = vp_signed8(delta+three)>>three
     let c = zero
@@ -192,6 +217,7 @@ priv fn vp_filter_top(mut pix: [u8], mut top: [u8], x: u64, stride: u64, n: u64,
     }
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn vp_filter_row(mut pix: [u8], mut top: [u8], row_off: u64, h: VpHeader, filters: [VpFilter],
     w: u64, n: u64, y: u64, first: u64, last: u64) {
@@ -266,6 +292,7 @@ priv struct VpStrip {
 
 priv const VP_STEP: u64 = 12
 
+@inline(always)
 @overflow(wrap)
 priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, plane: u64, n: u64,
     y: u64, at: u64, i: u64, edges: [std.sync.Channel<VpBoundary>], complete: std.sync.Channel<VpStrip>, cache: [u8]) {

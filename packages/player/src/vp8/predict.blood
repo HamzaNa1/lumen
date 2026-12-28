@@ -200,12 +200,14 @@ priv fn vp_store8(mut dst: [u8], at: u64, v: simd<i16,8>, step: u64 = 4) {
 priv fn vp_taps8(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,8> {
     // Center at 128 so the result of the signed 6-tap convolution fits in 16 bits.
     let z = std.simd.i16x8.splat(-16320)
-        +vp_load8(src,at)*std.simd.i16x8.splat(t[0].to_i16())
         +vp_load8(src,at+step)*std.simd.i16x8.splat(t[1].to_i16())
         +vp_load8(src,at+2*step)*std.simd.i16x8.splat(t[2].to_i16())
         +vp_load8(src,at+3*step)*std.simd.i16x8.splat(t[3].to_i16())
         +vp_load8(src,at+4*step)*std.simd.i16x8.splat(t[4].to_i16())
-        +vp_load8(src,at+5*step)*std.simd.i16x8.splat(t[5].to_i16())
+    if t[0] != 0 {
+        z += vp_load8(src,at)*std.simd.i16x8.splat(t[0].to_i16())
+            +vp_load8(src,at+5*step)*std.simd.i16x8.splat(t[5].to_i16())
+    }
     (z>>std.simd.i16x8.splat(7))+std.simd.i16x8.splat(128)
 }
 

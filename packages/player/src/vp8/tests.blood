@@ -1,5 +1,27 @@
 namespace player
 
+test "VP8 vector filters match scalar rounding on both sides of a block edge" {
+    for step in [1u64,8] {
+        let across = 8/step
+        let samples = [128u8;64]
+        for lane in 0u64..8 {
+            let delta = lane.to_i32()-if lane < 4 { 4i32 } else { 3i32 }
+            for k in 5u64..8 { samples[k*step+lane*across] = (128-delta).to_u8() }
+        }
+        for mb in [false,true] {
+            for threshold in [0i32,3] {
+                let expected = samples
+                let actual = samples
+                for lane in 0u64..8 {
+                    vp_filter_line(mut expected,4*step+lane*across,step,16,8,threshold,mb,false)
+                }
+                vp_filter8(mut actual,4*step,step,across,16,8,threshold,mb)
+                assert actual == expected
+            }
+        }
+    }
+}
+
 test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorbis overlap" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.webm")?

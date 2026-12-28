@@ -282,7 +282,13 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
             let start = if plane == 0 { 0u64 } else { luma+(plane-1)*uv_size }
             let n = if plane == 0 { 16u64 } else { 8u64 }
             let first = std.num.max(start,from)
-            vp_wave(mut band[first-from..last-from],h,work,w,rows,plane,n,(first-start)/(n*n*w),first,i,edges,complete,cache)
+            let y = (first-start)/(n*n*w)
+            // Keep the luma and chroma block sizes constant through prediction and filtering.
+            if plane == 0 {
+                vp_wave(mut band[first-from..last-from],h,work,w,rows,0,16,y,first,i,edges,complete,cache)
+            } else {
+                vp_wave(mut band[first-from..last-from],h,work,w,rows,plane,8,y,first,i,edges,complete,cache)
+            }
             last = first
         }
     })
