@@ -43,8 +43,9 @@ priv fn stable_regions(known: [u32], stride: u64) -> Vec<u32> {
     move flat
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn record_regions(mut flat: [u32], samples: [i16], planes: [VideoPlane;3]) needs { std.tasks.Tasks } {
+priv fn record_regions(mut flat: [u32], samples: [i16], planes: [VideoPlane;3], luma_tags: [u16] = []) needs { std.tasks.Tasks } {
     if flat.is_empty() { return }
     let stride = planes[0].stride/16
     std.tasks.par_for_chunks_mut<u32>(mut flat,stride*4,|band, mut dst| {
@@ -55,7 +56,9 @@ priv fn record_regions(mut flat: [u32], samples: [i16], planes: [VideoPlane;3]) 
                 let j = r*stride+col
                 if dst[j] != 0 { continue }
                 let x = col*16
-                let luma = uniform_samples(samples,y*planes[0].stride+x,planes[0].stride,16)
+                // Zero defers the check until after filtering. A completed check stores uniform_samples + 1.
+                let hint = if luma_tags.is_empty() { 0u32 } else { luma_tags[y/16*stride+col].to_u32() }
+                let luma = if hint != 0 { hint-1 } else { uniform_samples(samples,y*planes[0].stride+x,planes[0].stride,16) }
                 if luma == 0 { continue }
                 let uv = (y/2)*planes[1].stride+x/2
                 let u = uniform_samples(samples,planes[1].offset+uv,planes[1].stride,8)

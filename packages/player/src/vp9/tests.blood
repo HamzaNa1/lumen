@@ -119,6 +119,7 @@ test "VP9 tile columns preserve row context and combine counts for the next pict
         let expected = [0xe8e2280au32,0x6321d785,0x5306700c,0x59c38545,0x51bdb4f9,0xf13d5588,0x37ba86a2,0xdc026ccb]
         let bytes = Vec.filled(768u64*704*3,0u8)
         assert t.samples.len() == expected.len()
+        let checked = false
         for i in 0u64..expected.len() {
             let s = t.samples[i]
             let ahead: Vec<VideoPacket> = []
@@ -129,9 +130,16 @@ test "VP9 tile columns preserve row context and combine counts for the next pict
             let slot = n9_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()],ahead)?
             let picture = d.pictures[slot]
             assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+            if !picture.flat.is_empty() {
+                let tags = Vec.filled(picture.flat.len(),0u32)
+                record_regions(mut tags,picture.pixels,picture.planes)
+                for j in 0u64..tags.len() { assert tags[j] == picture.flat[j] }
+                checked = true
+            }
             let snapshot = n9_snapshot(picture,mut pool)
             assert planar_crc(mut bytes,picture.planes,snapshot) == expected[i]
             pool.push(VideoBuffer { samples: move snapshot, flat: picture.flat.clone(), stride: picture.planes[0].stride })
         }
+        if std.tasks.Tasks.width() > 1 { assert checked }
     }
 }

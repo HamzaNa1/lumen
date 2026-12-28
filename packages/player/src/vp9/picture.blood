@@ -412,8 +412,8 @@ priv fn n9_tiles(d: Vp9, mut pool: Vec<N9Tile>, h: N9Header, seed: N9Probs, data
 
 priv fn n9_finish(d: Vp9, mut t: N9Tile, mut parts: [N9Tile]) needs { std.tasks.Tasks } {
     if t.defer_inter { n9_reuse(d,mut t,mut parts) }
-    if t.defer_inter || t.h.level > 0 { n9_rebuild(d,mut t,parts) }
-    record_regions(mut t.image.flat,t.image.pixels,t.image.planes)
+    let luma = if t.defer_inter || t.h.level > 0 { n9_rebuild(d,mut t,parts) } else { [] }
+    record_regions(mut t.image.flat,t.image.pixels,t.image.planes,luma)
 }
 
 priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {

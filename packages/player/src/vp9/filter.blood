@@ -260,7 +260,30 @@ priv fn n9_filter_strip(mut chunk: [i16], origin: u64, h: N9Header, grid: N9Grid
     if above { let _ = done.send(N9TopRow { offset: origin, pixels: move top, row: first, step: sb_w }) }
 }
 
-priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tasks } {
+priv struct N9LumaBand {
+    start: u64
+    tags: Vec<u16>
+}
+
+@overflow(wrap)
+priv fn n9_luma_tags(stable: [u32], plane: VideoPlane, strip: [i16], first: u64, end: u64, filter_below: bool) -> N9LumaBand {
+    let stride = plane.stride/16
+    let start = first*4*stride
+    // The following strip can still filter the last seven rows across this boundary.
+    let rows = std.num.min(plane.height/16,end*4-n9_num(filter_below))-first*4
+    let tags = Vec.filled(rows*stride,0u16)
+    for r in 0u64..rows {
+        for col in 0u64..stride {
+            let at = r*stride+col
+            if stable[start+at] != 0 { continue }
+            let luma = uniform_samples(strip,(r*plane.stride+col)*16,plane.stride,16)
+            tags[at] = 1+luma.to_u16()
+        }
+    }
+    N9LumaBand { start, tags: move tags }
+}
+
+priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) -> Vec<u16> needs { std.tasks.Tasks } {
     let grid = d.previous
     let h = t.h
     let planes = t.image.planes
@@ -283,6 +306,8 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
             for _ in 1u64..chunks { channels.push_linear(std.sync.Channel.new<N9Seam>(cols)) }
         }
         let done = std.sync.Channel.new<N9TopRow>(chunks)
+        let tags = std.sync.Channel.new<N9LumaBand>(chunks)
+        let results = tags
         let edges = channels.view_of()
         let complete = done
         let image = std.mem.replace(mut t.image.pixels,[])
@@ -291,7 +316,8 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
             let start = span*i
             let last = start+band.len()
             for p in 0u64..3 {
-                let plane = planes[2-p]
+                let index = 2-p
+                let plane = planes[index]
                 let step = (64u64>>plane.sy)*plane.stride
                 let limit = plane.offset+rows*step
                 if limit <= start || last <= plane.offset { continue }
@@ -300,10 +326,13 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
                 let first = (origin-plane.offset)/step
                 let end = (stop-plane.offset)/step
                 if tile.defer_inter {
-                    n9_rebuild_strip(d,mut band[origin-start..stop-start],origin,tile,parts,2-p,first,end,i,messages)
+                    n9_rebuild_strip(d,mut band[origin-start..stop-start],origin,tile,parts,index,first,end,i,messages)
                 }
                 if h.level > 0 {
                     n9_filter_strip(mut band[origin-start..stop-start],origin,h,grid,stable,plane,first,end,i,map,edges,complete)
+                }
+                if index == 0 && !stable.is_empty() {
+                    let _ = results.send(n9_luma_tags(stable,plane,band[origin-start..stop-start],first,end,h.level > 0 && end < rows))
                 }
             }
         })
@@ -312,6 +341,10 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
             std.sync.Channel.close(ch)
             std.sync.Channel.release(move ch)
         })
+        let cached = Vec.filled(t.image.flat.len(),0u16)
+        for band in std.sync.Channel.into_vec(move tags) {
+            let _ = std.slice.copy_from(mut cached[band.start..band.start+band.tags.len()],band.tags)
+        }
         for _ in 0u64..seams {
             if (try done.recv()) is .Ok(msg) {
                 let stride = msg.pixels.len()/8
@@ -334,7 +367,7 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
         })
         std.sync.Channel.close(done)
         std.sync.Channel.release(move done)
-        return
+        return move cached
     }
     let span = planes[1].offset
     std.tasks.par_for_chunks_mut<i16>(mut t.image.pixels,span,|part, mut pixels| {
@@ -350,4 +383,5 @@ priv fn n9_rebuild(d: Vp9, mut t: N9Tile, parts: [N9Tile]) needs { std.tasks.Tas
             }
         }
     })
+    []
 }
