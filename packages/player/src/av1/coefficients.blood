@@ -90,7 +90,7 @@ priv fn a1_diagonals(mut levels: A1Levels) {
         let order = [0u64;256]
         for i in 0u64..w*w {
             let at = A1_SCAN[start+i].to_u64()
-            let base = 2*tx*42+A1_DIAGONAL_BASE[std.num.min(i,10u64)].to_u64()
+            let base = A1_DIAGONAL_BASE[std.num.min(i,10u64)].to_u64()
             levels.diagonal[i+64*(tx-1)] = ((base<<8)|at).to_u16()
             order[at] = i
             let x = at&(w-1)
@@ -146,7 +146,7 @@ priv fn a1_levels_class(mut r: A1Reader, mut levels: A1Levels, eob: u64, tx: u64
     let size = if diagonal { w*h } else { pitch*(h+4) }
     for i in 0u64..size { levels.samples[i] = 0 }
     let scan_base = A1_SCAN_BASE[tx]
-    let ctx42 = if diagonal { 42*plane } else { 42*ctx }
+    let ctx42 = 42*ctx
     let br_off = 21*(if ctx < 8 { ctx } else { 6+plane })
     let base_tx = 25*tx
     let sums = 0u64
