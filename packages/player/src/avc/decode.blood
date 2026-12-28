@@ -103,6 +103,24 @@ priv fn decode_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: Slic
     if parallel { avc_finish(mut pic,meta,avc,sh,parsed)? }
 }
 
+// State 125 predicts a skip and stays at 125. The entire run must fit the current input window.
+@inline(always)
+@overflow(wrap)
+priv fn avc_skip_eight(mut c: Entropy, meta: AvcMetadata, above: u64) -> bool {
+    if c.state[11] != 125 { return false }
+    let flags = 0u32
+    for i in 0u64..8 { flags |= meta.ids[above+i] }
+    if flags&1 != 0 { return false }
+    let packed = AVC_SKIP_EIGHT[c.range.to_u64()-256]
+    let bits = (packed>>9).to_i64()
+    let range = (packed&511).to_i64()
+    if c.avail < bits.to_u64() || c.offset >= range<<(48-bits) { return false }
+    c.range = range
+    c.offset <<= bits
+    c.avail -= bits.to_u64()
+    true
+}
+
 @overflow(wrap)
 priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: Slice, b: Bits, origin: u64, count: u64, parallel: bool, mut cursor: AvcCursor, move init: AvcBatch, steps: u64, share: u64 = 1) -> AvcBatch fails { Error } {
     let s = avc.config.sps
@@ -141,7 +159,10 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
     let zero_r = [0i64;768]
     let r_len = if s.chroma == 1 { 384u64 } else if s.chroma == 2 { 512u64 } else if s.chroma == 0 { 256u64 } else { 768u64 }
     let repeat_skips = parallel && c.cabac && !s.adaptive && copy_zero
-    for addr in start..count {
+    let next = start
+    while next < count {
+        let addr = next
+        next += 1
         if steps > share && (addr&31) == 0 && addr > start && c.b.pos+(addr-start)*8 >= budget {
             cursor = AvcCursor { pos: c.b.pos, range: c.range, offset: c.offset, avail: c.avail, state: c.state, qp, delta: previous_delta }
             return AvcBatch { jobs: move batch, coeffs: move tx_coeffs, has_intra, lists: move lists }
@@ -152,6 +173,16 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
             let prev = meta.ids[addr]
             let vector = pic.mv.offsets[addr-1]
             let above = if addr >= width+first { addr-width+1 } else { 0u64 }
+            // Stay inside the 32-block scheduling boundary and only inspect already decoded neighbors.
+            if (addr&7) == 0 && addr+8 <= count && above != 0 && width >= 8 && avc_skip_eight(mut c,meta,above) {
+                for _ in 0u64..8 {
+                    batch.push(AvcJob { copy: true })
+                    meta.ids.push(prev)
+                    pic.mv.offsets.push(vector)
+                }
+                next += 7
+                continue
+            }
             if bin(mut c,11+(meta.ids[above]&1).to_u64())? == 1 {
                 batch.push(AvcJob { copy: true })
                 meta.ids.push(prev)

@@ -160,3 +160,41 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
         }
     }
 }
+
+test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
+    let data: [u8;1] = [0]
+    let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }
+    for range in 256i64..512 {
+        let scalar = Entropy { b: Bits { data }, cabac: true, range, avail: 16 }
+        scalar.state[11] = 125
+        let initial = scalar.state
+        for _ in 0u64..8 {
+            assert bin(mut scalar,11)? == 1
+            assert !terminate(mut scalar)?
+        }
+        let used = 16-scalar.avail
+        let end = scalar.range<<(48-used.to_i64())
+        for offset in [end-1,end] {
+            for avail in [0u64,used] {
+                let c = Entropy { b: Bits { data }, cabac: true, range, avail, offset, state: initial }
+                if offset < end && avail == used {
+                    assert avc_skip_eight(mut c,meta,1)
+                    assert c.range == scalar.range && c.offset == offset<<used.to_i64()
+                    assert c.avail == 0 && c.state == scalar.state
+                } else {
+                    assert !avc_skip_eight(mut c,meta,1)
+                    assert c.range == range && c.offset == offset && c.avail == avail && c.state == initial
+                }
+            }
+        }
+    }
+    let c = Entropy { b: Bits { data }, cabac: true, avail: 16 }
+    c.state[11] = 123
+    assert !avc_skip_eight(mut c,meta,1)
+    c.state[11] = 125
+    for i in 1u64..9 {
+        meta.ids[i] = 3
+        assert !avc_skip_eight(mut c,meta,1)
+        meta.ids[i] = 2
+    }
+}
