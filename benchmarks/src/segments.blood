@@ -8,6 +8,41 @@ priv fn open_clip(path: str) -> (std.os.Fd,u64) needs { std.sys.Fs } fails { wir
     (move fd,file.len)
 }
 
+// Keep checksumming outside both timers. The encoder normally overlaps these stages.
+priv fn measure_stages(path: str, threads: u64, height: u64)
+    needs { std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let (fd,size) = open_clip(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = std.sys.Clock.now()
+    let src = encode.Source.open(size,player.Selection { audio:0 },|at,n| { server.media_range(fd,at,n) },|| false,4.0)
+        ?? { fail wire.internal("Cannot open video") }
+    let decode = std.sys.Clock.now()-start
+    let prepare = 0u64
+    let scaler = encode.Scaler.new()
+    let sums = std.bytes.Bytes.new()
+    let video = encode.Video { width:0,height:0 }
+    loop {
+        let before = std.sys.Clock.now()
+        let chunk = src.next(|at,n| { server.media_range(fd,at,n) },|| false) ?? { fail wire.internal("Cannot decode video") }
+        let decoded = std.sys.Clock.now()
+        decode += decoded-before
+        let .Some(item) = move chunk else { break }
+        if item.frame.width == 0 { continue }
+        if item.picture_time >= 4.0 { break }
+        if sums.len() >= 4096 { fail wire.bad("More than 1024 pictures in four seconds") }
+        if sums.is_empty() {
+            video = encode.video_format(item.frame,src.fps,height,4000000) ?? { fail wire.internal("Invalid video format") }
+        }
+        let _ = scaler.frame(mut item.frame,video,threads,|| false) ?? { fail wire.internal("Cannot scale video") }
+        src.recycle(mut item.frame)
+        prepare += std.sys.Clock.now()-decoded
+        sums.push_u32_le(std.hash.crc32(scaler.pixels()))
+    }
+    if sums.is_empty() { fail wire.bad("No video to measure") }
+    host.output("pictures\tsize\tdecode_us\tscale_us\tcrc")
+    host.output("${sums.len()/4}\t${video.width}x${video.height}\t${decode/1000}\t${prepare/1000}\t${std.hash.crc32(sums.view_of())}")
+}
+
 priv fn measure_seek(path: str, index: u64)
     needs { std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     let info = server.probe_source(path,|| false) ?? { fail wire.bad("Cannot probe video") }

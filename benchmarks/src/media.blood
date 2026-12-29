@@ -71,6 +71,13 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         return
     }
     if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
+    if args.len() >= 2 && args[1] == "--stages" {
+        if args.len() < 3 || args.len() > 5 { fail wire.bad("Expected a file, optional worker count and height") }
+        let height = if args.len() > 4 { std.num.parse_u64(args[4]) ?? 0 } else { 1080u64 }
+        if height < 2 || height > 8192 || height%2 != 0 { fail wire.bad("Expected an even output height from 2 to 8192") }
+        measure_stages(args[2],media_threads(args,3)?,height)?
+        return
+    }
     if args.len() >= 2 && args[1] == "--seek" {
         if args.len() != 4 { fail wire.bad("Expected a file and segment index") }
         let index = std.num.parse_u64(args[3]) ?? { fail wire.bad("Invalid segment index") }
