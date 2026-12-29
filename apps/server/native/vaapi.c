@@ -7,7 +7,7 @@
 #include <va/drm/va_drm.h>
 
 #define VA_API(X) \
-    X(vaInitialize) X(vaTerminate) X(vaGetConfigAttributes) X(vaCreateConfig) \
+    X(vaInitialize) X(vaTerminate) X(vaQueryVendorString) X(vaGetConfigAttributes) X(vaCreateConfig) \
     X(vaDestroyConfig) X(vaCreateSurfaces) X(vaDestroySurfaces) X(vaCreateContext) \
     X(vaDestroyContext) X(vaCreateImage) X(vaDestroyImage) X(vaPutImage) X(vaCreateBuffer) \
     X(vaDestroyBuffer) X(vaMapBuffer) X(vaUnmapBuffer) X(vaBeginPicture) X(vaRenderPicture) \
@@ -251,8 +251,16 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     }
     unsigned cap = w * h * 2 + 65536;
     if (cap > 16777216) cap = 16777216;
-    if (v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, NULL, &v->coded))
-        goto fail;
+    // Mesa 22 fills size, buf and next but leaves the coded segment's status and bit_offset untouched.
+    const char *vendor = v->vaQueryVendorString(v->dpy);
+    void *initial = NULL;
+    if (vendor && strstr(vendor, "Mesa")) {
+        initial = calloc(1, cap);
+        if (!initial) goto fail;
+    }
+    VAStatus rc = v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, initial, &v->coded);
+    free(initial);
+    if (rc) goto fail;
     return &v->base;
 fail:
     va_close(&v->base);
