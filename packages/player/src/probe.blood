@@ -136,7 +136,8 @@ pub fn Movie.add_chapter(mut m: Movie, sample: Sample, data: [u8]) fails { Error
     let n = std.bytes.load_u16_be(data,0).to_u64()
     if n > data.len()-2 || sample.pts < 0.0 || sample.pts > 31536000.0 { return }
     if m.chapters.len() >= MAX_CHAPTERS { fail .Limit }
-    m.chapters.push(Chapter { title: label(data[2..2+n]), start: (1000.0*sample.pts).round().to_i64(),
+    let title = (cue_string(data[2..2+n]) ?? "").replace("\0","").trim()
+    m.chapters.push(Chapter { title, start: (1000.0*sample.pts).round().to_i64(),
         end: (1000.0*(sample.pts+sample.duration)).round().to_i64() })
 }
 

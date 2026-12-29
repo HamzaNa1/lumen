@@ -539,12 +539,14 @@ priv fn read_mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
             if span > 0.0 && span <= 31536000.0 { m.duration = std.num.max(m.duration,span) }
         }
     }
-    let chapter = kind == .Subtitle && track.id == m.chapter_track && m.chapters.is_empty()
+    let chapter = kind == .Subtitle && track.id == m.chapter_track
     if m.headers && !chapter && m.subtitle != ordinal {
         mp4_summary(mut track,stbl,duration,m.size)?
     } else {
         let budget = if !m.headers { MAX_SAMPLES-m.sample_count } else if chapter { MAX_CHAPTERS } else { 262144u64 }
         mp4_samples(mut track,stbl,m.size,budget,quicktime,m.target,m.through)?
+        // A QuickTime chapter track carries the last chapter's end. Nero's chpl only gives start times.
+        if chapter && !track.samples.is_empty() { m.chapters = [] }
     }
     m.sample_count += track.samples.len()
     m.tracks.push(move track)
