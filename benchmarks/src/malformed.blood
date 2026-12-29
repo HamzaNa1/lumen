@@ -25,15 +25,17 @@ priv fn mutate(mut input: Vec<u8>, mut seed: u64, step: u64) {
     if step%4 == 0 { input.truncate(draw(mut seed)%input.len()) }
 }
 
-priv fn fuzz_probes() needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+priv fn fuzz_probes(extra: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     let files: Vec<str> = []
     let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
     for entry in entries {
-        if entry.kind == .File && !entry.name.ends_with(".json") { files.push(entry.name.clone()) }
+        if entry.kind == .File && !entry.name.ends_with(".json") { files.push("tests/fixtures/${entry.name}") }
     }
+    for path in extra { files.push(path.clone()) }
     files.sort()
     let inputs: Vec<Vec<u8>> = []
-    for path in files { inputs.push(std.sys.Fs.read("tests/fixtures/$path") ?? { fail wire.internal("Cannot read $path") }) }
+    inputs.reserve(files.len())
+    for path in files { inputs.push(std.sys.Fs.read(path) ?? { fail wire.internal("Cannot read $path") }) }
     if inputs.is_empty() { fail wire.bad("No fixtures") }
     let accepted = 0u64
     for i in 0u64..65536 {
@@ -53,11 +55,14 @@ priv fn fuzz_probes() needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     }
     host.output("65536 mutations of ${inputs.len()} files\t$accepted valid headers\t${65536-accepted} rejected")
 }
+
 priv fn fuzz_outputs() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     let tracks = std.sys.Fs.read("tests/fixtures/tracks.mkv") ?? { fail wire.internal("Missing subtitle fixture") }
     let script = std.sys.Fs.read("tests/fixtures/typeset.mkv") ?? { fail wire.internal("Missing ASS fixture") }
     let png = std.sys.Fs.read("tests/fixtures/still.png") ?? { fail wire.internal("Missing PNG fixture") }
     let webp = std.sys.Fs.read("tests/fixtures/still.webp") ?? { fail wire.internal("Missing WebP fixture") }
+    let original = image.decode(png,image.Caps.default()) ?? { fail wire.internal("Invalid PNG fixture") }
+    let jpeg = image.jpeg_encode_420(original,88) ?? { fail wire.internal("Cannot generate JPEG") }
     let valid = 0u64
     let images = 0u64
     for i in 0u64..50000 {
@@ -72,9 +77,13 @@ priv fn fuzz_outputs() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails 
             if bytes.len() > 1048576 { fail wire.bad("Subtitle limit exceeded on mutation $i") }
             valid += 1
         }
-        let raster = if i&1 == 0 { png.clone() } else { webp.clone() }
+        let (raster,mime) = match i%3 {
+            0 => (jpeg.clone(),"image/jpeg")
+            1 => (png.clone(),"image/png")
+            _ => (webp.clone(),"image/webp")
+        }
         mutate(mut raster,mut seed,i)
-        let output = try encode.artwork(raster,if i&1 == 0 { "image/png" } else { "image/webp" },64,|| false)
+        let output = try encode.artwork(raster,mime,64,|| false)
         if (move output) is .Ok(bytes) {
             if bytes.len() > encode.MAX_ARTWORK { fail wire.bad("Image limit exceeded on mutation $i") }
             images += 1

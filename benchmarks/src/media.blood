@@ -67,7 +67,7 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         return
     }
     if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
-    if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; fuzz_outputs()?; return }
+    if args.len() >= 2 && args[1] == "--fuzz" { fuzz_probes(args[2..])?; fuzz_outputs()?; return }
     let hls = args.len() >= 2 && args[1] == "--hls"
     let progressive = args.len() >= 2 && args[1] == "--progressive"
     if !hls && !progressive { probes(if args.len() > 2 { args[2..] } else { args[..0] })? }
