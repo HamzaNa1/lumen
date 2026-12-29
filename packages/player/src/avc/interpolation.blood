@@ -43,28 +43,33 @@ priv struct AvcBlock {
     bottom: bool = false
 }
 
+// Split each signed first pass into quotient and remainder. Both six-tap sums fit in 16 bits.
+@inline
+priv fn avc_split(v: simd<i16,8>, mut high: [i16], mut low: [i16], pos: u64) {
+    std.simd.i16x8.store_slice(v>>std.simd.i16x8.splat(6),mut high,pos)
+    std.simd.i16x8.store_slice(v&std.simd.i16x8.splat(63),mut low,pos)
+}
+
+@inline
 @overflow(wrap)
-priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16], planes: bool = false) {
-    // Split each signed first pass into quotient and remainder. Both six-tap sums fit in 16 bits.
+priv fn avc_cross(high: [i16], low: [i16], pos: u64, step: u64, mid: simd<i16,8>) -> simd<i16,8> {
+    let zero = std.simd.i16x8.splat(0)
+    let v = avc_taps(high,pos,step,zero)+(avc_taps(low,pos,step,zero)>>std.simd.i16x8.splat(6))
+    let value = mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
+    std.simd.i16x8.max(zero,std.simd.i16x8.min(value,mid+mid-std.simd.i16x8.splat(1)))
+}
+
+@overflow(wrap)
+priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16]) {
     let high = [0i16;168]
     let low = [0i16;168]
     for j in 0u64..b.h+5 {
         let v = avc_taps(data,at+j*b.stride-2*b.stride,1,mid)
-        if planes && j >= 2 && j < b.h+2 {
-            let start = col+(j-2)*b.w-2*b.stride
-            let vertical = avc_taps(data,at+(j-2)*b.stride,b.stride,mid)
-            std.simd.i16x8.store_slice(avc_half(v,mid),mut out,start)
-            std.simd.i16x8.store_slice(avc_half(vertical,mid),mut out,start+b.stride)
-        }
-        std.simd.i16x8.store_slice(v>>std.simd.i16x8.splat(6),mut high,8*j)
-        std.simd.i16x8.store_slice(v&std.simd.i16x8.splat(63),mut low,8*j)
+        avc_split(v,mut high,mut low,8*j)
     }
-    let zero = std.simd.i16x8.splat(0)
     for j in 0u64..b.h {
         let p = (j+2)*8
-        let v = avc_taps(high,p,8,zero)+(avc_taps(low,p,8,zero)>>std.simd.i16x8.splat(6))
-        let value = mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
-        value = std.simd.i16x8.max(zero,std.simd.i16x8.min(value,mid+mid-std.simd.i16x8.splat(1)))
+        let value = avc_cross(high,low,p,8,mid)
         if b.fx != 2 {
             let from = at+j*b.stride+yes(b.fx==3)
             value = avc_average(value,avc_half(avc_taps(data,from,b.stride,mid),mid))
@@ -129,24 +134,34 @@ priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
     }
 }
 
-// Each output row holds three half-pixel planes. Border predictions use the decoder’s clamped sampler.
+// Filtering a whole plane lets each row reuse the vertical tap sums for all three half-pixel positions.
+@overflow(wrap)
 pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
     if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
         tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
-    let mid = std.simd.i16x8.splat(128)
     let top = std.num.max(row,2u64)
     let end = std.num.min(row+tile.len()/(w*3),h-3)
     if top >= end { return }
-    let y = top
-    while y < end {
-        let n = std.num.min(16u64,end-y)
-        let block = AvcBlock { stride:w,height:h,x:0,y,w:w*3,h:n,origin:0,fx:2,fy:2 }
-        let x = 2u64
+    let mid = std.simd.i16x8.splat(128)
+    let high = Vec.filled(w,0i16)
+    let low = Vec.filled(w,0i16)
+    for y in top..end {
+        let start = (y-row)*w*3
+        let x = 0u64
         loop {
-            avc_diagonal(src,y*w+x,block,mid,((y-row)*3+2)*w+x,mut tile,true)
+            let v = avc_taps(src,y*w+x,w,mid)
+            std.simd.i16x8.store_slice(avc_half(v,mid),mut tile,start+w+x)
+            avc_split(v,mut high,mut low,x)
+            if x+8 == w { break }
+            x = std.num.min(w-8,x+8)
+        }
+        x = 2
+        loop {
+            let hor = avc_taps(src,y*w+x,1,mid)
+            std.simd.i16x8.store_slice(avc_half(hor,mid),mut tile,start+x)
+            std.simd.i16x8.store_slice(avc_cross(high,low,x,1,mid),mut tile,start+2*w+x)
             if x+11 == w { break }
             x = std.num.min(w-11,x+8)
         }
-        y += n
     }
 }
