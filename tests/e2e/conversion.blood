@@ -131,13 +131,18 @@ priv fn conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Proc
 
 priv fn no_conversion(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { wire.Error } {
     let token = register(mut d,lab)?
+    let caps = wire.field(get(mut d,lab,"","/server")?,"capabilities")
+    check(wire.flag(caps,"builtInTranscoding") && wire.flag(caps,"hardwareEncoding") == host.linux(),"Missing media engine capabilities.")?
     let settings = get(mut d,lab,token,ENCODING)?
+    let defaults = api(mut d,lab,token,"PUT",ENCODING,omit(settings,["ffmpeg"]))?
+    expect_json(defaults,r#"{"ffmpeg":"built-in","encoder":"cpu"}"#)?
     let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,r#"{"enabled":false}"#))?
     let _ = create_viewer(mut d,lab,token,"viewer","{}")?
     let viewer = login(mut d,lab,"viewer")?
     let _ = status(mut d,lab,viewer,"GET",ENCODING,"",403)?
     let _ = status(mut d,lab,viewer,"PUT",ENCODING,settings,403)?
-    for patch in [r#"{"threads":0}"#,r#"{"maxJobs":129}"#,r#"{"encoder":"unknown"}"#,r#"{"gpus":["0","0"]}"#,r#"{"encoder":"vaapi","gpus":["0"]}"#,r#"{"ffmpeg":" "}"#] {
+    for patch in [r#"{"threads":0}"#,r#"{"maxJobs":129}"#,r#"{"encoder":"unknown"}"#,r#"{"gpus":["0","0"]}"#,r#"{"encoder":"vaapi","gpus":["0"]}"#,
+        r#"{"encoder":"nvenc","gpus":["0","00"]}"#,r#"{"encoder":"vaapi","gpus":["/dev/dri/renderD65536"]}"#,r#"{"ffmpeg":" "}"#] {
         let _ = status(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,patch),400)?
     }
     restart(mut lab)?
@@ -155,6 +160,17 @@ priv fn no_conversion(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.s
         let next = play(mut d,lab,token,id)?
         expect_json(next,"{\"adaptive\":$enabled}")?
         if !enabled { media_request(mut d,lab,"$path/adaptive/0/master.m3u8",wire.text(next,"grantToken"),"")?.require(503)? }
+    }
+    if host.linux() {
+        let next = play(mut d,lab,token,id)?
+        let stream = wire.text(next,"streamUrl")
+        for (engine,device) in [("nvenc","65535"),("vaapi","/dev/dri/renderD65535")] {
+            let body = "{\"encoder\":\"$engine\",\"gpus\":[\"$device\"],\"softwareVideo\":false}"
+            let _ = api(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,body))?
+            for suffix in ["?transcode=1&video=h264&audio=aac","/adaptive/0/360p/0.ts"] {
+                media_request(mut d,lab,"$stream$suffix",wire.text(next,"grantToken"),"")?.require(503)?
+            }
+        }
     }
 }
 

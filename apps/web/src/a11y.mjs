@@ -1253,6 +1253,7 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
         disabled: !!tc.saving,
       }))
       dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
+      if (tc.encoderWarning) dlg.appendChild(el('div', { role: 'alert', text: tc.encoderWarning }))
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
         'data-a11y-key': 'toggle:tc_sw',

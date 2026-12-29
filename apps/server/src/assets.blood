@@ -1,10 +1,5 @@
 namespace server
 
-priv fn transcoding(conn: db.Connection) -> wire.Transcoding needs { db.Native } fails { wire.Error } {
-    let .Some(row) = conn.find("SELECT settings FROM transcoding_settings LIMIT 1",[])? else { return wire.Transcoding {} }
-    std.json.decode<wire.Transcoding>(row.get("settings")) ?? { fail wire.internal("Invalid conversion settings") }
-}
-
 priv fn asset_path(root: str, path: str) -> str needs { std.sys.Fs } fails { wire.Error } {
     let dir = std.path.resolve(root) ?? { fail wire.missing() }
     let candidate = if std.path.is_abs_in(std.path.host_flavor(),path) { path.clone() } else { native_path(dir,path) }

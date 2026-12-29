@@ -44,6 +44,17 @@ pub const PREF_QUALITY_LABELS: [str; 6] = ["Original", "Auto", "1080p", "720p", 
 pub const ENCODERS: [str; 3] = ["cpu", "nvenc", "vaapi"]
 pub const ENCODER_LABELS: [str; 3] = ["CPU (software)", "NVIDIA NVENC", "VAAPI (Intel / AMD on Linux)"]
 
+fn App.encoder_count(a: App) -> u64 {
+    if a.has("builtInTranscoding") && !a.has("hardwareEncoding") { 1 } else { ENCODERS.len() }
+}
+
+fn App.encoder_warning(a: App) -> str {
+    if a.encoding.encoder != "cpu" && a.encoder_count() == 1 {
+        return "Hardware encoding is unavailable on this server. Select CPU to enable video conversion."
+    }
+    ""
+}
+
 priv fn App.has_category(a: App, category: str) -> bool {
     match category {
         "Playback" | "About" => true,
@@ -610,20 +621,25 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
         v.row("enc_grid", ui.Box { w: .Fill, gap: 16.0, align: .Start }, |mut v| {
             v.col("enc", ui.Box { w: .Fill, gap: 6.0 }, |mut v| {
                 v.text_box("l", "Video encoder", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
-                lumen_select_opts(mut popup, a, mut v, "esel", "Video encoder", ENCODER_LABELS, eix, sel_opts,
+                lumen_select_opts(mut popup, a, mut v, "esel", "Video encoder", ENCODER_LABELS[..a.encoder_count()], eix, sel_opts,
                     "tc_encoder",
                     |ix| ENCODERS[ix].clone())
             })
-            v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
-                text_input_opts(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg", TextInputOpts {
-                    submit_form: form.clone()
-                    description: "Use a name on the server’s PATH or a full path."
-                    settings_style: true
-                    disabled: e.saving
+            if !a.has("builtInTranscoding") {
+                v.col("ff_c", ui.Box { w: .Fill }, |mut v| {
+                    text_input_opts(mut v, "ff", "FFmpeg executable", e.ffmpeg, "tc_ffmpeg", TextInputOpts {
+                        submit_form: form.clone()
+                        description: "Use a name on the server’s PATH or a full path."
+                        settings_style: true
+                        disabled: e.saving
+                    })
                 })
-            })
+            }
         })
-        if e.encoder != "cpu" {
+        let warning = a.encoder_warning()
+        if !warning.is_empty() {
+            alert_banner(mut v, "unsupported_gpu", warning)
+        } else if e.encoder != "cpu" {
             let gpu_desc = if e.encoder == "vaapi" {
                 "Separate render paths with commas. Lumen uses the least busy device."
             } else {
@@ -636,8 +652,9 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
                 disabled: e.saving
             })
         }
-        lumen_switch_opt(mut v, "swv", "Allow software video encoding",
-            "Required for CPU encoding and WebM output. Lumen won’t switch to CPU if a GPU fails.",
+        let software = if a.encoder_count() == 1 { "Required to convert video on this server." }
+            else { "Required for CPU encoding and WebM output. Lumen won’t switch to CPU if a GPU fails." }
+        lumen_switch_opt(mut v, "swv", "Allow software video encoding", software,
             e.software_video, e.saving, true, Msg.ToggleField("tc_sw"))
 
         settings_divider(mut v, "div2")

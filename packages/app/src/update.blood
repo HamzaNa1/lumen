@@ -1226,7 +1226,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                     if !ok { a.encoding.load_error = error_message(status, body); return }
                     let en = wire.flag(body, "enabled")
                     let enc = { let e = wire.text(body, "encoder"); if e.is_empty() { "cpu" } else { e } }
-                    let ff = wire.text(body, "ffmpeg")
+                    let ff = if a.has("builtInTranscoding") { "built-in" } else { wire.text(body, "ffmpeg") }
                     let gpu_parts: Vec<str> = []
                     for g in wire.elements(wire.field(body, "gpus")) {
                         let c = (g.strip_prefix("\"") ?? g.clone()).strip_suffix("\"") ?? g.clone()

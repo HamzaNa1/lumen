@@ -27,9 +27,15 @@ priv fn cancel_encoders(r: net.Request, session: str, user: str) needs { net.Htt
     })
 }
 
+priv fn transcoding(conn: db.Connection) -> wire.Transcoding needs { db.Native } fails { wire.Error } {
+    let .Some(row) = conn.find("SELECT settings FROM transcoding_settings LIMIT 1",[])? else { return wire.Transcoding {} }
+    std.json.decode<wire.Transcoding>(row.get("settings")) ?? { fail wire.internal("Invalid conversion settings") }
+}
+
 priv fn conversion_admin(r: net.Request, cfg: Config, conn: db.Connection) -> net.Response needs { db.Native, net.Http } fails { wire.Error } {
     if r.method == "PUT" {
         let v = wire.conversion_settings(r.json(cfg.max_body)?)?
+        if v.encoder != "cpu" && std.os.target() != std.os.Os.Linux { fail wire.bad("Hardware encoding requires a Linux server") }
         conn.run("INSERT INTO transcoding_settings(id,settings) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET settings=excluded.settings",[std.json.encode(v)])?
         if !v.enabled { cancel_encoders(r,"","") }
     } else if r.method != "GET" { fail wire.missing() }

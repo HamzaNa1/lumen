@@ -37,7 +37,8 @@ pub fn artwork_width(width: i64) -> i64 {
 pub struct Transcoding {
     enabled: bool = true
     softwareVideo: bool = true
-    ffmpeg: str = "ffmpeg"
+    // Older clients require a nonempty executable field in the settings response.
+    ffmpeg: str = "built-in"
     threads: i64 = 2
     maxJobs: i64 = 4
     gpuJobs: i64 = 2
@@ -153,7 +154,7 @@ pub fn adaptive(settings: Transcoding) -> bool {
 
 pub fn conversion_settings(body: str) -> Transcoding fails { Error } {
     let v = std.json.decode<Transcoding>(body) ?? { fail bad("Invalid conversion settings") }
-    for key in ["enabled","softwareVideo","ffmpeg","threads","maxJobs","gpuJobs","gpus","encoder"] {
+    for key in ["enabled","softwareVideo","threads","maxJobs","gpuJobs","gpus","encoder"] {
         if !has(body,key) { fail bad("Missing $key") }
     }
     if v.ffmpeg.trim().is_empty() || v.ffmpeg.contains("\u{0}") || v.ffmpeg.len() > 1024 ||
@@ -163,8 +164,8 @@ pub fn conversion_settings(body: str) -> Transcoding fails { Error } {
     for device in v.gpus {
         if devices.contains(device) { fail bad("Duplicate GPU") }
         let digits = if v.encoder == "vaapi" { device.strip_prefix("/dev/dri/renderD") ?? "" } else { device.clone() }
-        if digits.is_empty() { fail bad("Invalid GPU") }
-        for i in 0..digits.len() { if !digit(digits.byte(i)) { fail bad("Invalid GPU") } }
+        let index = std.num.parse_u64(digits) ?? { fail bad("Invalid GPU") }
+        if index > 65535 || digits != "$index" { fail bad("Invalid GPU") }
         devices.push(device.clone())
     }
     v

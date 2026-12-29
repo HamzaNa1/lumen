@@ -85,6 +85,8 @@ priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response need
         let setup = !conn.exists("SELECT 1 FROM users", [])?
         let caps: Map<str, bool> = Map.new()
         caps.insert("browserSessions", true)
+        caps.insert("builtInTranscoding",true)
+        caps.insert("hardwareEncoding",std.os.target() == std.os.Os.Linux)
         caps.insert(wire.PLAYBACK_FINISH.clone(),true)
         for key in ["libraryFolders","libraryBrowsing","mediaAvailability","adjacentEpisodes","continueWatchingVisibility","artworkWidths","preload","trackMemory","qualityMemory","downloads","transcoding","directPlayOnly","textSubtitles","adaptiveStreaming","watchGroups","serverHealth","serverRoutes"] { caps.insert(key.clone(),true) }
         return net.json(std.json.encode(wire.ServerInfo {
