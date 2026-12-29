@@ -109,16 +109,20 @@ priv fn write_picture(mut p: Progressive, packet: [u8], pts: u64) fails { player
     p.frame += 1
 }
 
+priv fn video_pts(seconds: f64) -> Option<u64> {
+    if !(seconds >= -31536000.0 && seconds <= 31536000.0) { return .None }
+    .Some((std.num.max(0.0,seconds)*90000.0).round().to_u64())
+}
+
 priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelled: () -> bool)
     needs { std.tasks.Tasks } fails { player.Error } {
     if item.frame.width == 0 { return }
     let time = item.picture_time-p.settings.start
-    if !(time >= -31536000.0 && time <= 31536000.0) { fail .Limit }
+    let pts = video_pts(time) ?? { fail .Limit }
     if time < -0.000001 && item.end > p.settings.start+0.000001 {
         p.src.recycle(mut item.frame)
         return
     }
-    let pts = (std.num.max(0.0,time)*90000.0).round().to_u64()
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
@@ -152,9 +156,15 @@ priv fn initialization(mut p: Progressive) -> Output fails { player.Error } {
     .Chunk { bytes:move bytes }
 }
 
-priv fn flush_progressive(mut p: Progressive, audio: stream.SampleRun) -> Output fails { player.Error } {
-    let bytes = if p.settings.audio == .Opus { webm_piece(p.src.video,p.video,audio)? }
-        else { stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,audio) ?? { fail .Malformed } }
+priv struct Fragment {
+    audio: stream.SampleRun
+    next: Option<u64> = .None
+}
+
+priv fn flush_progressive(mut p: Progressive, fragment: Fragment) -> Output fails { player.Error } {
+    if fragment.next is .Some(dts) { p.video.end_at(dts) ?? { fail .Malformed } }
+    let bytes = if p.settings.audio == .Opus { webm_piece(p.src.video,p.video,fragment.audio)? }
+        else { stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,fragment.audio) ?? { fail .Malformed } }
     p.video.clear()
     p.sequence += 1
     .Chunk { bytes:move bytes }
@@ -173,11 +183,16 @@ priv fn fragment_ready(p: Progressive, pending: u64) -> bool {
     p.done || p.time >= p.last_flush+interval-0.00001 || key || p.video.data.len()+p.audio.data.len() >= 16777216
 }
 
-// Keep audio with the pictures being encoded while we read ahead into the next fragment.
-priv fn close_fragment(mut p: Progressive, pending: u64) -> Option<stream.SampleRun> {
+// Capture the next display time before reading ahead. A fragment's last frame has no following sample to set its duration.
+priv fn close_fragment(mut p: Progressive, pending: u64) -> Option<Fragment> {
     if !fragment_ready(p,pending) { return .None }
     p.last_flush = p.time
-    .Some(std.mem.replace(mut p.audio,stream.SampleRun {}))
+    let fragment = Fragment { audio:std.mem.replace(mut p.audio,stream.SampleRun {}) }
+    if p.src.video && p.settings.video != .Vp8 && p.src.playback.next_picture_time() is .Some(next) {
+        let dts = video_pts(next-p.settings.start) ?? 0
+        if dts > p.pts { fragment.next = .Some(dts) }
+    }
+    .Some(move fragment)
 }
 
 priv fn progressive_input(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
@@ -226,10 +241,10 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
         if cancelled() { fail .Limit }
         for i in 0u64..group.len() { write_picture(mut p,packets[i].view_of(),group[i].pts)? }
         recycle_pictures(mut p.pictures,move group)
-        if move closed is .Some(audio) { return flush_progressive(mut p,audio)? }
+        if move closed is .Some(fragment) { return flush_progressive(mut p,fragment)? }
         return .More
     }
-    if close_fragment(mut p,0) is .Some(audio) { return flush_progressive(mut p,audio)? }
+    if close_fragment(mut p,0) is .Some(fragment) { return flush_progressive(mut p,fragment)? }
     if p.done {
         if p.sequence < 2 { fail .Malformed }
         return .End

@@ -44,7 +44,7 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
         for name in ["motion.mp4","motion.m2ts","motion.flv"] {
             let input = std.sys.Fs.read("tests/fixtures/$name")?
             let original = player.index(input)?
-            for (video,audio) in [(PictureCodec.Copy,SoundCodec.Copy),(.Copy,.Aac),(.Avc,.Copy),(.Avc,.Aac)] {
+            for (video,audio) in [(PictureCodec.Copy,SoundCodec.Copy),(.Copy,.Aac),(.Avc,.Copy),(.Avc,.Aac),(.Device,.Aac)] {
                 let bytes = convert_fixture(input,Conversion { video,audio,threads:2 })?
                 let movie = player.index(bytes.view_of())?
                 assert movie.tracks.len() == 2 && movie.tracks[0].samples.len() == 24
@@ -54,6 +54,10 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
                     let source = original.tracks[0]
                     let expected = if video == .Copy { i } else { source.decode_index(i) }
                     assert (t.samples[i].pts-source.samples[expected].pts).abs() < 0.00002
+                    if video != .Copy && i > 0 {
+                        let previous = t.samples[i-1]
+                        assert (previous.pts+previous.duration-t.samples[i].pts).abs() < 0.5/90000.0
+                    }
                 }
                 let s = movie.tracks[1]
                 let expected = (original.duration*s.rate.to_f64()/1024.0).round().to_i64()

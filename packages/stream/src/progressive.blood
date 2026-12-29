@@ -30,13 +30,17 @@ pub fn SampleRun.push(mut run: SampleRun, packet: [u8], pts: u64, dts: u64, dura
     if packet.is_empty() || packet.len() > 16777216 || run.data.len()+packet.len() > 33554432 || n >= 4096 ||
         pts > 0x7fffffffffff || dts > 0x7fffffffffff || duration == 0 || duration > 0xffffffff ||
         (pts.to_i64()-dts.to_i64()).abs() > 0x7fffffff { fail invalid() }
-    if n > 0 {
-        let start = run.samples[n-1].dts
-        if dts <= start || dts-start > 0xffffffff { fail invalid() }
-        run.samples[n-1].duration = dts-start
-    }
+    run.end_at(dts)?
     run.samples.push(TimedSample { pts,dts,duration,key,offset:run.data.len(),size:packet.len() })
     run.data.push_bytes(packet)
+}
+
+pub fn SampleRun.end_at(mut run: SampleRun, dts: u64) fails { wire.Error } {
+    let n = run.samples.len()
+    if n == 0 { return }
+    let start = run.samples[n-1].dts
+    if dts <= start || dts-start > 0xffffffff { fail invalid() }
+    run.samples[n-1].duration = dts-start
 }
 
 pub fn SampleRun.clear(mut run: SampleRun) {

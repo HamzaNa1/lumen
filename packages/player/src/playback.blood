@@ -534,13 +534,15 @@ priv fn fill_audio(mut out: Chunk, audio: Audio, pts: f64) fails { Error } {
     for i in 0u64..n { out.audio.samples[dest+i] = audio.samples[offset+i] }
 }
 
-priv fn video_time(p: Playback) -> f64 {
+pub fn Playback.next_picture_time(p: Playback) -> Option<f64> {
     if p.video != NO_TRACK {
         let t = p.movie.tracks[p.video]
-        if p.display < t.samples.len() { return t.samples[t.decode_index(p.display)].pts }
+        if p.display < t.samples.len() { return .Some(t.samples[t.decode_index(p.display)].pts) }
     }
-    p.duration
+    .None
 }
+
+priv fn video_time(p: Playback) -> f64 { p.next_picture_time() ?? p.duration }
 
 // Hand a retired reference to its queued frame before recycling the buffer.
 priv fn release_anchor(mut queue: Vec<QueuedFrame>, mut retired: Vec<u8>) {
