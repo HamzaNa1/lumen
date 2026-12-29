@@ -156,7 +156,10 @@ priv fn older_browser_server(mut d:pw.Driver, lab:Lab, movies:Library) needs { s
     let browser = d.browser(lab.config.project,"{}")?
     let p = d.tab(d.context(browser,"{}")?)?
     d.trace(p)?
-    d.routes(p,[pw.Rule {exact:"/api/v1/server",action:"omit",text:"capabilities"}])?
+    d.routes(p,[
+        pw.Rule {exact:"/api/v1/server",action:"omit",text:"capabilities"},
+        pw.Rule {exact:"/api/v1/admin/libraries",method:"GET",count:1}
+    ])?
     web_route(mut d,lab,p,"/")?
     sign_in(mut d,p,ADMIN,false)?
     open_settings(mut d,p,"Playback")?
@@ -172,7 +175,12 @@ priv fn older_browser_server(mut d:pw.Driver, lab:Lab, movies:Library) needs { s
     host.ensure_dir(typed)?
     host.ensure_dir(moved)?
     web_route(mut d,lab,p,"/admin")?
-    d.click(p,pw.first(pw.button("New library")))?
+    let libraries = d.hold_request(p,"")?
+    d.hover(p,pw.button("New library"))?
+    d.mouse_down(p)?
+    d.release(libraries)?
+    d.visible(p,pw.role("heading",movies.name))?
+    d.mouse_up(p)?
     let create = pw.role("dialog","New library")
     d.fill(p,within(create,pw.label("Folder on the server")),typed)?
     d.click(p,within(create,pw.button("Next")))?

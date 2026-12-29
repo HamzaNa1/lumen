@@ -814,6 +814,53 @@ function updateHealthPage(page, s) {
   }
 }
 
+function renderLibraryList(s, dispatch) {
+  const list = el('div', { 'data-admin-libraries': '' })
+  const q = (s.libraryFilter || '').trim().toLowerCase()
+  const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
+  const off = Number(s.libraryOffset || 0)
+  const pageLibs = allLibs.slice(off, off + 20)
+  if (allLibs.length > 20) {
+    list.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
+    list.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
+  }
+  for (const lib of pageLibs) {
+    const roots = s.libraryRoots?.[lib.id]
+    const rootErr = s.libraryRootsErr?.[lib.id]
+    const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
+    const cardChildren = [
+      el('h2', { text: lib.name }),
+      pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
+        !lib.isEnabled || !roots?.length || scan?.status === 'running'),
+      popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
+        'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
+      }),
+    ]
+    if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
+    if (rootErr) {
+      cardChildren.push(el('div', { role: 'alert', text: rootErr }))
+      cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
+    } else if (Array.isArray(roots)) {
+      if (roots.length === 0) {
+        cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
+      } else {
+        for (const rt of roots) {
+          const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
+          cardChildren.push(el('div', { className: 'folder-row' }, [
+            el('span', { text: rt.path || '' }),
+            st ? el('span', { text: st }) : null,
+            pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
+            pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
+          ]))
+        }
+      }
+    }
+    if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
+    list.appendChild(el('article', {}, cardChildren))
+  }
+  return list
+}
+
 function renderWorkspacePage(s, dispatch, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
@@ -1089,48 +1136,7 @@ function renderWorkspacePage(s, dispatch, focusAfter) {
     } else {
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Libraries' })]))
       page.appendChild(btn('New library', () => dispatch({ kind: 'action', name: 'new-library' })))
-      const q = (s.libraryFilter || '').trim().toLowerCase()
-      const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
-      const off = Number(s.libraryOffset || 0)
-      const pageLibs = allLibs.slice(off, off + 20)
-      if (allLibs.length > 20) {
-        page.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
-        page.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
-      }
-      for (const lib of pageLibs) {
-        const roots = s.libraryRoots?.[lib.id]
-        const rootErr = s.libraryRootsErr?.[lib.id]
-        const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
-        const cardChildren = [
-          el('h2', { text: lib.name }),
-          pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
-            !lib.isEnabled || !roots?.length || scan?.status === 'running'),
-          popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
-            'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
-          }),
-        ]
-        if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
-        if (rootErr) {
-          cardChildren.push(el('div', { role: 'alert', text: rootErr }))
-          cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
-        } else if (Array.isArray(roots)) {
-          if (roots.length === 0) {
-            cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
-          } else {
-            for (const rt of roots) {
-              const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
-              cardChildren.push(el('div', { className: 'folder-row' }, [
-                el('span', { text: rt.path || '' }),
-                st ? el('span', { text: st }) : null,
-                pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
-                pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
-              ]))
-            }
-          }
-        }
-        if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
-        page.appendChild(el('article', {}, cardChildren))
-      }
+      page.appendChild(renderLibraryList(s, dispatch))
     }
   }
 
@@ -1699,6 +1705,11 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function tryPatchPageInPlace(state, vpWidth) {
     if (mode !== 'workspace') return false
+    if (state.admin && state.path === '/admin') {
+      // Library data can arrive between pressing and releasing New library.
+      semanticBase.querySelector('[data-admin-libraries]').replaceWith(renderLibraryList(state, dispatch))
+      return true
+    }
     if (state.admin && state.path === '/admin/health') {
       // A periodic refresh can finish while the job log link is pressed.
       updateHealthPage(semanticBase.querySelector('main.page'), state)
@@ -1891,7 +1902,8 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
         state.username, state.serverName, state.menu, keyPayload.watch])
       const keepShell = mode === 'workspace' && shellKey === lastShellKey
       const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.choiceOpen, state.dialog,
-        state.query, state.error, state.listing?.genres, lib?.kind === 'music'])
+        state.query, state.error, state.listing?.genres, lib?.kind === 'music',
+        state.failedVisibilityId, state.undoItemId, state.stale])
       if (keepShell && librariesChanged) updateLibraryLinks(state.libraries)
       if (keepShell && gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
         if (librariesChanged) {
