@@ -1,0 +1,136 @@
+namespace encode
+
+pub const SEGMENT_BYTES: u64 = 16*1024*1024
+pub const TS_OFFSET: u64 = 126000
+
+pub struct Transport {
+    audio: bool
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv units: u64 = 0
+    priv tables: u8 = 0
+    priv sequence: u8 = 0
+    priv last: u64 = 0
+    priv announced: u64 = 0
+}
+
+@overflow(wrap)
+priv fn psi_crc(bytes: [u8]) -> u32 {
+    let v = 0xffffffffu32
+    for byte in bytes {
+        v ^= byte.to_u32()<<24
+        for _ in 0u64..8 {
+            v = (v<<1)^(if v>>31 == 0 { 0u32 } else { 0x04c11db7u32 })
+        }
+    }
+    v
+}
+
+priv fn psi(mut out: std.bytes.Bytes, pmt: bool, audio: bool, count: u8) {
+    let at = out.len()
+    out.push_byte(0x47)
+    out.push_u16_be(if pmt { 0x5000 } else { 0x4000 })
+    out.push_byte(0x10|count)
+    out.push_byte(0)
+    out.push_byte(if pmt { 2 } else { 0 })
+    out.push_u16_be(if pmt { 0xb012 } else { 0xb00d })
+    out.push_u16_be(1)
+    out.push_byte(0xc1)
+    out.push_u16_be(0)
+    if pmt {
+        out.push_u16_be(0xe100)
+        out.push_u16_be(0xf000)
+        out.push_byte(if audio { 0x0f } else { 0x1b })
+        out.push_u16_be(0xe100)
+        out.push_u16_be(0xf000)
+    } else {
+        out.push_u16_be(1)
+        out.push_u16_be(0xf000)
+    }
+    let crc = psi_crc(out.view_range(at+5,out.len()))
+    out.push_u32_be(crc)
+    out.resize(at+188,255)
+}
+
+priv fn pes(mut out: std.bytes.Bytes, audio: bool, time: u64, size: u64) {
+    out.push_u32_be(if audio { 0x1c0 } else { 0x1e0 })
+    out.push_u16_be(if audio { (size+8).to_u16() } else { 0 })
+    out.push_bytes(b"\x84\x80\x05")
+    out.push_byte(0x21|((time>>29)&14).to_u8())
+    out.push_u16_be((((time>>14)&65534)|1).to_u16())
+    out.push_u16_be((((time<<1)&65534)|1).to_u16())
+}
+
+pub fn Transport.write(mut t: Transport, data: [u8], pts: u64, key: bool) fails { player.Error } {
+    if pts > 31536001*90000 || data.is_empty() || data.len() > SEGMENT_BYTES ||
+        (t.audio && data.len() > 65527) || t.units >= (if t.audio { 512u64 } else { 4096u64 }) { fail .Limit }
+    if (t.units != 0 && pts <= t.last) || (!t.audio && key != (t.units == 0)) { fail .Malformed }
+    let announce = t.units == 0 || pts-t.announced >= 9000
+    let capacity = ((data.len()+22+183)/184+if announce { 2u64 } else { 0u64 })*188
+    if t.data.len()+capacity > SEGMENT_BYTES { fail .Limit }
+    if announce {
+        psi(mut t.data,false,t.audio,t.tables)
+        psi(mut t.data,true,t.audio,t.tables)
+        t.tables = (t.tables+1)&15
+        t.announced = pts
+    }
+    let time = (pts+TS_OFFSET)&0x1ffffffff
+    let i = 0u64
+    while i < data.len() {
+        let start = t.data.len()
+        let first = i == 0
+        let header = if first { 14u64 } else { 0u64 }
+        let count = std.num.min(data.len()-i,if first { 162u64 } else { 184u64 })
+        let padding = 184-count-header
+        t.data.push_byte(0x47)
+        t.data.push_u16_be(if first { 0x4100 } else { 0x0100 })
+        t.data.push_byte(t.sequence|(if padding > 0 { 0x30u8 } else { 0x10u8 }))
+        t.sequence = (t.sequence+1)&15
+        if padding > 0 {
+            t.data.push_byte((padding-1).to_u8())
+            if first {
+                t.data.push_byte(if key { 0x50 } else { 0x10 })
+                t.data.push_u32_be((time>>1).to_u32())
+                t.data.push_u16_be(((time&1)<<15).to_u16()|0x7e00)
+            } else if padding > 1 { t.data.push_byte(0) }
+            t.data.resize(start+4+padding,255)
+        }
+        if first { pes(mut t.data,t.audio,time,data.len()) }
+        t.data.push_bytes(data[i..i+count])
+        i += count
+    }
+    t.units += 1
+    t.last = pts
+}
+
+test "transport carries complete access units across stuffing and the 33 bit clock wrap" {
+    let mux = Transport { audio:false }
+    let base = 8589934592-TS_OFFSET-100
+    for n in [1u64,161,162,163,345,346,347,16384] {
+        let packet = Vec.filled(n,121u8)
+        mux.write(packet,base+mux.units*3600,mux.units == 0)?
+    }
+    let stream = mux.data.view_of()
+    assert psi_crc(stream[5..21]) == 0 && psi_crc(stream[193..214]) == 0
+    let sequence = 0u8
+    let bytes = 0u64
+    let units = 0u64
+    for i in 0u64..stream.len()/188 {
+        let packet = stream[i*188..i*188+188]
+        assert packet[0] == 0x47
+        if packet[1]&31 != 1 { continue }
+        assert packet[3]&15 == sequence
+        sequence = (sequence+1)&15
+        let start = if packet[3]&32 != 0 { 5+packet[4].to_u64() } else { 4u64 }
+        if packet[1]&64 != 0 {
+            assert packet[5]&16 != 0 && packet[start..start+4] == b"\0\0\x01\xe0"
+            let pcr = std.bytes.load_u32_be(packet,6).to_u64()*2+(packet[10]>>7).to_u64()
+            assert pcr == (base+TS_OFFSET+units*3600)%8589934592
+            units += 1
+            start += 14
+        }
+        assert packet[start..].all(|c| { c == 121 })
+        bytes += 188-start
+    }
+    assert units == 8 && bytes == 1+161+162+163+345+346+347+16384
+    assert (try mux.write([1u8],base+36000,true)).is_err()
+}
