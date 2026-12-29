@@ -797,7 +797,7 @@ priv fn video_batch(v: VideoDecoder, samples: [Sample], index: u64, cached: Samp
             let count = (s.mbw*s.mbh).to_u64()
             if !decoder.config.pps.cabac || !avc_batchable(s,count) || decoder.refs.is_empty() { 1u64 }
             else if s.refs == 1 { AVC_AHEAD }
-            else { std.num.min(4u64,32768/count) }
+            else { std.num.min(6u64,49152/count) }
         }
         .Vp9Video { decoder } => if decoder.previous.ids.len() >= 8192 && decoder.previous.ids.len() <= 131072 { VP9_AHEAD } else { 1u64 }
         .Av1Video { decoder } => if !decoder.pictures.is_empty() && decoder.pictures[0].h.cols*decoder.pictures[0].h.rows >= 32768 { 2u64 } else { 1u64 }

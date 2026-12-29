@@ -120,12 +120,13 @@ priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 fails { 
     let packed = CABAC_STATE[(state.to_u64()&127)|((x.range<<1)&384).to_u64()]
     let lps = (packed&255).to_i64()
     let threshold = x.range-lps
-    let rare = if x.offset >= (threshold<<48) { 1u32 } else { 0u32 }
-    x.offset -= if rare != 0 { threshold<<48 } else { 0i64 }
-    let bits = if rare != 0 { ((packed>>8)&255).to_u64() } else { ((511-threshold)>>8).to_u64() }
-    x.range = (if rare != 0 { lps } else { threshold })<<bits.to_i64()
-    let mps = (packed>>16)&255
-    let next = (if rare != 0 { packed>>24 } else { mps }).to_u8()
+    let rare = x.offset >= (threshold<<48)
+    let lshift = ((packed>>8)&255).to_i64()
+    let mshift = (511-threshold)>>8
+    let bits = (if rare { lshift } else { mshift }).to_u64()
+    x.range = if rare { lps<<lshift } else { threshold<<mshift }
+    x.offset -= if rare { threshold<<48 } else { 0i64 }
+    let next = (if rare { packed>>24 } else { (packed>>16)&255 }).to_u8()
     if x.avail < bits {
         c.offset = x.offset
         c.avail = x.avail

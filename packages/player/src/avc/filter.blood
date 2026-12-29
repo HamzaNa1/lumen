@@ -552,7 +552,7 @@ priv fn avc_filter_y_wavefront(mut plane_pix: [i16], edges: [AvcEdges], meta: Av
     std.sync.Channel.release(move done_ch)
 }
 
-priv fn deblock(mut pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) needs { std.tasks.Tasks } {
+priv fn avc_strengths(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) -> Vec<AvcEdges> needs { std.tasks.Tasks } {
     let count = meta.ids.len()-1
     let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
     let rows = Vec.filled(count,AvcEdges {})
@@ -562,6 +562,14 @@ priv fn deblock(mut pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) needs
     std.tasks.par_for_chunks_mut<AvcEdges>(mut rows,group,|part, mut chunk| {
         for j in 0u64..chunk.len() { avc_edges(mut chunk[j],part*group+j,meta,width,pps,fields,mv,chroma_bias) }
     })
+    rows
+}
+
+priv fn deblock(mut pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) needs { std.tasks.Tasks } {
+    let rows = avc_strengths(pic,meta,width,pps)
+    let count = rows.len()
+    let fields = pic.fields.view_of()
+    let mv = pic.mv
     let mb_h = count/width
     if fields.is_empty() && mb_h >= 16 && count >= 1024 && std.tasks.Tasks.width() > 1 {
         let y_len = count*256

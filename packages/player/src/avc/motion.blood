@@ -144,6 +144,10 @@ priv fn predictor(n: [Motion;3], zone: Part, index: i8, skipped: bool) -> Motion
 
 priv fn set_zone(mut mv: AvcMotionField, pos: MbPos, zone: Part, list: u64, value: Motion) {
     let base = avc_motion_index(mv,pos.addr*16)
+    if !pos.adaptive && mv.offsets[pos.addr]&1 != 0 {
+        mv.pairs[base][list] = value
+        return
+    }
     for y in zone.y..zone.y+zone.h {
         for x in zone.x..zone.x+zone.w { mv.pairs[base+y*4+x][list] = value }
     }
@@ -274,7 +278,15 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
         avc_append_uniform(mut pic.mv,pair)
         return true
     }
-    if !pos.adaptive {
+    if late && code == 0 {
+        pic.mv.offsets.push(pic.mv.pairs.len().to_u32()<<1)
+        for _ in 0u64..16 { pic.mv.pairs.push([Motion { direct:true };2]) }
+        pic.mv.pending.push(0)
+        return avc.config.sps.direct8
+    }
+    if !pos.adaptive && sh.kind == 1 && code > 0 && code < 4 {
+        avc_append_uniform(mut pic.mv,[Motion {};2])
+    } else if !pos.adaptive {
         pic.mv.offsets.push(pic.mv.pairs.len().to_u32()<<1)
         for _ in 0u64..16 { pic.mv.pairs.push([Motion {};2]) }
     }
@@ -361,6 +373,10 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
         let pos = MbPos { addr,width:avc.config.sps.mbw.to_u64(),first:0 }
         let n = pending[start].to_u64()
         start += 1
+        if n == 0 {
+            direct_vectors(mut pic,pos,Part {},avc,lists,sh)?
+            continue
+        }
         for code in pending[start..start+n] {
             let v = code.to_u64()
             let part = Part { x:(v>>4)&3,y:v>>6,w:1+((v>>2)&3),h:1+(v&3) }
