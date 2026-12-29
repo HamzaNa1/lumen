@@ -1,0 +1,23 @@
+namespace player
+
+// Packet-only playback advances the same incremental container window as decoded tracks.
+pub fn Playback.packets(move movie: Movie) -> Playback {
+    Playback { duration:movie.duration,movie:move movie }
+}
+
+pub fn Playback.sample(p: Playback, lane: u64, index: u64) -> Option<Sample> {
+    if lane >= p.movie.tracks.len() || index >= p.movie.tracks[lane].samples.len() { return .None }
+    .Some(p.movie.tracks[lane].samples[index])
+}
+
+pub fn Playback.packet(p: Playback, lane: u64, index: u64, bytes: [u8]) -> Vec<u8> fails { Error } {
+    let .Some(s) = p.sample(lane,index) else { fail .Malformed }
+    if bytes.len() != s.size.to_u64() || bytes.len() > MAX_PACKET { fail .Limit }
+    let payload = mux_payload(p.movie,lane,s,bytes)?
+    if payload.is_empty() { bytes.to_vec() } else { move payload }
+}
+
+pub fn avc_sets(data: [u8]) -> ([u8],[u8]) fails { Error } {
+    if data.len() < 7 || data.len() > 1048576 { fail .Video }
+    annex_sets(data,false)?
+}
