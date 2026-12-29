@@ -36,12 +36,62 @@ pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
     for k in 0u64..count {
         let start = k*rows/count
         let n = (k+1)*rows/count-start
-        e.bands.push(AvcBand { start,cols,rows:n,blocks:Vec.filled(n*cols,Coded {}),recon:Vec.filled(n*cols*384,0i16) })
+        e.bands.push(new_band(cols,start,n))
     }
     let density = v.bitrate.to_f64()*v.divisor.to_f64()/(v.width*v.height*v.rate).to_f64()
     e.qp = if crf is .Some(_) { 12i64 }
         else { std.num.clamp((24.0-3.0*(density/0.14).log2()).round().to_i64(),19i64,38i64) }
     e
+}
+
+priv fn new_band(cols: u64, start: u64, rows: u64) -> AvcBand {
+    let count = rows*cols
+    AvcBand { start,cols,rows,blocks:Vec.filled(count,Coded {}),recon:Vec.filled(count*384,0i16) }
+}
+
+// Each row takes one pass over its pixels plus work roughly proportional to its coded size.
+// Sample the first predictive picture, then leave boundaries fixed until the next keyframe.
+priv fn balance_bands(mut e: H264) {
+    let count = e.bands.len()
+    let prefix = Vec.with_capacity<u64>(e.rows+1)
+    prefix.push(0)
+    let total = 0u64
+    for s in mut e.bands {
+        for bits in s.row_bits { prefix.push(total+bits) }
+        total = prefix[prefix.len()-1]
+        s.row_bits.clear()
+    }
+    let base = 5*total/(4*e.rows)
+    let size = total+e.rows*base
+    let cuts = Vec.with_capacity<u64>(count+1)
+    let moved = false
+    let min_rows = e.rows/(2*count)
+    cuts.push(0)
+    let row = 1u64
+    for i in 1u64..count {
+        let target = size*i/count
+        while row < e.rows && prefix[row]+row*base < target { row += 1 }
+        let below = prefix[row-1]+(row-1)*base
+        let above = prefix[row]+row*base
+        let closest = if below+above > 2*target { row-1 } else { row }
+        let cut = std.num.clamp(closest,cuts[i-1]+min_rows,e.rows-(count-i)*min_rows)
+        cuts.push(cut)
+        if cut != e.bands[i].start { moved = true }
+    }
+    if !moved { return }
+    cuts.push(e.rows)
+    let seeds = Vec.with_capacity<Vector>(e.rows*e.cols)
+    for s in e.bands {
+        for block in s.blocks { seeds.push(block.motion[0]) }
+    }
+    for i in 0u64..count {
+        let start = cuts[i]
+        let n = cuts[i+1]-start
+        if start == e.bands[i].start && n == e.bands[i].rows { continue }
+        let band = new_band(e.cols,start,n)
+        for j in 0u64..n*e.cols { band.blocks[j].motion[0] = seeds[start*e.cols+j] }
+        e.bands[i] = move band
+    }
 }
 
 priv fn picture_quality(v: Video, pixels: [u8], crf: Option<i64>, key: bool) -> (i64,i64) {
@@ -135,7 +185,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     let h = 16*e.rows
     let drain = v.bitrate*v.divisor/v.rate
     let constant_quality = e.crf is .Some(_)
-    let percent = if constant_quality { 90u64 } else { std.num.clamp(e.qp+45,65i64,75i64).to_u64() }
+    let percent = if constant_quality { 84u64 } else { std.num.clamp(e.qp+45,65i64,75i64).to_u64() }
     let average = std.num.max(256u64,drain*percent/100)
     let target = if key { average*5 } else { average }
     let available = 2*v.bitrate-e.buffer
@@ -146,6 +196,10 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     if !key && w*h >= 320*180 && w*h <= 4194304 {
         if e.half.is_empty() { e.half = Vec.filled(w*h*3,0i16) }
         half_samples(e.reference.view_of(),w,h,e.bands.len(),mut e.half)
+    }
+    let balance = constant_quality && e.frame%v.gop == 1 && e.bands.len() > 1 && e.rows >= 4*e.bands.len()
+    if balance {
+        for band in mut e.bands { band.row_bits = Vec.filled(band.rows,0u64) }
     }
     let out = std.bytes.Bytes.new()
     loop {
@@ -181,6 +235,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
         else if e.average*10 < average*9 { e.qp = std.num.max(12i64,qp-1) }
         else { e.qp = qp }
     }
+    if balance { balance_bands(mut e) }
     e.frame += 1
     out
 }
@@ -201,7 +256,7 @@ test "AVC decoder references agree after multiple slices, inter partitions, filt
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
         for main in [false,true] {
-            let video = Video { width:158,height:94,bitrate:340000,gop:12,main }
+            let video = Video { width:158,height:if main { 94 } else { 142 },bitrate:340000,gop:12,main }
             let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
                 std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
             },|| false)?
@@ -239,6 +294,42 @@ test "AVC decoder references agree after multiple slices, inter partitions, filt
                 }
             }
             assert index == 36
+        }
+    }
+}
+
+test "rebalanced AVC slices cover each row and preserve temporal motion predictors" {
+    provide { std.tasks.PoolTasks } {
+        let v = Video { width:82,height:446,bitrate:720000 }
+        let e = H264.new(v,3,.Some(23))?
+        let rows = e.rows
+        let cols = e.cols
+        let workers = e.bands.len()
+        for bottom in [true,false] {
+            for band in mut e.bands {
+                let bits = 0u64
+                for j in 0u64..band.rows {
+                    let row = band.start+j
+                    let busy = if bottom { row >= rows*3/4 } else { row == 0 }
+                    bits += if busy { 7000u64 } else { 80u64 }
+                    band.row_bits.push(bits)
+                    for x in 0u64..cols { band.blocks[j*cols+x].motion[0] = Vector { x:x.to_i16(),y:row.to_i16() } }
+                }
+            }
+            balance_bands(mut e)
+            let next = 0u64
+            for band in e.bands {
+                assert band.rows >= 2 && band.start == next && band.row_bits.is_empty()
+                for j in 0u64..band.rows {
+                    for x in 0u64..cols {
+                        let seed = band.blocks[j*cols+x].motion[0]
+                        assert seed.x.to_u64() == x && seed.y.to_u64() == next+j
+                    }
+                }
+                next += band.rows
+            }
+            assert next == rows
+            if workers > 1 { assert (e.bands[0].rows > rows/workers) == bottom }
         }
     }
 }
