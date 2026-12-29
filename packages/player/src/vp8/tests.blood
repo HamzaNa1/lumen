@@ -54,6 +54,29 @@ test "VP8 vector filters match scalar rounding on both sides of a block edge" {
     }
 }
 
+test "VP8 reuses solid blocks across strips without keeping pixels changed by the next row" {
+    provide { std.tasks.PoolTasks } {
+        let d = Vp8 { pictures: [[]] }
+        let h = VpHeader { key: false, visible: true, version: 0, level: 12 }
+        let work = VpWork {
+            jobs: Vec.filled(6,VpJob { bits: 0, extra: 0, res_idx: 0 }),
+            filters: Vec.filled(6,VpFilter {}),
+            residuals: [[4i16;384]]
+        }
+        let pixels = Vec.filled(6*384,0u8)
+        let flat: Vec<u8> = []
+        // Only the bottom left block filters the solid row above it.
+        work.jobs[3].bits = 65535
+        work.filters[3].level = 12
+        vp_reconstruct(d,mut pixels,h,work,3,2,mut flat)?
+        assert pixels[15*48] == 130 && flat[0] == 0
+        assert pixels[15*48+16] == 128 && flat[1] == 128
+        work.jobs[3].bits = 0
+        vp_reconstruct(d,mut pixels,h,work,3,2,mut flat)?
+        for pixel in pixels { assert pixel == 128 }
+    }
+}
+
 test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorbis overlap" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.webm")?

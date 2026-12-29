@@ -302,7 +302,7 @@ priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, pl
     let first = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride,0u8) }
     let start = (plane*rows+y)*w
     let reuse = if cache.len() == 3*w*rows { cache[start..start+height*w] } else { [] }
-    // Prefix each band with the unfiltered colors from its upper neighbor.
+    // The prefix holds colors from the preceding strip. Clear any that filtering may change.
     let colors = Vec.filled((height+1)*w,0u8)
     let filters = work.filters[y*w..(y+height)*w].to_vec()
     let active = h.level != 0 && h.version < 2 && (!h.simple || plane == 0)
@@ -355,10 +355,9 @@ priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, pl
             if filters[j].level != 0 {
                 colors[w+j] = 0
                 if j != 0 { colors[w+j-1] = 0 }
-                if j >= w { colors[j] = 0 }
+                colors[j] = 0
             }
         }
-        if below < rows { for j in (height-1)*w..height*w { colors[w+j] = 0 } }
     }
     let _ = complete.send(VpStrip { offset: at-top.len(), top: move top, start, colors: move colors })
 }

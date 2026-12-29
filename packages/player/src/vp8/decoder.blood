@@ -293,9 +293,22 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
         }
     })
     if flat.len() != 3*w*rows { flat = Vec.filled(3*w*rows,0u8) }
-    for strip in std.sync.Channel.into_vec(move complete) {
-        copy_motion_span(mut pixels,strip.offset,strip.top,0,strip.top.len())
+    let strips = std.sync.Channel.into_vec(move complete)
+    for strip in strips {
         flat.copy_from_slice(strip.start,strip.colors,w,strip.colors.len()-w)
+    }
+    // Strips finish out of order. Apply changes to the preceding row only after collecting its colors.
+    for strip in move strips {
+        if strip.top.is_empty() { continue }
+        let n = if strip.start < rows*w { 16u64 } else { 8u64 }
+        for x in 0u64..w {
+            if strip.colors[x] != 0 { continue }
+            flat[strip.start-w+x] = 0
+            for y in 0u64..4 {
+                let i = (y*w+x)*n
+                copy_motion_row(mut pixels,strip.offset+i,strip.top,i,n)
+            }
+        }
     }
     channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
 }
