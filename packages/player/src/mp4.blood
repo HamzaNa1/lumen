@@ -459,12 +459,17 @@ priv fn apply_timeline(mut t: Track, clock: PacketClock, window: PacketWindow) f
                 for j in first..end {
                     let stamp = ticks+(j-at)*raw.to_u64()
                     t.samples[j-window.first].pts = stamp.to_f64()/rate+t.start
+                    t.samples[j-window.first].cts = 0
                     t.samples[j-window.first].duration = raw.to_f64()/rate
                 }
                 ticks += n*raw.to_u64()
             } else {
-                let delta = composition(raw,clock.signed)
-                for j in first..end { t.samples[j-window.first].pts += delta.to_f64()/rate }
+                let delta = composition(raw,clock.signed).to_f64()/rate
+                let offset = composition_ticks(delta)
+                for j in first..end {
+                    t.samples[j-window.first].pts += delta
+                    t.samples[j-window.first].cts = offset
+                }
             }
             at += n
         }

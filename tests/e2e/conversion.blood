@@ -93,6 +93,38 @@ priv fn captions(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Proces
     let _ = request(mut d,lab,"GET",reopened,[bearer(token)],404)?
 }
 
+priv fn remux_timing(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let lib = new_library(lab,"Movies")?
+    let film = std.path.join(lab.config.root,"variable.mp4")
+    ffmpeg(["-f","lavfi","-i","testsrc2=s=240x134:r=30:duration=6","-vf","select='if(lt(mod(t,3),2),1,not(mod(n,3)))'",
+        "-fps_mode","vfr","-c:v","libx264","-x264-params","b-adapt=0:bframes=3","-g","60"],film)?
+    for name in ["Transport.ts","Matroska.mkv"] { ffmpeg(["-i",film.clone(),"-c","copy"],std.path.join(lib.path,name))? }
+    create_library(mut d,lab,token,lib,"movies")?
+    let _ = scan(mut d,lab,token,lib)?
+    for (title,name) in [("Transport","Transport.ts"),("Matroska","Matroska.mkv")] {
+        let id = item_id(mut d,lab,token,lib,title)?
+        let session = play(mut d,lab,token,id)?
+        let url = "${wire.text(session,"streamUrl")}?transcode=1&video=copy&audio=copy"
+        let response = request(mut d,lab,"GET",url,[bearer(wire.text(session,"grantToken"))],200)?
+        let file = std.path.join(lab.config.artifacts,"$title.mp4")
+        host.write(file,response.bytes)?
+        let entries = "packet=pts_time,dts_time,flags"
+        let before = wire.elements(wire.field(probe_file(std.path.join(lib.path,name),entries)?,"packets"))
+        let after = wire.elements(wire.field(probe_file(file,entries)?,"packets"))
+        check(before.len() > 100 && after.len() == before.len(),"Missing packets in $name remux.")?
+        let start = std.num.parse_f64(wire.text(before[0],"pts_time")) ?? { fail wire.bad("Missing starting PTS.") }
+        for i in 0u64..before.len() {
+            check(wire.text(before[i],"flags").starts_with("K") == wire.text(after[i],"flags").starts_with("K"),"Changed $name keyframe $i.")?
+            for field in ["pts_time","dts_time"] {
+                let expected = std.num.parse_f64(wire.text(before[i],field)) ?? { continue }
+                let actual = std.num.parse_f64(wire.text(after[i],field)) ?? { fail wire.bad("Missing $name $field.") }
+                check((expected-start-actual).abs() < 0.00002,"Changed $name $field at packet $i ($expected - $start vs $actual).")?
+            }
+        }
+        stop_playback(mut d,lab,token,session)?
+    }
+}
+
 priv fn conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let token = register(mut d,lab)?
     let lib = library(mut d,lab,token,"movies",["Film.mp4"])?
@@ -127,6 +159,7 @@ priv fn conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Proc
     let _ = request(mut d,lab,"GET","$path?transcode=1&start=-1",[bearer(grant)],400)?
     stop_playback(mut d,lab,token,playback)?
     let _ = request(mut d,lab,"GET",url,[bearer(grant)],404)?
+    remux_timing(mut d,lab,token)?
 }
 
 priv fn no_conversion(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs,std.sys.Env } fails { wire.Error } {

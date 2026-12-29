@@ -12,6 +12,7 @@ pub enum Kind { Video, Audio, Subtitle }
 pub struct Sample {
     offset: u64
     size: u32
+    priv cts: i32 = NO_OFFSET
     pts: f64
     duration: f64
     key: bool

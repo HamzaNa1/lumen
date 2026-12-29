@@ -1,5 +1,59 @@
 namespace player
 
+priv const NO_OFFSET: i32 = 2147483647
+
+priv fn composition_ticks(seconds: f64) -> i32 {
+    if seconds >= -60.0 && seconds <= 60.0 { (seconds*90000.0).round().to_i32() } else { NO_OFFSET }
+}
+
+@derive(Copy)
+pub struct DecodeClock {
+    delay: u64 = 0
+    shift: f64 = 0.0
+    preroll: u64 = 0
+}
+
+priv fn decode_stamp(t: Track, index: u64, delay: u64) -> f64 {
+    let sample = t.samples[index]
+    if sample.cts != NO_OFFSET { return sample.pts-sample.cts.to_f64()/90000.0 }
+    // Matroska stores only presentation timestamps. Assign those same instants in decode order,
+    // leading the presentation queue by the number of pictures the decoder must hold.
+    if index >= delay { return t.samples[t.decode_index(index-delay)].pts }
+    let first = t.samples[t.decode_index(0)]
+    let span = t.samples[t.decode_index(1)].pts-first.pts
+    first.pts-(delay-index).to_f64()*span
+}
+
+pub fn Track.decode_clock(t: Track, cancelled: () -> bool) -> DecodeClock fails { Error } {
+    if t.samples.is_empty() || t.kind != .Video { fail .Video }
+    let delay = 0u64
+    if t.samples[0].cts == NO_OFFSET {
+        for i in 0u64..t.samples.len() {
+            if i%4096 == 0 && cancelled() { fail .Limit }
+            let packet = t.decode_index(i)
+            if packet > i { delay = std.num.max(delay,packet-i) }
+        }
+        if delay > 64 { fail .Unsupported }
+    }
+    let shift = 0.0
+    for i in 0u64..t.samples.len() {
+        if i%4096 == 0 && cancelled() { fail .Limit }
+        shift = std.num.max(shift,decode_stamp(t,i,delay)-t.samples[i].pts)
+    }
+    // Nonnegative composition offsets avoid demuxers moving the whole presentation forward.
+    let lead = std.num.max(0.0,shift-decode_stamp(t,0,delay))
+    if !(lead <= 60.0 && shift <= 60.0) { fail .Malformed }
+    let preroll = (lead*90000.0).round().to_u64()
+    DecodeClock { delay,shift:preroll.to_f64()/90000.0-shift,preroll }
+}
+
+pub fn Playback.decode_time(p: Playback, lane: u64, index: u64, clock: DecodeClock) -> Option<f64> {
+    if lane >= p.movie.tracks.len() { return .None }
+    let t = p.movie.tracks[lane]
+    if index >= t.samples.len() || clock.delay >= t.samples.len() { return .None }
+    .Some(decode_stamp(t,index,clock.delay)+clock.shift)
+}
+
 // Packet-only playback advances the same incremental container window as decoded tracks.
 pub fn Playback.packets(move movie: Movie) -> Playback {
     Playback { duration:movie.duration,movie:move movie }

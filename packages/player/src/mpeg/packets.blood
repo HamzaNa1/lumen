@@ -13,6 +13,7 @@ priv struct Packet {
     id: u64 = 0
     start: u64 = 0
     pts: i64 = NO_PTS
+    cts: i32 = 0
     video: bool = false
     compatibility: bool = false
 }
@@ -41,6 +42,10 @@ priv fn pes_header(data: [u8], program: bool) -> Packet fails { Error } {
         if data[7]&0x80 != 0 {
             if data[8] < 5 { fail .Malformed }
             p.pts = mpeg_timestamp(data[9..])?
+            if data[7]&0x40 != 0 {
+                if data[8] < 10 || data.len() < 19 { fail .Truncated }
+                p.cts = composition_ticks(mpeg_time(p.pts,mpeg_timestamp(data[14..])?))
+            }
         }
     } else {
         let at = 6u64
@@ -49,7 +54,10 @@ priv fn pes_header(data: [u8], program: bool) -> Packet fails { Error } {
         if at >= data.len() { fail .Truncated }
         if data[at]&0xe0 == 0x20 {
             p.pts = mpeg_timestamp(data[at..])?
-            at += if data[at]&0x10 != 0 { 10u64 } else { 5u64 }
+            if data[at]&0x10 != 0 {
+                p.cts = composition_ticks(mpeg_time(p.pts,mpeg_timestamp(data[at+5..])?))
+                at += 10
+            } else { at += 5 }
         } else if data[at] == 15 { at += 1 }
         else { fail .Malformed }
         p.start = at
