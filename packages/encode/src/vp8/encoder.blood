@@ -7,6 +7,7 @@ pub struct Vp8 {
     priv frame: u64 = 0
     priv average: u64 = 0
     priv buffer: u64 = 0
+    priv model: VpModel = VpModel {}
     priv last: Vec<u8>
     priv golden: Vec<u8>
     priv recon: Vec<u8>
@@ -22,7 +23,7 @@ pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } 
         last:Vec.filled(bytes,0u8),golden:Vec.filled(bytes,0u8),recon:Vec.filled(bytes,0u8) }
 }
 
-priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, cancelled: () -> bool)
+priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, mut stats: VpStats, cancelled: () -> bool)
     -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
     let v = e.video
     let w = (v.width+15)/16
@@ -32,7 +33,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
     let strength = ((quant+1)/3).to_u8()
     let partitions = if h >= 4 { 2u64 } else { 0u64 }
     let header = VpBits {}
-    vp_header(mut header,key,quant,strength,refresh,partitions)
+    vp_header(mut header,key,quant,strength,refresh,partitions,e.model)
     let parts: Vec<VpBits> = []
     for _ in 0u64..(1u64<<partitions) { parts.push(VpBits {}) }
     let filters = Vec.filled(w*h,player.VpFilter {})
@@ -55,8 +56,8 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
             let top = modes[col]
             let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut trials[col],key,steps)
             let tokens = trials[col].tokens
-            vp_mode_code(mut header,key,pos,mut mode,top,left,corner,tokens.mask == 0)
-            vp_tokens(mut parts[part],tokens,mode.mode != 4,mut side,mut contexts[col])
+            vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
+            vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
             filters[row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
             corner = top
             left = mode
@@ -78,16 +79,20 @@ pub fn Vp8.picture(mut e: Vp8, pixels: [u8], cancelled: () -> bool)
     let drain = std.num.max(256u64,v.bitrate*v.divisor/v.rate)
     let target = if key { 5*drain } else { drain }
     let q = if key { e.q-std.num.min(e.q/3,8u64) } else { e.q }
-    let bytes = vp_picture(mut e,pixels,key,refresh,q,cancelled)?
+    if key { e.model = VpModel {} }
+    let stats = VpStats {}
+    let bytes = vp_picture(mut e,pixels,key,refresh,q,mut stats,cancelled)?
     while q < 383 && (bytes.len()*8 > target*2 || e.buffer+bytes.len()*8 > v.bitrate*2) {
         let jump = std.num.clamp(bytes.len()*64/target,8u64,48u64)
         q = std.num.min(383u64,q+jump)
-        bytes = vp_picture(mut e,pixels,key,refresh,q,cancelled)?
+        stats = VpStats {}
+        bytes = vp_picture(mut e,pixels,key,refresh,q,mut stats,cancelled)?
     }
     let bits = bytes.len()*8
     e.buffer = e.buffer+bits-std.num.min(drain,e.buffer+bits)
     if e.buffer > v.bitrate*2 { fail .Limit }
     if !key {
+        e.model = vp_learn(stats)
         e.average = if e.average == 0 { bits } else { (e.average*3+bits)/4 }
         if e.buffer > v.bitrate || e.average*5 > drain*6 { e.q = std.num.min(383u64,q+3) }
         else if e.average*5 < drain*4 { e.q = std.num.max(4u64,q-std.num.min(q,2u64)) }

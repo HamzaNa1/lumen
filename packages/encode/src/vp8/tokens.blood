@@ -7,19 +7,20 @@ priv struct VpTokens {
 }
 
 @inline
-priv fn vp_category(mut b: VpBits, prob: [u8], magnitude: u64) {
-    vp_bit(mut b,prob[3],magnitude >= 5)
+priv fn vp_category(mut b: VpBits, prob: [u8], mut stats: [VpBin], magnitude: u64) {
+    vp_observe(mut b,prob[3],mut stats[3],magnitude >= 5)
     if magnitude < 5 {
-        vp_bit(mut b,prob[4],magnitude >= 3)
-        if magnitude >= 3 { vp_bit(mut b,prob[5],magnitude == 4) }
+        vp_observe(mut b,prob[4],mut stats[4],magnitude >= 3)
+        if magnitude >= 3 { vp_observe(mut b,prob[5],mut stats[5],magnitude == 4) }
         return
     }
     let cat = std.num.min(6u64,63-(magnitude-3).leading_zeros())
-    vp_bit(mut b,prob[6],cat > 2)
-    if cat <= 2 { vp_bit(mut b,prob[7],cat == 2) }
+    vp_observe(mut b,prob[6],mut stats[6],cat > 2)
+    if cat <= 2 { vp_observe(mut b,prob[7],mut stats[7],cat == 2) }
     else {
-        vp_bit(mut b,prob[8],cat > 4)
-        vp_bit(mut b,prob[if cat <= 4 { 9u64 } else { 10u64 }],cat&1 == 0)
+        vp_observe(mut b,prob[8],mut stats[8],cat > 4)
+        let node = if cat <= 4 { 9u64 } else { 10u64 }
+        vp_observe(mut b,prob[node],mut stats[node],cat&1 == 0)
     }
     let first = cat*(cat-1)/2
     let bits = if cat == 6 { 11u64 } else { cat }
@@ -28,34 +29,34 @@ priv fn vp_category(mut b: VpBits, prob: [u8], magnitude: u64) {
 }
 
 @inline
-priv fn vp_coefficients(mut b: VpBits, kind: u64, ctx: u8, values: [i16], last: u8) {
+priv fn vp_coefficients(mut b: VpBits, kind: u64, ctx: u8, model: VpModel, mut counts: VpStats, values: [i16], last: u8) {
     let first = set(kind == 0)
     let prev = ctx.to_u64()
     for i in first..16 {
         let base = ((kind*8+player.VP8_BAND[i])*3+prev)*11
-        let p = player.VP8_TOKEN[base..]
+        let p = model.tokens[base..]
         if i == first || prev != 0 {
-            vp_bit(mut b,p[0],i < last.to_u64())
+            vp_observe(mut b,p[0],mut counts.tokens[base],i < last.to_u64())
             if i >= last.to_u64() { break }
         }
         let v = values[i]
-        vp_bit(mut b,p[1],v != 0)
+        vp_observe(mut b,p[1],mut counts.tokens[base+1],v != 0)
         if v == 0 { prev = 0; continue }
         let mag = v.to_i64().unsigned_abs()
-        vp_bit(mut b,p[2],mag != 1)
-        if mag > 1 { vp_category(mut b,p,mag) }
+        vp_observe(mut b,p[2],mut counts.tokens[base+2],mag != 1)
+        if mag > 1 { vp_category(mut b,p,mut counts.tokens[base..],mag) }
         vp_bit(mut b,128,v < 0)
         prev = if mag == 1 { 1 } else { 2 }
     }
 }
 
-priv fn vp_tokens(mut b: VpBits, block: VpTokens, second: bool, mut left: [u8;9], mut top: [u8;9]) {
+priv fn vp_tokens(mut b: VpBits, model: VpModel, mut counts: VpStats, block: VpTokens, second: bool, mut left: [u8;9], mut top: [u8;9]) {
     if block.mask == 0 {
         for i in 0u64..(if second {9u64} else {8u64}) { left[i] = 0; top[i] = 0 }
         return
     }
     if second {
-        vp_coefficients(mut b,1,left[8]+top[8],block.values[24],block.end[24])
+        vp_coefficients(mut b,1,left[8]+top[8],model,mut counts,block.values[24],block.end[24])
         left[8] = set(block.end[24] != 0).to_u8()
         top[8] = left[8]
     }
@@ -64,7 +65,7 @@ priv fn vp_tokens(mut b: VpBits, block: VpTokens, second: bool, mut left: [u8;9]
         let y = if i < 16 { i/4 } else { base+(i%4)/2 }
         let x = if i < 16 { i%4 } else { base+i%2 }
         let kind = if i >= 16 { 2u64 } else if second { 0u64 } else { 3u64 }
-        vp_coefficients(mut b,kind,left[y]+top[x],block.values[i],block.end[i])
+        vp_coefficients(mut b,kind,left[y]+top[x],model,mut counts,block.values[i],block.end[i])
         left[y] = set(block.end[i] != 0).to_u8()
         top[x] = left[y]
     }

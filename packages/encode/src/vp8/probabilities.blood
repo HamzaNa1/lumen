@@ -1,0 +1,55 @@
+namespace encode
+
+@derive(Copy)
+priv struct VpBin {
+    count: u32 = 0
+    zero: u32 = 0
+}
+
+priv struct VpModel {
+    tokens: [u8;1056] = player.VP8_TOKEN
+    mv: [u8;38] = player.VP8_MV
+    skip: u8 = 150
+    intra: u8 = 14
+    last: u8 = 224
+}
+
+priv struct VpStats {
+    tokens: [VpBin;1056] = [VpBin {};1056]
+    mv: [VpBin;38] = [VpBin {};38]
+    skip: VpBin = VpBin {}
+    intra: VpBin = VpBin {}
+    last: VpBin = VpBin {}
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_observe(mut b: VpBits, p: u8, mut bin: VpBin, value: bool) {
+    bin.count += 1
+    if !value { bin.zero += 1 }
+    vp_bit(mut b,p,value)
+}
+
+priv fn probability(bin: VpBin, default: u8) -> u8 {
+    if bin.count < 8 { return default }
+    let count = bin.count.to_u64()
+    std.num.clamp((bin.zero.to_u64()*256+count/2)/count,1u64,255u64).to_u8()
+}
+
+priv fn vp_update(bin: VpBin, default: u8, update: u8, motion: bool) -> u8 {
+    if bin.count < 24 { return default }
+    let p = probability(bin,default)
+    if motion && p > 1 { p &= 254 }
+    if p == default { return p }
+    let gain = bin.zero.to_f64()*(p.to_f64()/default.to_f64()).log2()+
+        (bin.count-bin.zero).to_f64()*((256.0-p.to_f64())/(256.0-default.to_f64())).log2()
+    let cost = 8.0+(update.to_f64()/(256.0-update.to_f64())).log2()
+    if gain > cost+2.0 { p } else { default }
+}
+
+priv fn vp_learn(stats: VpStats) -> VpModel {
+    let model = VpModel { skip:probability(stats.skip,150),intra:probability(stats.intra,14),last:probability(stats.last,224) }
+    for i in 0u64..1056 { model.tokens[i] = vp_update(stats.tokens[i],player.VP8_TOKEN[i],player.VP8_UPDATE[i],false) }
+    for i in 0u64..38 { model.mv[i] = vp_update(stats.mv[i],player.VP8_MV[i],player.VP8_MV_UPDATE[i],true) }
+    model
+}

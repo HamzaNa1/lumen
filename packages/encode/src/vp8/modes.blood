@@ -42,32 +42,32 @@ priv fn vp_intra_code(mut b: VpBits, m: player.VpMode, top: player.VpMode, left:
     for k in 0u64..std.num.min(3u64,m.chroma+1) { vp_bit(mut b,uv[k],m.chroma > k) }
 }
 
-priv fn vp_component_code(mut b: VpBits, p: [u8], value: i32) {
+priv fn vp_component_code(mut b: VpBits, p: [u8], mut counts: [VpBin], value: i32) {
     let v = value.to_i64().unsigned_abs()/2
-    vp_bit(mut b,p[0],v >= 8)
+    vp_observe(mut b,p[0],mut counts[0],v >= 8)
     if v < 8 {
         let a = v>>2
         let mid = (v>>1)&1
-        vp_bit(mut b,p[2],a != 0)
-        vp_bit(mut b,p[3+3*a],mid != 0)
-        vp_bit(mut b,p[4+3*a+mid],v&1 != 0)
+        vp_observe(mut b,p[2],mut counts[2],a != 0)
+        vp_observe(mut b,p[3+3*a],mut counts[3+3*a],mid != 0)
+        vp_observe(mut b,p[4+3*a+mid],mut counts[4+3*a+mid],v&1 != 0)
     } else {
-        for k in 0u64..3 { vp_bit(mut b,p[9+k],(v>>k)&1 != 0) }
-        for k in 0u64..6 { vp_bit(mut b,p[18-k],(v>>(9-k))&1 != 0) }
-        if v >= 16 { vp_bit(mut b,p[12],v&8 != 0) }
+        for k in 0u64..3 { vp_observe(mut b,p[9+k],mut counts[9+k],(v>>k)&1 != 0) }
+        for k in 0u64..6 { vp_observe(mut b,p[18-k],mut counts[18-k],(v>>(9-k))&1 != 0) }
+        if v >= 16 { vp_observe(mut b,p[12],mut counts[12],v&8 != 0) }
     }
-    if v != 0 { vp_bit(mut b,p[1],value < 0) }
+    if v != 0 { vp_observe(mut b,p[1],mut counts[1],value < 0) }
 }
 
-priv fn vp_mode_code(mut b: VpBits, key: bool, pos: player.VpPos, mut m: player.VpMode,
+priv fn vp_mode_code(mut b: VpBits, model: VpModel, mut stats: VpStats, key: bool, pos: player.VpPos, mut m: player.VpMode,
     top: player.VpMode, left: player.VpMode, corner: player.VpMode, skip: bool) {
-    vp_bit(mut b,VP_SKIP_PROB,skip)
-    if !key { vp_bit(mut b,VP_INTRA_PROB,m.reference != 0) }
+    vp_observe(mut b,model.skip,mut stats.skip,skip)
+    if !key { vp_observe(mut b,model.intra,mut stats.intra,m.reference != 0) }
     if m.reference == 0 {
         vp_intra_code(mut b,m,top,left,key)
         return
     }
-    vp_bit(mut b,VP_LAST_PROB,m.reference != 1)
+    vp_observe(mut b,model.last,mut stats.last,m.reference != 1)
     if m.reference == 2 { vp_bit(mut b,245,false) }
     let ctx = player.vp_context(pos,top,left,corner,m.reference)
     m.mode = 3
@@ -76,7 +76,7 @@ priv fn vp_mode_code(mut b: VpBits, key: bool, pos: player.VpPos, mut m: player.
     }
     for i in 0u64..m.mode+1 { vp_bit(mut b,ctx.prob[i],i < m.mode) }
     if m.mode == 3 {
-        vp_component_code(mut b,player.VP8_MV,m.mv[0].y-ctx.best.y)
-        vp_component_code(mut b,player.VP8_MV[19..],m.mv[0].x-ctx.best.x)
+        vp_component_code(mut b,model.mv,mut stats.mv,m.mv[0].y-ctx.best.y)
+        vp_component_code(mut b,model.mv[19..],mut stats.mv[19..],m.mv[0].x-ctx.best.x)
     }
 }
