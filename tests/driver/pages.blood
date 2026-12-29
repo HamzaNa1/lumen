@@ -49,9 +49,11 @@ pub fn Driver.reload(mut d:Driver, p:Page) needs { std.sys.Clock } fails { wire.
 
 pub fn Driver.url(d:Driver, p:Page) -> str { wire.text(d.info(p.frame),"url") }
 
-pub fn Driver.screenshot(mut d:Driver, p:Page, path:str) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
-    let shot = d.call(p.id,"screenshot",r#"{"type":"png","scale":"css"}"#)?
-    let encoded = wire.text(shot,"binary")
+pub fn Driver.screenshot(mut d:Driver, p:Page, path:str, stable:bool=false) needs { std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    let shot = if stable {
+        d.call(p.id,"expectScreenshot",r#"{"isNot":false,"type":"png","scale":"css","threshold":0}"#)?
+    } else { d.call(p.id,"screenshot",r#"{"type":"png","scale":"css"}"#)? }
+    let encoded = wire.text(shot,if stable { "actual" } else { "binary" })
     if !encoded.starts_with("iVBOR") { fail wire.internal("Missing Playwright screenshot.") }
     let bytes = std.enc.base64_decode_vec(encoded,.Standard) ?? { fail wire.internal("Invalid Playwright screenshot.") }
     host.write(path,bytes)?

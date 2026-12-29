@@ -198,7 +198,7 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     d.reload(p)?
     open_settings(mut d,p,"Transcoding")?
     d.has_value(p,pw.label("CPU threads per job"),"3")?
-    d.screenshot(p,"${lab.config.artifacts}/transcoding-cpu.png")?
+    d.screenshot(p,"${lab.config.artifacts}/transcoding-cpu.png",true)?
     if host.linux() {
         choose(mut d,p,"Video encoder","NVIDIA NVENC")?
         d.enter(p,"GPU devices","0,1")?
@@ -209,7 +209,7 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
         open_settings(mut d,p,"Transcoding")?
         d.has_value(p,pw.label("GPU devices"),"0,1")?
         d.has_value(p,pw.label("Maximum jobs per GPU"),"3")?
-        d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png")?
+        d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png",true)?
         d.enter(p,"GPU devices","2")?
         d.key(p,"Escape")?
         open_settings(mut d,p,"Transcoding")?
