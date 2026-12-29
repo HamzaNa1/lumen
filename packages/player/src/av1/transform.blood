@@ -95,6 +95,122 @@ priv fn a1_dct8(mut v: [i64], bound: i64) {
     v[4] = std.num.clamp(a3-c4,-bound,bound-1)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn a1_dct16_lanes(mut lo: [simd<i16,8>;8], mut hi: [simd<i16,8>;8]) {
+    // Scale the odd half's 12-bit cosine weights by four, as in idct8_lanes.
+    let even = [lo[0],lo[2],lo[4],lo[6],hi[0],hi[2],hi[4],hi[6]]
+    idct8_lanes(mut even,true)
+    let t8 = dct_dot8(lo[1],hi[7],1604,-16304)
+    let t15 = dct_dot8(lo[1],hi[7],16304,1604)
+    let t9 = dct_dot8(hi[1],lo[7],12664,-10392)
+    let t14 = dct_dot8(hi[1],lo[7],10392,12664)
+    let t10 = dct_dot8(lo[5],hi[3],7724,-14448)
+    let t13 = dct_dot8(lo[5],hi[3],14448,7724)
+    let t11 = dct_dot8(hi[5],lo[3],15680,-4756)
+    let t12 = dct_dot8(hi[5],lo[3],4756,15680)
+    let u8 = t8+t9
+    let u9 = t8-t9
+    let u11 = t11+t10
+    let u10 = t11-t10
+    let u12 = t12+t13
+    let u13 = t12-t13
+    let u15 = t15+t14
+    let u14 = t15-t14
+    let r14 = dct_dot8(u14,u9,15136,6268)
+    let r9 = dct_dot8(u14,u9,6268,-15136)
+    let r13 = dct_dot8(u13,u10,6268,-15136)
+    let r10 = dct_dot8(u13,u10,-15136,-6268)
+    let w8 = u8+u11
+    let w11 = u8-u11
+    let w9 = r9+r10
+    let w10 = r9-r10
+    let w15 = u15+u12
+    let w12 = u15-u12
+    let w14 = r14+r13
+    let w13 = r14-r13
+    let o13 = dct_dot8(w13,w10,11584,11584)
+    let o10 = dct_dot8(w13,w10,11584,-11584)
+    let o12 = dct_dot8(w12,w11,11584,11584)
+    let o11 = dct_dot8(w12,w11,11584,-11584)
+    lo[0] = even[0]+w15
+    hi[7] = even[0]-w15
+    lo[1] = even[1]+w14
+    hi[6] = even[1]-w14
+    lo[2] = even[2]+o13
+    hi[5] = even[2]-o13
+    lo[3] = even[3]+o12
+    hi[4] = even[3]-o12
+    lo[4] = even[4]+o11
+    hi[3] = even[4]-o11
+    lo[5] = even[5]+o10
+    hi[2] = even[5]-o10
+    lo[6] = even[6]+w9
+    hi[1] = even[6]-w9
+    lo[7] = even[7]+w8
+    hi[0] = even[7]-w8
+}
+
+@overflow(wrap)
+priv fn a1_inverse16(mut dst: [i16], at: u64, pitch: u64, coeffs: [TransformCoeff], depth: i64) -> bool {
+    let matrix = [0i16;256]
+    let magnitude = 0i32
+    for e in coeffs {
+        magnitude += i32_abs(coeff_level(e))
+        let i = coeff_index(e)
+        matrix[(i&15)*16+(i>>4)] = coeff_level(e).to_i16()
+    }
+    // Each pass adds at most nine units of rounding to its input magnitude bound.
+    // After the row pass divides by four, even the busiest column fits in 16 bits.
+    if magnitude > 30000 {
+        if magnitude > 120000 { return false }
+        let sums = [0i32;16]
+        for e in coeffs { sums[coeff_index(e)>>4] += i32_abs(coeff_level(e)) }
+        for sum in sums { if sum > 30000 { return false } }
+    }
+    let zero = std.simd.i16x8.splat(0)
+    let a = [zero;8]
+    let b = [zero;8]
+    let c = [zero;8]
+    let d = [zero;8]
+    for i in 0u64..8 {
+        a[i] = std.simd.i16x8.load_slice(matrix,i*16)
+        b[i] = std.simd.i16x8.load_slice(matrix,i*16+128)
+        c[i] = std.simd.i16x8.load_slice(matrix,i*16+8)
+        d[i] = std.simd.i16x8.load_slice(matrix,i*16+136)
+    }
+    a1_dct16_lanes(mut a,mut b)
+    a1_dct16_lanes(mut c,mut d)
+    let two = std.simd.i16x8.splat(2)
+    for i in 0u64..8 {
+        a[i] = (a[i]+two)>>two
+        b[i] = (b[i]+two)>>two
+        c[i] = (c[i]+two)>>two
+        d[i] = (d[i]+two)>>two
+    }
+    transpose_samples(mut a)
+    transpose_samples(mut b)
+    transpose_samples(mut c)
+    transpose_samples(mut d)
+    a1_dct16_lanes(mut a,mut c)
+    a1_dct16_lanes(mut b,mut d)
+    let half = std.simd.i16x8.splat(8)
+    let shift = std.simd.i16x8.splat(4)
+    let top = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
+    for i in 0u64..8 {
+        let start = at+i*pitch
+        let sum_a = std.simd.i16x8.load_slice(dst,start)+((a[i]+half)>>shift)
+        std.simd.i16x8.store_slice(std.simd.i16x8.min(top,std.simd.i16x8.max(zero,sum_a)),mut dst,start)
+        let sum_b = std.simd.i16x8.load_slice(dst,start+8)+((b[i]+half)>>shift)
+        std.simd.i16x8.store_slice(std.simd.i16x8.min(top,std.simd.i16x8.max(zero,sum_b)),mut dst,start+8)
+        let sum_c = std.simd.i16x8.load_slice(dst,start+8*pitch)+((c[i]+half)>>shift)
+        std.simd.i16x8.store_slice(std.simd.i16x8.min(top,std.simd.i16x8.max(zero,sum_c)),mut dst,start+8*pitch)
+        let sum_d = std.simd.i16x8.load_slice(dst,start+8*pitch+8)+((d[i]+half)>>shift)
+        std.simd.i16x8.store_slice(std.simd.i16x8.min(top,std.simd.i16x8.max(zero,sum_d)),mut dst,start+8*pitch+8)
+    }
+    true
+}
+
 @inline
 @overflow(wrap)
 priv fn a1_dct16(mut v: [i64], bound: i64) {

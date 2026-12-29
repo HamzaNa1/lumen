@@ -77,12 +77,17 @@ priv fn a1_run_pending_tx(mut pixels: [i16], info: VideoPlane, origin: u64, tx_j
     let eob = tx_job.eob.to_u64()
     let start = tx_job.start.to_u64()
     let count = tx_job.count.to_u64()
-    if tx == 1 && kind == 0 && eob > 1 && !lossless {
+    if (tx == 1 || tx == 2) && kind == 0 && eob > 1 && !lossless {
         let x = tx_job.x.to_u64()
         let y = tx_job.y.to_u64()
-        let at = info.offset+y*info.stride+x-origin
-        if x+8 <= info.stride && y+8 <= info.rows &&
-            inverse_dct8(mut pixels,at,info.stride,coeffs[start..start+count],depth,true) { return }
+        let side = 4u64<<tx
+        if x+side <= info.stride && y+side <= info.rows {
+            let at = info.offset+y*info.stride+x-origin
+            let block = coeffs[start..start+count]
+            if tx == 1 {
+                if inverse_dct8(mut pixels,at,info.stride,block,depth,true) { return }
+            } else if a1_inverse16(mut pixels,at,info.stride,block,depth) { return }
+        }
     }
     if eob == 1 && kind == 0 && !lossless {
         buf[0] = if count > 0 { coeff_level(coeffs[start]).to_i64() } else { 0i64 }

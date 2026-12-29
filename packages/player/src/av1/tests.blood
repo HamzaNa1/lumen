@@ -222,3 +222,27 @@ test "AV1 transform and end-of-block shortcuts preserve arithmetic and adaptive 
         for i in 0u64..plain.cdf.len() { assert plain.cdf[i] == fast.cdf[i] }
     }
 }
+
+test "AV1 16x16 residuals match scalar reconstruction through both passes and clipping" {
+    let info = VideoPlane { stride: 24, rows: 18 }
+    let buf: Vec<i64> = []
+    for depth in [8i64,10,12] {
+        let peak = (1i64<<depth)-1
+        for amplitude in [65i64,375,1350,30000,30001] {
+            let prediction = Vec.from_fn(432,|i| ((i.to_i64()*173+83)&peak).to_i16())
+            let pixels = prediction.clone()
+            let dense = [0i64;256]
+            let sparse: Vec<TransformCoeff> = []
+            for i in 0u64..256 {
+                if amplitude >= 30000 && i != 219 { continue }
+                let v = if amplitude >= 30000 { amplitude } else { (i.to_i64()*47+29)%(amplitude*2+1)-amplitude }
+                dense[i] = v
+                if v != 0 { sparse.push(transform_coeff(i,v)) }
+            }
+            let job = A1PendingTx { x: 3, y: 1, plane: 0, tx: 2, kind: 0, eob: 256, start: 0, count: sparse.len().to_u16() }
+            a1_run_pending_tx(mut pixels,info,0,job,sparse,depth,mut buf)
+            a1_reconstruct(mut prediction,info,0,3,1,2,0,mut dense,256,false,depth)
+            for i in 0u64..pixels.len() { assert pixels[i] == prediction[i] }
+        }
+    }
+}
