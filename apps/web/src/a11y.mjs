@@ -779,6 +779,41 @@ function renderWorkspaceShell(s, dispatch, vpWidth, focusAfter) {
   return shell
 }
 
+function updateHealthPage(page, s) {
+  const h = s.adminHealth || {}
+  const validHealth = Array.isArray(h.folders) && !s.healthError
+  page.querySelector('[data-health-refresh]').disabled = !!s.healthBusy
+  page.querySelector('[data-health-jobs]').hidden = !validHealth
+  const details = page.querySelector('[data-health-details]')
+  details.replaceChildren()
+  if (!validHealth) {
+    if (s.healthError || Object.keys(h).length > 0) {
+      details.appendChild(el('div', { role: 'status', text: 'Server health unavailable' }))
+    }
+  } else {
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Library folders' }, h.folders.map(f => {
+      const status = !f.enabled ? 'Disabled' : f.isAvailable ? 'Available' : fmtRootReason(f.unavailableReason)
+      return el('div', { className: 'folder-row' }, [
+        el('span', { text: f.library || f.libraryName || '' }),
+        el('span', { text: f.path || '' }),
+        el('span', { text: status }),
+      ])
+    })))
+    const sessions = h.playback || h.activePlayback || []
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
+      ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
+      : [el('p', { text: 'No active playback sessions.' })]))
+    const devices = h.devices || h.connectedDevices || []
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
+      ? devices.map(device => el('div', {}, [
+          el('strong', { text: device.device || device.deviceName }),
+          el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
+          el('span', { text: 'Connected' }),
+        ]))
+      : [el('p', { text: 'No devices connected.' })]))
+  }
+}
+
 function renderWorkspacePage(s, dispatch, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
@@ -1011,38 +1046,11 @@ function renderWorkspacePage(s, dispatch, focusAfter) {
     } else if (s.path === '/admin/health') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Server health' }),
-        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { disabled: !!s.healthBusy }),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { 'data-health-refresh': '' }),
       ]))
-      page.appendChild(link('View job log', '/admin/jobs', dispatch))
-      const h = s.adminHealth || {}
-      const validHealth = Array.isArray(h.folders) && !s.healthError
-      if (!validHealth) {
-        if (s.healthError || Object.keys(h).length > 0) {
-          page.appendChild(el('div', { role: 'status', text: 'Server health unavailable' }))
-        }
-      } else {
-        const folders = h.folders || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Library folders' }, folders.map(f => {
-          const status = !f.enabled ? 'Disabled' : f.isAvailable ? 'Available' : fmtRootReason(f.unavailableReason)
-          return el('div', { className: 'folder-row' }, [
-            el('span', { text: f.library || f.libraryName || '' }),
-            el('span', { text: f.path || '' }),
-            el('span', { text: status }),
-          ])
-        })))
-        const sessions = h.playback || h.activePlayback || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
-          ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
-          : [el('p', { text: 'No active playback sessions.' })]))
-        const devices = h.devices || h.connectedDevices || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
-          ? devices.map(device => el('div', {}, [
-              el('strong', { text: device.device || device.deviceName }),
-              el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
-              el('span', { text: 'Connected' }),
-            ]))
-          : [el('p', { text: 'No devices connected.' })]))
-      }
+      page.appendChild(link('View job log', '/admin/jobs', dispatch, { 'data-health-jobs': '' }))
+      page.appendChild(el('div', { 'data-health-details': '' }))
+      updateHealthPage(page, s)
     } else if (s.path === '/admin/jobs') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Job log' }),
@@ -1662,6 +1670,11 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function tryPatchPageInPlace(state, vpWidth) {
     if (mode !== 'workspace') return false
+    if (state.admin && state.path === '/admin/health') {
+      // A periodic refresh can finish while the job log link is pressed.
+      updateHealthPage(semanticBase.querySelector('main.page'), state)
+      return true
+    }
     const home = state.path === '/'
     if (!home && state.path !== '/search' && state.section !== 'library') return false
     const items = state.listing?.items || []

@@ -278,7 +278,16 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.activate(p,"Refresh")?
     d.visible(p,active)?
     d.lacks(p,active,"Film")?
-    d.click(p,pw.link("View job log"))?
+    d.routes(p,[pw.Rule {exact:health.clone(),count:1}])?
+    d.activate(p,"Refresh")?
+    let update = d.hold_request(p,"")?
+    d.enabled(p,pw.button("Refresh"),false)?
+    d.hover(p,pw.link("View job log"))?
+    d.mouse_down(p)?
+    d.release(update)?
+    d.enabled(p,pw.button("Refresh"),true)?
+    d.mouse_up(p)?
+    d.visible(p,pw.role("heading","Job log"))?
     let all = pw.role("tab","All 1")
     let failed = pw.role("tab","Failed 0")
     let run = pw.first(".job-run-toggle")
