@@ -103,26 +103,42 @@ priv fn satd4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u64
 
 @inline(always)
 @overflow(wrap)
-priv fn quant(q: Quantizer, value: i32, index: u64, dc: bool) -> i16 {
-    let abs = if value < 0 { -value } else { value }
-    let val = if dc { (abs*q.factors[index]+q.bias*2)>>(q.shift+1) }
-        else { (abs*q.factors[index]+q.bias)>>q.shift }
-    (if value < 0 { -val } else { val }).to_i16()
+priv fn quant_dc(q: Quantizer, value: i32) -> i16 {
+    let magnitude = if value < 0 { -value } else { value }
+    let level = (magnitude*q.factors[0]+q.bias*2)>>(q.shift+1)
+    (if value < 0 { -level } else { level }).to_i16()
 }
 
 @overflow(wrap)
 priv fn transform4(original: [i16], pred: [i16], at: u64, stride: u64, q: Quantizer,
     separate: bool, mut coded: [i16;16], mut dc: i32) -> u8 {
     let delta = error4(original,at,stride,pred,at,stride)
-    let m = square4(integer_dct(transpose4(integer_dct(transpose4(delta)))))
-    dc = m[0]
-    let start = if separate { 1u64 } else { 0u64 }
+    let zero = std.simd.i32x4.splat(0)
+    if !std.simd.boolx4.any((delta[0]|delta[1]|delta[2]|delta[3]) != zero) {
+        dc = 0
+        coded = [0i16;16]
+        return 0
+    }
+    let rows = integer_dct(transpose4(integer_dct(transpose4(delta))))
+    dc = std.simd.i32x4.to_array(rows[0])[0]
+    let factors = q.factors
+    let scale = [std.simd.i32x4.from_array([factors[0],factors[1],factors[0],factors[1]]),
+        std.simd.i32x4.from_array([factors[1],factors[2],factors[1],factors[2]])]
+    let bias = std.simd.i32x4.splat(q.bias)
+    let shift = std.simd.i32x4.splat(q.shift)
+    for i in 0u64..4 {
+        let v = rows[i]
+        let sign = v>>std.simd.i32x4.splat(31)
+        let levels = (std.simd.i32x4.max(v,zero-v)*scale[i&1]+bias)>>shift
+        rows[i] = (levels^sign)-sign
+    }
+    let m = square4(rows)
+    if separate { m[0] = 0 }
     let count = 0u8
-    for i in start..16 {
-        let j = player.SCAN4[i].to_u64()
-        let x = quant(q,m[j],(j&1)+((j>>2)&1),false)
-        coded[i] = x
-        if x != 0 { count += 1 }
+    for i in 0u64..16 {
+        let v = m[player.SCAN4[i].to_u64()]
+        coded[i] = v.to_i16()
+        if v != 0 { count += 1 }
     }
     count
 }
@@ -149,7 +165,7 @@ priv fn dc_transform(mut dc: [i32;16], q: Quantizer, luma: bool, mut coded: [i16
     let n = if luma { 16u64 } else { 4u64 }
     for i in 0u64..n {
         let j = if luma { player.SCAN4[i].to_u64() } else { i }
-        let v = quant(q,if luma { (t[j]+1)>>1 } else { t[j] },0,true)
+        let v = quant_dc(q,if luma { (t[j]+1)>>1 } else { t[j] })
         coded[i] = v
         t[j] = v.to_i32()
         if v != 0 { count += 1 }
