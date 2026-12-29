@@ -121,6 +121,15 @@ priv fn scale_rows(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, m
     }
 }
 
+@inline(always)
+priv fn narrow16(v: simd<i16,16>) -> simd<u8,16> {
+    let b = std.simd.i16x16.to_array(std.simd.i16x16.min(std.simd.i16x16.max(v,
+        std.simd.i16x16.splat(0)),std.simd.i16x16.splat(255)))
+    std.simd.u8x16.from_array([
+        b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8(),
+        b[8].to_u8(),b[9].to_u8(),b[10].to_u8(),b[11].to_u8(),b[12].to_u8(),b[13].to_u8(),b[14].to_u8(),b[15].to_u8()])
+}
+
 priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad: bool, threads: u64,
     mut dst: [u8]) needs { std.tasks.Tasks } {
     let p = src.planes[channel]
@@ -130,7 +139,12 @@ priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad:
             if !src.bytes.is_empty() && src.wide.is_empty() {
                 let _ = std.slice.copy_from(mut dst[y*w..y*w+p.width],src.bytes[at..at+p.width])
             } else {
-                for x in 0u64..p.width { dst[y*w+x] = sample8(src,at+x).to_u8() }
+                let x = 0u64
+                while x+16 <= p.width {
+                    std.simd.u8x16.store(narrow16(vertical16(src,at+x)),mut dst,y*w+x)
+                    x += 16
+                }
+                for tail in x..p.width { dst[y*w+tail] = sample8(src,at+tail).to_u8() }
             }
             if w > p.width { dst[y*w+p.width] = dst[y*w+p.width-1] }
         }
