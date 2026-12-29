@@ -409,36 +409,55 @@ priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool, window: Packet
     }
 }
 
-priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
+priv fn track_kind(handler: [u8]) -> Option<Kind> fails { Error } {
+    if handler.len() < 12 { fail .Truncated }
+    let code = std.bytes.load_u32_be(handler,8)
+    if code == tag("vide") { .Some(.Video) }
+    else if code == tag("soun") { .Some(.Audio) }
+    else if code == tag("sbtl") || code == tag("subt") || code == tag("text") { .Some(.Subtitle) }
+    else { .None }
+}
+
+priv fn wanted_track(m: Movie, kind: Kind) -> bool {
+    let .Some(selected) = m.selected else { return true }
+    let wanted = match kind {
+        .Video => if selected.video { 1u64 } else { 0u64 }
+        .Audio => selected.audio
+        .Subtitle => selected.subtitle
+    }
+    let number = 1u64
+    for old in m.tracks { if old.kind == kind { number += 1 } }
+    wanted == number
+}
+
+priv fn track_header(m: Movie, kind: Kind, ordinal: i64, tk: [u8]) -> Track fails { Error } {
+    if m.tracks.len() >= MAX_TRACKS { fail .Limit }
+    if tk.len() < 16 { fail .Truncated }
+    let at = if tk[0] == 1 { 20u64 } else { 12u64 }
+    if tk.len() < at+4 { fail .Truncated }
+    let track = Track { kind,id:std.bytes.load_u32_be(tk,at).to_u64(),codec:"" }
+    track.metadata.ordinal = ordinal
+    track.metadata.selected = tk[3]&1 != 0
+    if track.id == 0 { fail .Malformed }
+    for old in m.tracks { if old.id == track.id { fail .Malformed } }
+    track
+}
+
+priv fn read_mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let media = child(trak,"mdia")?
     let handler = full(media,"hdlr",12)?
     let ordinal = m.ordinal.to_i64()
     m.ordinal += 1
-    let code = std.bytes.load_u32_be(handler,8)
-    let kind: Kind = if code == tag("vide") { .Video } else if code == tag("soun") { .Audio }
-        else if code == tag("sbtl") || code == tag("subt") || code == tag("text") { .Subtitle } else { return }
-    if m.tracks.len() >= MAX_TRACKS { fail .Limit }
+    let .Some(kind) = track_kind(handler)? else { return }
     let tk = full(trak,"tkhd",16)?
-    let at = if tk[0] == 1 { 20u64 } else { 12u64 }
-    if tk.len() < at+4 { fail .Truncated }
+    let track = track_header(m,kind,ordinal,tk)?
+    if !wanted_track(m,kind) { m.tracks.push(move track); return }
     let mdhd = full(media,"mdhd",20)?
     let (rate,duration) = scaled(mdhd)?
     let start = edit_start(child(trak,"edts")?,scale,rate)?
-    let track = Track { kind, id: std.bytes.load_u32_be(tk,at).to_u64(), scale: rate, start, codec: "" }
-    track.metadata.ordinal = ordinal
-    track.metadata.selected = tk[3]&1 != 0
-    if track.id == 0 || !start.is_finite() || start.abs() > 31536000.0 { fail .Malformed }
-    for old in m.tracks { if old.id == track.id { fail .Malformed } }
-    if m.selected is .Some(selected) {
-        let wanted = match kind {
-            .Video => if selected.video { 1u64 } else { 0u64 }
-            .Audio => selected.audio
-            .Subtitle => selected.subtitle
-        }
-        let number = 1u64
-        for old in m.tracks { if old.kind == kind { number += 1 } }
-        if wanted != number { m.tracks.push(move track); return }
-    }
+    if !start.is_finite() || start.abs() > 31536000.0 { fail .Malformed }
+    track.scale = rate
+    track.start = start
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     if kind == .Video { track_matrix(mut track,tk) }
@@ -510,7 +529,7 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
         let at = 0u64
         while at < moov.len() {
             let entry = atom(moov[at..],moov.len()-at)?
-            if entry.kind == tag("trak") { m.mp4_track(moov[at+entry.head..at+entry.size],scale)? }
+            if entry.kind == tag("trak") { read_mp4_track(mut m,moov[at+entry.head..at+entry.size],scale)? }
             at += entry.size
         }
         if m.headers && extensions.is_empty() {

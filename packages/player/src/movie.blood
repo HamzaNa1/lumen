@@ -157,27 +157,29 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
         .Unknown => fail .Unsupported
     }
-    if complete {
-        if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = (movie.headers || movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
-        let lone_audio = movie.tracks.len() == 1
-        for t in mut movie.tracks {
-            if !movie.headers && !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
-                let last = t.samples.len()-1
-                t.samples[last].duration += t.delay*0.5
-                if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
-            }
-            if !movie.headers { t.build_order() }
-            if movie.headers && !declared && t.kind == .Video {
-                for sample in t.samples { movie.duration = std.num.max(movie.duration,sample.pts+sample.duration) }
-            } else if !t.samples.is_empty() && !declared {
-                let last = t.samples[t.decode_index(t.samples.len()-1)]
-                movie.duration = std.num.max(movie.duration, last.pts + last.duration)
-            }
-        }
-        if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
-    }
+    if complete { finish_index(mut movie)? }
     complete
+}
+
+priv fn finish_index(mut movie: Movie) fails { Error } {
+    if movie.tracks.is_empty() { fail .Unsupported }
+    let declared = (movie.headers || movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
+    let lone_audio = movie.tracks.len() == 1
+    for t in mut movie.tracks {
+        if !movie.headers && !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
+            let last = t.samples.len()-1
+            t.samples[last].duration += t.delay*0.5
+            if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
+        }
+        if !movie.headers { t.build_order() }
+        if movie.headers && !declared && t.kind == .Video {
+            for sample in t.samples { movie.duration = std.num.max(movie.duration,sample.pts+sample.duration) }
+        } else if !t.samples.is_empty() && !declared {
+            let last = t.samples[t.decode_index(t.samples.len()-1)]
+            movie.duration = std.num.max(movie.duration, last.pts + last.duration)
+        }
+    }
+    if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
 }
 
 pub fn index(data: [u8]) -> Movie fails { Error } {

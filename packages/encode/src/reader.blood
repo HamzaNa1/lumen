@@ -26,9 +26,22 @@ pub fn Reader.fetch(mut reader: Reader, at: u64, need: u64, ahead: u64,
     reader.page.view_range(at-reader.start,reader.page.len())
 }
 
+priv fn Reader.block(mut reader: Reader, at: u64, n: u64, load: (u64,u64) -> std.bytes.Bytes,
+    cancelled: () -> bool) -> std.bytes.Bytes fails { player.Error } {
+    let _ = reader.fetch(at,n,256,load,cancelled)?
+    if at == reader.start && n == reader.page.len() { return std.mem.replace(mut reader.page,std.bytes.Bytes.new()) }
+    std.bytes.Bytes.from_vec(reader.page.view_range(at-reader.start,at-reader.start+n).to_vec())
+}
+
+priv fn read_interval(mut reader: Reader, mut movie: player.Movie,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool fails { player.Error } {
+    movie.read_interval(|at,n| { try reader.block(at,n,load,cancelled) })?
+}
+
 pub fn Reader.index(mut reader: Reader, mut movie: player.Movie,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
     loop {
+        if movie.needed >= 8192 && read_interval(mut reader,mut movie,load,cancelled)? { break }
         let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { reader.ahead },load,cancelled)?
         if movie.feed(data)? { break }
     }
@@ -80,6 +93,10 @@ test "header probe enforces a read budget and skips media data" {
         assert info.streams[0].video.profile == "High" && info.streams[0].video.fps == 24.0
         assert info.streams[0].video.refs == 4 && info.streams[0].bitrate > 0
         assert info.streams[1].rate == 48000 && info.streams[1].selected
+        let piece = player.Movie.interval(file.len(),player.Selection { seconds:12.0,audio:0 },16.0)
+        let reader = Reader { size:file.len(),limit:12288 }
+        reader.index(mut piece,|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)?
+        assert !piece.tracks[0].samples.is_empty() && piece.tracks[1].samples.is_empty()
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false,128)) is .Err(.Limit)
         for (name,stream,bitrate) in [("sweep.mp3",0u64,128124u64),("playback-dts.mkv",1,768000),

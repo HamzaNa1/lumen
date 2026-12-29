@@ -1,0 +1,85 @@
+namespace player
+
+@derive(Copy)
+priv struct FileAtom {
+    kind: u32
+    start: u64
+    end: u64
+}
+
+priv fn loaded(move result: Result<std.bytes.Bytes,Error>) -> std.bytes.Bytes fails { Error } {
+    match move result { .Ok(bytes) => move bytes, .Err(e) => fail e }
+}
+
+priv fn file_atom(at: u64, end: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> FileAtom fails { Error } {
+    if at > end || end-at < 8 { fail .Truncated }
+    let bytes = loaded(load(at,std.num.min(16u64,end-at)))?
+    let box = atom(bytes.view_of(),end-at)?
+    FileAtom { kind:box.kind,start:at+box.head,end:at+box.size }
+}
+
+priv fn FileAtom.child(box: FileAtom, name: str, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> FileAtom fails { Error } {
+    let pos = box.start
+    let kind = tag(name)
+    for _ in 0u64..1024 {
+        if pos == box.end { fail .Malformed }
+        let entry = file_atom(pos,box.end,load)?
+        if entry.kind == kind { return entry }
+        pos = entry.end
+    }
+    fail .Limit
+}
+
+priv fn FileAtom.prefix(box: FileAtom, length: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> std.bytes.Bytes fails { Error } {
+    let n = std.num.min(length,box.end-box.start)
+    if n == 0 { fail .Truncated }
+    let bytes = loaded(load(box.start,n))?
+    if bytes.len() != n { fail .Truncated }
+    bytes
+}
+
+// Interleaved movies can have millions of offsets per track. Only the selected track needs a sample table.
+pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> bool fails { Error } {
+    if m.format != .Mp4 || m.needed < 8192 || m.needed > MAX_INDEX_BYTES || m.selected.is_none() ||
+        !m.tracks.is_empty() || m.offset > m.size || m.needed > m.size-m.offset { return false }
+    let box = file_atom(m.offset,m.offset+m.needed,load)?
+    if box.kind != tag("moov") { return false }
+    let tracks: Vec<FileAtom> = []
+    let scale = 0u64
+    let duration = 0.0
+    let pos = box.start
+    for _ in 0u64..1024 {
+        if pos == box.end { break }
+        let entry = file_atom(pos,box.end,load)?
+        if entry.kind == tag("mvex") { return false }
+        if entry.kind == tag("mvhd") {
+            let header = entry.prefix(32,load)?
+            let (clock,span) = scaled(header.view_of())?
+            scale = clock
+            duration = span
+        } else if entry.kind == tag("trak") {
+            if tracks.len() == MAX_TRACKS { fail .Limit }
+            tracks.push(entry)
+        }
+        pos = entry.end
+    }
+    if pos != box.end { fail .Limit }
+    if duration <= 0.0 || tracks.len() < 2 { return false }
+    m.duration = duration
+    for track in tracks {
+        let media = track.child("mdia",load)?
+        let handler = media.child("hdlr",load)?.prefix(12,load)?
+        let .Some(kind) = track_kind(handler.view_of())? else { m.ordinal += 1; continue }
+        if wanted_track(m,kind) {
+            let body = track.prefix(MAX_INDEX_BYTES,load)?
+            read_mp4_track(mut m,body.view_of(),scale)?
+        } else {
+            let tk = track.child("tkhd",load)?.prefix(24,load)?
+            let stub = track_header(m,kind,m.ordinal.to_i64(),tk.view_of())?
+            m.tracks.push(move stub)
+            m.ordinal += 1
+        }
+    }
+    finish_index(mut m)?
+    true
+}
