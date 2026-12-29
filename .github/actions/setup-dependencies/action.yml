@@ -14,6 +14,15 @@ runs:
       if: inputs.legacy == 'true'
       with:
         bun-version: 1.4.5
+    - name: Reuse checked native source archives
+      if: runner.os == 'Linux' && github.event_name == 'pull_request'
+      uses: actions/cache@v4
+      with:
+        path: |
+          packages/net/out/civetweb-*.tar.gz
+          apps/server/out/libva-*.tar.gz
+          apps/server/out/nvEncodeAPI.h
+        key: lumen-native-sources-${{ hashFiles('scripts/dependencies.blood') }}
     - name: Reuse Linux build packages across pull request jobs
       if: runner.os == 'Linux' && github.event_name == 'pull_request'
       uses: actions/cache@v4

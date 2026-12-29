@@ -28,6 +28,9 @@ jobs:
           CI_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: out/lumen-build changes
+      - name: Populate the source cache before the test jobs start
+        if: github.event_name == 'pull_request' && steps.changes.outputs.tests == 'true'
+        run: out/lumen-build http
   quality:
     name: Quality
     runs-on: ubuntu-24.04
