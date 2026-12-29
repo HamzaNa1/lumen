@@ -15,23 +15,21 @@ priv fn measure_conversion(clip: str, mode: str, threads: u64)
     let mux = encode.Progressive.open(size,settings,|at,n| {
         server.media_range(fd,at,n)
     },|| false) ?? { fail wire.internal("Cannot open $mode") }
-    let first = 0u64
-    let out = std.bytes.Bytes.new()
+    let result = Measurement {}
     loop {
         let next = mux.next(|at,n| { server.media_range(fd,at,n) },|| false)
-            ?? { fail wire.internal("Conversion failed for $mode after ${out.len()} bytes") }
+            ?? { fail wire.internal("Conversion failed for $mode after ${result.bytes.len()} bytes") }
         match move next {
             .Chunk { bytes } => {
-                if first == 0 { first = std.sys.Clock.now()-started }
-                if bytes.len() > 67108864-out.len() { fail wire.internal("Conversion exceeded 64 MiB") }
-                out.push_bytes(bytes.view_of())
+                if bytes.len() > 67108864-result.bytes.len() { fail wire.internal("Conversion exceeded 64 MiB") }
+                receive_output(mut result,bytes.view_of(),started)
             }
             .End => break,
             .More => continue,
             .Device => fail wire.internal("Expected CPU conversion"),
         }
     }
-    let elapsed = std.sys.Clock.now()-started
+    result.total_ns = std.sys.Clock.now()-started
     let ext = if mode == "vp8" { "webm" } else { "mp4" }
-    record("blood-$mode.$ext",clip,Measurement { bytes:move out,first_ns:first,total_ns:elapsed },true)?
+    record("blood-$mode.$ext",clip,result,true)?
 }

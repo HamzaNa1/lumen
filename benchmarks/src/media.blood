@@ -1,11 +1,21 @@
 namespace bench
 
 priv const MEDIA_DIR: str = "out/media-bench"
+priv const OUTPUT_COLUMNS: str = "output\tfirst_ms\ttotal_ms\tbytes\tSSIM\tPSNR\tfirst_4k_ms"
 
 priv struct Measurement {
-    bytes: std.bytes.Bytes
-    first_ns: u64
-    total_ns: u64
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    first_ns: u64 = 0
+    prefix_ns: u64 = 0
+    total_ns: u64 = 0
+}
+
+priv fn receive_output(mut m: Measurement, data: [u8], start: u64) needs { std.sys.Clock } {
+    if m.bytes.is_empty() { m.first_ns = std.sys.Clock.now()-start }
+    if m.bytes.len() < 4096 && m.bytes.len()+data.len() >= 4096 {
+        m.prefix_ns = if m.bytes.is_empty() { m.first_ns } else { std.sys.Clock.now()-start }
+    }
+    m.bytes.push_bytes(data)
 }
 
 priv fn reference(args: Vec<str>, threads: u64 = 2) -> Measurement needs { std.sys.Process, std.sys.Clock } fails { wire.Error } {
@@ -17,19 +27,18 @@ priv fn reference(args: Vec<str>, threads: u64 = 2) -> Measurement needs { std.s
     let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
         stdin:.Null, stdout:.Capture, stderr:.Inherit, own_group:true, reset_sigpipe:true
     }) ?? { fail wire.internal("Cannot start the reference encoder") }
-    let bytes = std.bytes.Bytes.new()
-    let first = 0u64
+    let result = Measurement {}
     let buf = std.bytes.Bytes.new()
     loop {
         buf.clear()
         let n = child.read_stdout_within(mut buf,60000000000) ?? { child.abort(); fail wire.internal("Reference encode timed out") }
         if n == 0 { break }
-        if first == 0 { first = std.sys.Clock.now()-start }
-        bytes.push_bytes(buf.view_of())
-        if bytes.len() > 67108864 { child.abort(); fail wire.internal("Reference output exceeded 64 MiB") }
+        if buf.len() > 67108864-result.bytes.len() { child.abort(); fail wire.internal("Reference output exceeded 64 MiB") }
+        receive_output(mut result,buf.view_of(),start)
     }
-    if (child.wait() ?? .Code(1)) != .Code(0) || first == 0 { fail wire.internal("Reference encoding failed") }
-    Measurement { bytes,first_ns:first,total_ns:std.sys.Clock.now()-start }
+    if (child.wait() ?? .Code(1)) != .Code(0) || result.bytes.is_empty() { fail wire.internal("Reference encoding failed") }
+    result.total_ns = std.sys.Clock.now()-start
+    move result
 }
 
 priv fn metrics(source: str, output: str) -> str needs { std.sys.Process } fails { wire.Error } {
@@ -54,7 +63,9 @@ priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std
     let quality = if visual { metrics(input,file)? } else { "-\t-" }
     let first = std.text.fmt_f64_fixed(result.first_ns.to_f64()/1000000.0,2)
     let total = std.text.fmt_f64_fixed(result.total_ns.to_f64()/1000000.0,2)
-    host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality")
+    let prefix = if result.bytes.len() < 4096 { "-" } else if result.prefix_ns == 0 { first }
+        else { std.text.fmt_f64_fixed(result.prefix_ns.to_f64()/1000000.0,2) }
+    host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality\t$prefix")
 }
 
 priv fn media_threads(args: [str], at: u64) -> u64 fails { wire.Error } {
@@ -101,7 +112,7 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
             "-f","lavfi","-i","sine=frequency=997:sample_rate=48000:duration=4","-c:v","libx264","-preset","veryfast",
             "-crf","18","-g","48","-c:a","aac","-b:a","192k","-ac","2",clip.clone()])?
     }
-    host.output("output\tfirst_ms\ttotal_ms\tbytes\tSSIM\tPSNR")
+    host.output(OUTPUT_COLUMNS)
     if progressive {
         let input = if args.len() > 2 { args[2] } else { clip }
         for mode in ["copy","h264","vp8"] {
@@ -141,6 +152,7 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
 priv fn compare_video(clip: str, threads: u64)
     needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     host.output("HLS and progressive output with $threads requested threads")
+    host.output(OUTPUT_COLUMNS)
     let levels = wire.qualities(1080,0,true)
     levels.push(wire.Quality { height:0,kbps:wire.AUDIO_KBPS })
     for q in levels {
