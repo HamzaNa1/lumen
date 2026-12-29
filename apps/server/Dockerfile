@@ -17,6 +17,10 @@ COPY . .
 RUN blood pkg fetch && blood build build.main --dev -o /usr/local/bin/lumen-build
 # Avoid rotating the default Blood store across overlay layers. Only builds in /src can share this store.
 RUN BLOOD_DB=/tmp/lumen-build-store lumen-build server
+RUN cd apps/server/out && mkdir /gpu-notices \
+    && sed -n '1,/\*\//p' nvEncodeAPI.h > /gpu-notices/nvEncodeAPI \
+    && cd libva-2.17.0/va \
+    && for h in va.h va_enc_h264.h drm/va_drm.h; do sed -n '1,/\*\//p' "$h" || exit 1; done > /gpu-notices/libva
 
 FROM scratch AS app
 COPY --from=build /src/out/lumen-server /bin/lumen-server
@@ -24,6 +28,7 @@ COPY --from=build /src/apps/web/dist /apps/web/dist
 COPY packages/database/drizzle /packages/database/drizzle
 COPY LICENSE /LICENSE
 COPY packages/net/LICENSE.civetweb /licenses/civetweb
+COPY --from=build /gpu-notices/ /licenses/
 
 FROM build AS service
 RUN BLOOD_DB=/tmp/lumen-build-store lumen-build service
