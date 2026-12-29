@@ -6,6 +6,7 @@ pub struct Reader {
     size: u64
     read: u64 = 0
     limit: u64 = PROBE_BYTES
+    ahead: u64 = 4096
     priv start: u64 = 0
     priv page: std.bytes.Bytes = std.bytes.Bytes.new()
 }
@@ -28,7 +29,7 @@ pub fn Reader.fetch(mut reader: Reader, at: u64, need: u64, ahead: u64,
 pub fn Reader.index(mut reader: Reader, mut movie: player.Movie,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
     loop {
-        let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { 4096 },load,cancelled)?
+        let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { reader.ahead },load,cancelled)?
         if movie.feed(data)? { break }
     }
 }

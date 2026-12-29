@@ -53,3 +53,32 @@ priv fn fuzz_probes() needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     }
     host.output("65536 mutations of ${inputs.len()} files\t$accepted valid headers\t${65536-accepted} rejected")
 }
+priv fn fuzz_outputs() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let tracks = std.sys.Fs.read("tests/fixtures/tracks.mkv") ?? { fail wire.internal("Missing subtitle fixture") }
+    let script = std.sys.Fs.read("tests/fixtures/typeset.mkv") ?? { fail wire.internal("Missing ASS fixture") }
+    let png = std.sys.Fs.read("tests/fixtures/still.png") ?? { fail wire.internal("Missing PNG fixture") }
+    let webp = std.sys.Fs.read("tests/fixtures/still.webp") ?? { fail wire.internal("Missing WebP fixture") }
+    let valid = 0u64
+    let images = 0u64
+    for i in 0u64..50000 {
+        let seed = i+177
+        let file = if i&1 == 0 { tracks.clone() } else { script.clone() }
+        mutate(mut file,mut seed,i)
+        let format = match i%3 { 0 => "vtt", 1 => "srt", _ => "ass" }
+        let captions = try encode.extract_subtitle(file.len(),if i&1 == 0 { 3 } else { 1 },format,|at,n| {
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false,1048576)
+        if (move captions) is .Ok(bytes) {
+            if bytes.len() > 1048576 { fail wire.bad("Subtitle limit exceeded on mutation $i") }
+            valid += 1
+        }
+        let raster = if i&1 == 0 { png.clone() } else { webp.clone() }
+        mutate(mut raster,mut seed,i)
+        let output = try encode.artwork(raster,if i&1 == 0 { "image/png" } else { "image/webp" },64,|| false)
+        if (move output) is .Ok(bytes) {
+            if bytes.len() > encode.MAX_ARTWORK { fail wire.bad("Image limit exceeded on mutation $i") }
+            images += 1
+        }
+    }
+    host.output("50000 subtitle mutations\t$valid decoded\n50000 artwork mutations\t$images decoded")
+}

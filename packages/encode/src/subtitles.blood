@@ -1,0 +1,175 @@
+namespace encode
+
+pub const MAX_SUBTITLES: u64 = 32*1024*1024
+
+priv const ASS_HEADER: str = """
+    [Script Info]
+    ScriptType: v4.00+
+    PlayResX: 640
+    PlayResY: 360
+
+    [V4+ Styles]
+    Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+    Style: Default,Arial,22,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,0,0,0,0,100,100,0,0,1,1,1,2,10,10,14,1
+    """
+
+priv fn script_header(config: [u8]) -> str {
+    let source = (std.text.from_utf8_slice(config) ?? "").replace("\0","").replace("\r","")
+    let header = if (try source.split_once("[Events]")) is .Ok(parts) { parts.before.trim() } else { source.trim() }
+    if !header.contains("[Script Info]") || !header.contains("Styles]") { header = ASS_HEADER }
+    let field = if header.contains("[V4 Styles]") { "Marked" } else { "Layer" }
+    "$header\n\n[Events]\nFormat: $field, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+priv fn cue_time(ms: u64, format: str) -> str {
+    let h = ms/3600000
+    let m = two_digits((ms/60000)%60)
+    let s = two_digits((ms/1000)%60)
+    let f = two_digits((ms/10)%100)
+    if format == "ass" { return "$h:$m:$s.$f" }
+    let sep = if format == "srt" { "," } else { "." }
+    "${two_digits(h)}:$m:$s$sep$f${ms%10}"
+}
+
+priv struct CaptionWriter {
+    format: str
+    limit: u64
+    count: u64 = 0
+    bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+priv fn append_caption(mut w: CaptionWriter, text: str) fails { player.Error } {
+    if w.bytes.len()+text.len() > w.limit { fail .Limit }
+    w.bytes.push_str(text)
+}
+
+priv fn captions(format: str, config: [u8], limit: u64) -> CaptionWriter fails { player.Error } {
+    let out = CaptionWriter { format:format.clone(),limit:std.num.min(limit,MAX_SUBTITLES) }
+    match format {
+        "ass" => append_caption(mut out,script_header(config))?
+        "vtt" => append_caption(mut out,"WEBVTT\n\n")?
+        "srt" => {}
+        _ => fail .Unsupported
+    }
+    out
+}
+
+priv fn write_cue(mut w: CaptionWriter, codec: str, data: [u8], start: u64, end: u64) fails { player.Error } {
+    if data.is_empty() || end <= start { return }
+    let packet = player.subtitle_source(codec,data)?.replace("\0","").replace("\r\n","\n").replace("\r","\n").trim()
+    if packet.is_empty() { return }
+    let from = cue_time(start,w.format)
+    let until = cue_time(if w.format == "ass" { std.num.max(start+10,end) } else { end },w.format)
+    if w.format == "ass" {
+        let layer = "0"
+        let line = packet.replace("\n","\\N")
+        if player.ass_codec(codec) {
+            let parts = line.splitn(",",3)
+            if parts.len() != 3 { fail .Malformed }
+            layer = parts[1].clone()
+            line = parts[2].clone()
+        } else { line = "Default,,0,0,0,,$line" }
+        append_caption(mut w,"Dialogue: $layer,$from,$until,$line\n")?
+    } else {
+        let text = player.plain_caption(codec,packet)?
+        if text.is_empty() { return }
+        if w.format == "vtt" { text = text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;") }
+        text = text.replace("\n\n","\n \n")
+        if w.format == "srt" { append_caption(mut w,"${w.count+1}\n")? }
+        append_caption(mut w,"$from --> $until\n$text\n\n")?
+    }
+    w.count += 1
+}
+
+pub fn extract_subtitle(size: u64, ordinal: i64, format: str, load: (u64,u64) -> std.bytes.Bytes,
+    cancelled: () -> bool, limit: u64 = MAX_SUBTITLES) -> std.bytes.Bytes fails { player.Error } {
+    if ordinal < 0 || ordinal > 65535 { fail .Unsupported }
+    let reader = Reader { size,limit:256*1024*1024,ahead:32 }
+    let movie = player.Movie.headers(size,ordinal)
+    reader.index(mut movie,load,cancelled)?
+    for i in 0u64..movie.tracks.len() {
+        let t = movie.tracks[i]
+        if t.ordinal(i).to_i64() != ordinal || t.kind != .Subtitle || !player.text_codec(t.codec) { continue }
+        if t.samples.len() > 262144 { fail .Limit }
+        let out = captions(format,t.config,limit)?
+        let samples = t.samples.clone()
+        samples.sort_by(|a,b| {
+            if a.pts < b.pts { .Less } else if a.pts > b.pts { .Greater } else { a.offset.cmp(b.offset) }
+        })
+        for j in 0u64..samples.len() {
+            if cancelled() { fail .Limit }
+            let sample = samples[j]
+            if sample.size == 0 { continue }
+            if sample.size > 262144 { fail .Limit }
+            let start = std.num.max(0.0,sample.pts)
+            let end = if sample.duration > 0.0 { sample.pts+sample.duration }
+                else if j+1 < samples.len() { samples[j+1].pts } else { movie.duration }
+            if !(end > start && end <= 31536000.0) { continue }
+            let n = sample.size.to_u64()
+            let data = reader.fetch(sample.offset,n,0,load,cancelled)?
+            write_cue(mut out,t.codec,data[..n],(start*1000.0).round().to_u64(),(end*1000.0).round().to_u64())?
+        }
+        return move out.bytes
+    }
+    fail .Unsupported
+}
+test "embedded subtitle packets keep timing, Unicode and ASS script styles across text formats" {
+    let vtt = b"\0\0\0\x15vttc\0\0\0\x0dpaylNorth"
+    let header = "[Script Info]\nTitle: Example\n[V4+ Styles]\nStyle: Maritime,Arial\n[Events]\n"
+    for format in ["vtt","srt","ass"] {
+        for codec in ["S_TEXT/UTF8","S_TEXT/ASS","S_TEXT/SSA","S_TEXT/WEBVTT","D_WEBVTT/SUBTITLES","wvtt","tx3g","text"] {
+            let data: [u8] = match codec {
+                "S_TEXT/ASS" | "S_TEXT/SSA" => b"3,1,Maritime,,0,0,0,,{\\i1}North\\Nsea"
+                "D_WEBVTT/SUBTITLES" => b"cue\nalign:start\nNorth"
+                "wvtt" => vtt
+                "tx3g" | "text" => b"\0\x05North"
+                _ => b"North"
+            }
+            let w = captions(format,header,4096)?
+            write_cue(mut w,codec,data,3723456,3725678)?
+            let text = w.bytes.into_str()?
+            assert text.contains("North")
+            if format == "vtt" { assert text.starts_with("WEBVTT\n\n01:02:03.456 --> 01:02:05.678\n") }
+            if format == "srt" { assert text.starts_with("1\n01:02:03,456 --> 01:02:05,678\n") }
+            if format == "ass" {
+                assert text.contains("Style: Maritime,Arial") && text.contains(",1:02:03.45,1:02:05.67,")
+                if player.ass_codec(codec) { assert text.contains("Maritime,,0,0,0,,{\\i1}North\\Nsea") }
+            } else if player.ass_codec(codec) { assert text.contains("North\nsea") && !text.contains("{\\i1}") }
+        }
+    }
+}
+
+test "subtitle extraction seeks to the selected track and bounds cancellation and output" {
+    provide { std.sys.Host } {
+        let input = std.sys.Fs.read("tests/fixtures/tracks.mkv")?
+        let data = extract_subtitle(input.len(),3,"vtt",|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| false)?
+        assert data.into_str()?.contains(" --> ")
+        assert (try extract_subtitle(input.len(),3,"vtt",|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| false,16)) is .Err(.Limit)
+        assert (try extract_subtitle(input.len(),3,"srt",|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| true)) is .Err(.Limit)
+    }
+}
+test "a text block after a sparse 40 GiB Matroska block group needs only element headers" {
+    let head = std.bytes.Bytes.new()
+    let _ = head.push_hex_decoded("1a45dfa38018538067ff1654ae6bacae95d781018381018685565f565038e086b08110ba8110")?
+    let _ = head.push_hex_decoded("ae93d78102838111868b535f544558542f555446381f43b675ffe78100")?
+    let _ = head.push_hex_decoded("a0040a0000000ba1040a0000000481000000")?
+    let tail = b"\xa0\x8d\xa1\x87\x82\x01\xf4\x00Sea\x9b\x82\x09\xc4"
+    let offset = head.len()+40u64*1024*1024*1024
+    let bytes = extract_subtitle(offset+tail.len(),1,"srt",|at,n| {
+        let out = std.bytes.Bytes.new()
+        if n <= 64 && at < head.len() {
+            out.push_bytes(head.view_range(at,std.num.min(at+n,head.len())))
+            while out.len() < n { out.push_byte(0) }
+        } else if at >= offset { out.push_bytes(tail[at-offset..at-offset+n]) }
+        out
+    },|| false)?
+    assert bytes.into_str()? == "1\n00:00:00,500 --> 00:00:03,000\nSea\n\n"
+}

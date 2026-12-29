@@ -15,6 +15,7 @@ priv struct Matroska {
     cluster_end: u64 = 0
     unknown_end: bool = false
     timestamp: f64 = 0.0
+    text: SubtitleIndex = SubtitleIndex {}
     scale: f64 = 0.001
     cues: u64 = 0
     first: u64 = 0
@@ -245,7 +246,9 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
     let next = end
     if m.mkv.cluster_end != 0 {
         if end > m.mkv.cluster_end { fail .Malformed }
-        if id == 0xe7 {
+        if m.subtitle >= 0 && (m.mkv.text.end > 0 || id == 0xa0 || id == 0xa3) {
+            next = subtitle_element(mut m,el,data)?
+        } else if id == 0xe7 {
             if length > 8 || data.len() < el.end { fail .Malformed }
             m.mkv.timestamp = ebml_uint(data[el.header..el.end])?.to_f64()
         } else if id == 0xa3 || id == 0xa0 {
@@ -282,11 +285,12 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
         if m.mkv.probe_resume != 0 { next = m.mkv.probe_resume; m.mkv.probe_resume = 0 }
     } else if id == CLUSTER {
         if m.mkv.start == 0 || length == 0 { fail .Malformed }
-        if m.headers && mkv_before_cluster(mut m) { return false }
+        if m.subtitle >= 0 && m.mkv.first == 0 { m.mkv.text.lane = subtitle_lane(m)? }
+        if m.headers && m.subtitle < 0 && mkv_before_cluster(mut m) { return false }
         if mkv_probed(m) { return true }
         if m.mkv.first == 0 {
             let ass = false
-            for track in m.tracks { if track.kind == .Subtitle && ass_codec(track.codec) { ass = true } }
+            for track in m.tracks { if !m.headers && track.kind == .Subtitle && ass_codec(track.codec) { ass = true } }
             if ass && m.mkv.attachments > m.offset && m.mkv.fonts is .None {
                 m.mkv.resume = m.offset
                 mkv_range(mut m,m.mkv.attachments)
@@ -295,7 +299,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
             }
             if ass {
                 for track in mut m.tracks {
-                    if track.kind == .Subtitle && ass_codec(track.codec) { track.fonts = m.mkv.fonts }
+                    if !m.headers && track.kind == .Subtitle && ass_codec(track.codec) { track.fonts = m.mkv.fonts }
                 }
             }
             m.mkv.first = m.offset
@@ -328,7 +332,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
     if next == m.mkv.cluster_end {
         m.mkv.cluster_end = 0
         m.mkv.unknown_end = false
-        if m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+1.0 {
+        if m.subtitle < 0 && m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+1.0 {
             m.more = true
             return true
         }
