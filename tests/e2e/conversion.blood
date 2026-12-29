@@ -246,6 +246,21 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
 
     stop(mut lab)?
     start(mut lab,["LUMEN_E2E_ENCODER_PORT=$port"])?
+    {
+        let session = play(mut d,lab,admin,item)?
+        let stream = socket(lab)?
+        defer disconnect(move stream)
+        let url = "${wire.text(session,"streamUrl")}/adaptive/0/360p/0.ts"
+        transmit(stream,"GET $url HTTP/1.1\r\nHost: ${authority(lab)?}\r\nAuthorization: Bearer ${wire.text(session,"grantToken")}\r\n\r\n")?
+        readable(source,pw.deadline(pw.TIMEOUT))?
+        let fd = std.sys.Net.accept(source) ?? { fail wire.bad("The segment never reached its pause point.") }
+        let peer = Socket {fd:move fd}
+        defer disconnect(move peer)
+        advance(mut lab,7200000)?
+        check(!receive(mut peer,pw.deadline(8000))?,"An expired grant kept a segment encoder busy.")?
+        let head = read_through(mut stream,"\r\n\r\n",pw.deadline(pw.TIMEOUT))?
+        check(head.starts_with("HTTP/1.1 404 "),"An expired grant received an adaptive segment.")?
+    }
     let film = play(mut d,lab,admin,item)?
     let stream = socket(lab)?
     defer disconnect(move stream)

@@ -91,14 +91,8 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
     true
 }
 
-pub fn VideoSegment.software(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
-    -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
-    let encoder = H264.new(part.video,part.threads)?
-    let mux = Transport { audio:false }
-    loop {
-        let packet = encoder.picture(part.pixels(),cancelled)?
-        mux.write(packet.view_of(),part.pts,part.index == 0)?
-        if !part.advance(load,cancelled)? { break }
-    }
-    Transport.finish(move mux)?
+pub fn VideoSegment.write(part: VideoSegment, mut mux: Transport, mut encoder: H264, cancelled: () -> bool)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    let packet = encoder.picture(part.pixels(),cancelled)?
+    mux.write(packet.view_of(),part.pts,part.index == 0)?
 }

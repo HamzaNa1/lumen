@@ -33,7 +33,7 @@ pub fn artwork_width(width: i64) -> i64 {
     if width <= 320 { 320 } else if width <= 640 { 640 } else if width <= 960 { 960 } else { 1920 }
 }
 
-@derive(std.Json)
+@derive(std.Json,Eq)
 pub struct Transcoding {
     enabled: bool = true
     softwareVideo: bool = true

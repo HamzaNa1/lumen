@@ -11,17 +11,28 @@ priv fn verify_segment(bytes: [u8]) needs { std.sys.Process } fails { std.sys.Io
 }
 
 test "the browser decodes the final audio and video segments when the sound lasts ten milliseconds longer" {
-    provide { VideoDevices,std.tasks.PoolTasks,std.sys.Host } {
+    provide { std.tasks.PoolTasks,std.sys.Host } {
         let path = "tests/fixtures/playback.mp4"
-        let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",
-            size:std.sys.Fs.stat(path)?.len.to_i64(),modified:0,path,mime:"video/mp4"}
-        let probe = probe_source(media.path,|| false)?
+        let probe = probe_source(path,|| false)?
         let index = wire.piece_count(probe.duration)-1
         let duration = wire.piece_duration(probe.duration,index)
+        let start = (index*wire.PIECE_MS).to_u64()
+        let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.stat_fd(fd)?.len
         assert index == 5 && duration == 10
         for audio in [false,true] {
-            let level = if audio { wire.Quality {height:0,kbps:192} } else { wire.Quality {height:360,kbps:800} }
-            let data = make_segment(media,wire.Transcoding {},"",level,0,index,probe.duration,|| false)?
+            let data = if audio {
+                encode.audio_segment(size,0,start,duration.to_u64(),|at,n| { media_range(fd,at,n) },|| false)?
+            } else {
+                let piece = encode.VideoSegment.open(size,start,probe.duration.to_u64(),360,800000,0,
+                    |at,n| { media_range(fd,at,n) },|| false)?
+                let encoder = encode.H264.new(piece.video)?
+                let mux = encode.Transport.video()
+                piece.write(mut mux,mut encoder,|| false)?
+                assert !piece.advance(|at,n| { media_range(fd,at,n) },|| false)?
+                encode.Transport.finish(move mux)?
+            }
             let spec = stream.Segment {index,duration,audio,width:640,height:360}
             let fragment = stream.fragment(data.view_of(),spec)?
             let movie = player.index(fragment.view_of())?

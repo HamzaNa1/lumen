@@ -1,5 +1,6 @@
 namespace server
 
+@derive(Copy)
 @repr(C)
 priv struct DeviceConfig {
     width: u32
@@ -63,4 +64,14 @@ test "unavailable hardware fails before streaming without opening arbitrary devi
             assert (try open_device(v,kind,name)).is_err()
         }
     }
+}
+
+priv fn device_packet(mut device: Option<DeviceEncoder>, format: encode.Video, backend: str, gpu: str, pixels: [u8])
+    -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+    let encoder = std.mem.replace(mut device,.None) ?? open_device(format,backend,gpu)?
+    let handle = encoder.handle
+    errdefer VideoDevices.close(handle)
+    let packet = device_frame(mut encoder,pixels)?
+    device = .Some(move encoder)
+    packet
 }

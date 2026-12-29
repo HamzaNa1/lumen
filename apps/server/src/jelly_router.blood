@@ -54,7 +54,7 @@ priv struct Jelly {
     now: i64
 }
 
-priv fn jelly_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+priv fn jelly_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { std.sys.Net,std.sys.Poll, VideoDevices, std.tasks.Tasks, db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let get = r.method == "GET"
     let post = r.method == "POST"
     let path = r.path.strip_prefix("/jellyfin") ?? { fail wire.missing() }

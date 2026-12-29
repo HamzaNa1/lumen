@@ -17,6 +17,7 @@ pub fn probe_source(path: str, cancelled: () -> bool, limit: u64 = encode.PROBE_
     encode.probe(info.len,|at,n| { media_range(fd,at,n) },cancelled,limit)?
 }
 
+@derive(Copy)
 priv struct MediaWork {
     deadline: u64
     next_grant: u64

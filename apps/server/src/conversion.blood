@@ -65,21 +65,30 @@ priv fn claim_encoder(mut state: State, move job: Encoder, settings: wire.Transc
     Reservation { gpu }
 }
 
-priv fn reserve_encoder(r: net.Request, media: Media, scope: str, settings: wire.Transcoding, video: str) -> str needs { net.Http, std.sys.Clock } fails { wire.Error } {
-    cancel_encoders(r,scope,media.user)
-    wait_for_encoder(r,media,scope,settings,video,2000)?
-}
-
-priv fn wait_for_encoder(r: net.Request, media: Media, scope: str, settings: wire.Transcoding, video: str, timeout: u64) -> str needs { net.Http, std.sys.Clock } fails { wire.Error } {
-    let start = std.sys.Clock.now()
+priv fn reserve_encoder(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str, scope: str,
+    settings: wire.Transcoding, video: str, segment: bool = false) -> str
+    needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+    if !segment { cancel_encoders(r,scope,media.user) }
+    let work = media_work(if segment { 30 } else { 2 })
+    let waited = false
     loop {
+        if std.sys.Clock.now() >= work.deadline { fail service_unavailable("Previous conversion is still closing") }
+        if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
         let result = shared(r,|mut state| {
             let job = Encoder { connection: r.conn, session: scope.clone(), user: media.user.clone() }
             claim_encoder(mut state,move job,settings,video)
         })
-        if result.error.is_empty() { return result.gpu }
+        if result.error.is_empty() {
+            errdefer finish_encoder(r)
+            if waited {
+                work.next_grant = 0
+                if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+                if transcoding(conn)? != settings { fail service_unavailable("Conversion settings changed") }
+            }
+            return result.gpu
+        }
         if result.error != "waiting" { fail service_unavailable(result.error) }
-        if std.sys.Clock.now()-start > timeout*1000000 { fail service_unavailable("Previous conversion is still closing") }
+        waited = true
         std.sys.Clock.sleep(std.time.millis(20))
     }
 }
@@ -157,14 +166,7 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
         match move next {
             .More => continue,
             .Device => {
-                let encoder = std.mem.replace(mut device,.None) ?? open_device(mux.format,settings.encoder,gpu)?
-                let packet = try { device_frame(mut encoder,mux.pixels())? } catch {
-                    wire.Error { status,message,code } => {
-                        VideoDevices.close(encoder.handle)
-                        fail wire.Error { status,message,code }
-                    }
-                }
-                device = .Some(move encoder)
+                let packet = device_packet(mut device,mux.format,settings.encoder,gpu,mux.pixels())?
                 mux.accept(packet.view_of()) ?? { fail service_unavailable("Invalid hardware encoder output") }
             }
             .Chunk { bytes } => {
@@ -202,7 +204,7 @@ priv fn convert(r: net.Request, conn: db.Connection, cfg: Config, media: Media, 
     res.add("X-Request-Id",r.request_id)
     if r.method == "HEAD" { return res }
     check_revision(media)?
-    let gpu = reserve_encoder(r,media,media.session,settings,p.video)?
+    let gpu = reserve_encoder(r,cfg,conn,media,grant,media.session,settings,p.video)?
     defer finish_encoder(r)
     let options = conversion_options(p,settings)
     try { send_conversion(r,conn,cfg,media,grant,gpu,settings,options,mut res)? } catch {

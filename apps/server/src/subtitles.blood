@@ -34,7 +34,7 @@ priv fn extract_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media
     check_revision(media)?
     if cached_subtitle(path) { return path }
     let settings = transcoding(conn)?
-    let _ = reserve_encoder(r,media,"subtitle:$name",settings,"copy")?
+    let _ = reserve_encoder(r,cfg,conn,media,token,"subtitle:$name",settings,"copy")?
     defer finish_encoder(r)
     let input = std.sys.Fs.open(media.path,.ReadNonBlockNoFollow) ?? { fail unavailable() }
     defer std.sys.Fs.close_quiet(move input)

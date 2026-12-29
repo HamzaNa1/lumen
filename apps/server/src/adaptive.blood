@@ -59,41 +59,55 @@ priv fn stream_number(text: str, len: u64) -> i64 fails { wire.Error } {
     std.num.parse_i64(text) ?? { fail wire.missing() }
 }
 
-priv fn make_segment(media: Media, settings: wire.Transcoding, gpu: str, level: wire.Quality, audio: i64,
-    index: i64, duration: i64, aborted: () -> bool)
-    -> std.bytes.Bytes needs { VideoDevices,std.tasks.Tasks,std.sys.Fs } fails { wire.Error } {
+priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str,
+    settings: wire.Transcoding, gpu: str, level: wire.Quality, audio: i64, index: i64, duration: i64, mut work: MediaWork)
+    -> std.bytes.Bytes needs { db.Native,net.Http,VideoDevices,std.tasks.Tasks,std.sys.Fs,std.sys.Clock } fails { wire.Error } {
     let fd = std.sys.Fs.open(media.path,.ReadNonBlockNoFollow) ?? { fail unavailable() }
     defer std.sys.Fs.close_quiet(move fd)
     let size = media.size.to_u64()
     let start = (index*wire.PIECE_MS).to_u64()
+    let length = wire.piece_duration(duration,index).to_u64()
     if level.height == 0 {
         if audio < 0 { fail wire.missing() }
-        let length = wire.piece_duration(duration,index).to_u64()
-        return encode.audio_segment(size,audio.to_u64(),start,length,|at,n| { media_range(fd,at,n) },aborted)
+        let sound = encode.AudioSegment.open(size,audio.to_u64(),start,length,
+            |at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? { fail service_unavailable("Cannot read this audio track") }
+        loop {
+            if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+            let more = sound.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+                ?? { fail service_unavailable("Cannot decode this audio track") }
+            if !more { break }
+        }
+        return encode.AudioSegment.finish(move sound,|| interrupted(mut work,r,cfg,conn,media,grant))
             ?? { fail service_unavailable("Cannot convert this audio track") }
     }
+    let threads = settings.threads.to_u64()
     let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
-        settings.threads.to_u64(),|at,n| { media_range(fd,at,n) },aborted)
+        threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
         ?? { fail service_unavailable("Cannot read this video track") }
+    let cpu: Option<encode.H264> = .None
+    let device: Option<DeviceEncoder> = .None
+    defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
     if settings.encoder == "cpu" {
-        return piece.software(|at,n| { media_range(fd,at,n) },aborted)
-            ?? { fail service_unavailable("Cannot convert this video track") }
+        cpu = .Some(encode.H264.new(piece.video,threads) ?? { fail service_unavailable("Unsupported video format") })
     }
-    let encoder = open_device(piece.video,settings.encoder,gpu)?
-    defer VideoDevices.close(encoder.handle)
     let mux = encode.Transport.video()
     loop {
-        if aborted() { fail service_unavailable("Video conversion interrupted") }
-        let packet = device_frame(mut encoder,piece.pixels())?
-        mux.write(packet.view_of(),piece.pts,piece.index == 0) ?? { fail service_unavailable("Invalid encoded video") }
-        let more = piece.advance(|at,n| { media_range(fd,at,n) },aborted)
+        if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+        if std.mem.replace(mut cpu,.None) is .Some(encoder) {
+            piece.write(mut mux,mut encoder,|| poll_media(mut work,r)) ?? { fail service_unavailable("Cannot convert this video track") }
+            cpu = .Some(move encoder)
+        } else {
+            let packet = device_packet(mut device,piece.video,settings.encoder,gpu,piece.pixels())?
+            mux.write(packet.view_of(),piece.pts,piece.index == 0) ?? { fail service_unavailable("Invalid encoded video") }
+        }
+        let more = piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
             ?? { fail service_unavailable("Cannot decode this video track") }
         if !more { break }
     }
     encode.Transport.finish(move mux) ?? { fail service_unavailable("Empty video piece") }
 }
 
-priv fn hls(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str, audio: i64, target: str, query: str, ceiling: i64) -> net.Response needs { db.Native, net.Http, VideoDevices, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+priv fn hls(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str, audio: i64, target: str, query: str, ceiling: i64) -> net.Response needs { std.sys.Net,std.sys.Poll, db.Native, net.Http, VideoDevices, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let settings = transcoding(conn)?
     if !wire.adaptive(settings) { fail service_unavailable("Adaptive streaming is disabled") }
     let p = presentation(conn,media,audio,ceiling)?
@@ -114,21 +128,23 @@ priv fn hls(r: net.Request, cfg: Config, conn: db.Connection, media: Media, gran
         if load_segment(r,path,clock_ms()) is .Some(cached) { res.bytes = cached; return res }
     }
     let codec = if level.height > 0 { "h264" } else { "copy" }
-    let gpu = wait_for_encoder(r,media,media.session,settings,codec,30000)?
+    let gpu = reserve_encoder(r,cfg,conn,media,grant,media.session,settings,codec,true)?
     defer finish_encoder(r)
     let work = media_work(30)
-    let bytes = make_segment(media,settings,gpu,level,p.audio,index,p.duration,
-        || poll_media(mut work,r))?
+    if cfg.encoder_port != 0 {
+        pause_worker(cfg.encoder_port,|| interrupted(mut work,r,cfg,conn,media,grant))?
+        if work.revoked { fail wire.missing() }
+    }
+    let bytes = make_segment(r,cfg,conn,media,grant,settings,gpu,level,p.audio,index,p.duration,mut work)?
+    work.next_grant = 0
     if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
-    let current = revalidate_media(conn,media,grant,server_time(cfg))?
-    if current.session != media.session || current.path != media.path || current.modified != media.modified { fail wire.missing() }
     check_revision(media)?
     if !path.is_empty() { store_segment(r,media,path,bytes.view_of(),clock_ms()) }
     res.bytes = bytes.into_vec()
     res
 }
 
-priv fn adaptive_route(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str) -> net.Response needs { db.Native, net.Http, VideoDevices, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+priv fn adaptive_route(r: net.Request, cfg: Config, conn: db.Connection, media: Media, grant: str) -> net.Response needs { std.sys.Net,std.sys.Poll, db.Native, net.Http, VideoDevices, std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let audio = stream_number(r.at(5),4)?
     let path = r.path.strip_prefix("/api/v1/media/${media.track}/adaptive/${r.at(5)}/") ?? { fail wire.missing() }
     let query = if r.param("grant") == grant { "?grant=$grant" } else { "" }
