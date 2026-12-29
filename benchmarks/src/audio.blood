@@ -1,0 +1,59 @@
+namespace bench
+
+priv fn signal_to_noise(source: [u8], output: [u8], start: u64, count: u64, delay: u64) -> str fails { wire.Error } {
+    if source.len() < (start+count)*8 || output.len() < (start+count+delay)*8 { fail wire.internal("Short PCM output") }
+    let energy = 0.0
+    let noise = 0.0
+    for i in start*2..(start+count)*2 {
+        let signal = std.f32.from_bits(std.bytes.load_u32_le(source,i*4)).to_f64()
+        let decoded = std.f32.from_bits(std.bytes.load_u32_le(output,(i+2*delay)*4)).to_f64()
+        let delta = decoded-signal
+        energy += signal*signal
+        noise += delta*delta
+    }
+    std.text.fmt_f64_fixed(10.0*(energy/std.num.max(noise,1e-20)).log10(),2)
+}
+
+priv fn decode_audio(path: str) -> std.bytes.Bytes needs { std.sys.Process,std.sys.Clock } fails { wire.Error } {
+    let result = reference(["-xerror","-i",path.clone(),"-map","0:a:0","-ar","48000","-ac","2","-f","f32le"])?
+    move result.bytes
+}
+
+priv fn audio_benchmark() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let wave = "$MEDIA_DIR/audio.wav"
+    if !host.file(wave) {
+        host.run(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i",
+            "aevalsrc=0.4*sin(2*PI*997*t)+0.2*sin(2*PI*122*t)|0.28*sin(2*PI*997*t)+0.12*sin(2*PI*1557*t):s=48000:d=8.25",
+            "-c:a","pcm_s16le",wave.clone()])?
+    }
+    let input = std.sys.Fs.read(wave) ?? { fail wire.internal("Cannot read generated audio") }
+    let original = decode_audio(wave)?
+    let browser = std.bytes.Bytes.new()
+    let file = "$MEDIA_DIR/stitched.mp4"
+    for i in 0u64..2 {
+        let start = std.sys.Clock.now()
+        let bytes = encode.audio_segment(input.len(),0,4000*i,4000,|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| false) ?? { fail wire.internal("Cannot encode AAC") }
+        let elapsed = std.sys.Clock.now()-start
+        let box = stream.fragment(bytes.view_of(),stream.Segment { audio:true,index:i.to_i64(),duration:4000,initialize:i == 0 })?
+        browser.push_bytes(box.view_of())
+        let ref = reference(["-ss","${4*i}","-i",wave.clone(),"-t","4","-c:a","aac","-b:a","192k","-f","mpegts"])?
+        for (name,result) in [("ref",move ref),("blood",Measurement { bytes:move bytes,first_ns:elapsed,total_ns:elapsed })] {
+            let path = "$MEDIA_DIR/$name-audio-$i.ts"
+            host.write(path,result.bytes.view_of())?
+            let output = decode_audio(path)?
+            let clock = std.text.fmt_f64_fixed(result.total_ns.to_f64()/1000000.0,2)
+            let data = original.view_range(i*192000*8,original.len())
+            let snr = signal_to_noise(data,output.view_of(),0,192000,1024+i*(if name == "blood" { 512u64 } else { 0u64 }))?
+            host.output("$name-audio-$i.ts\t$clock ms\t${result.bytes.len()} bytes\t$snr dB SNR")
+        }
+    }
+    host.write(file,browser.view_of())?
+    let pcm = decode_audio(file)?
+    if pcm.len() != 384000*8 { fail wire.internal("AAC segment duration drifted") }
+    let total = signal_to_noise(original.view_of(),pcm.view_of(),1024,384000-1024,0)?
+    let boundary = signal_to_noise(original.view_of(),pcm.view_of(),192000-1024,2048,0)?
+    if (std.num.parse_f64(boundary) ?? 0.0) < 40.0 { fail wire.internal("Discontinuous AAC join") }
+    host.output("stitched AAC\t${pcm.len()/8} samples\t$total dB SNR\t$boundary dB SNR across the 4s join")
+}

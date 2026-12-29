@@ -179,6 +179,14 @@ priv fn relative(t: i64, base: i64) -> i64 { (t+WRAP-base)%WRAP }
 
 pub fn sound_block(ms: i64, rate: i64) -> i64 { (ms*rate+1023999)/1024000 }
 
+// A piece starting halfway through a 1024-sample block includes that block
+// and its predecessor. The browser has the split block already. A fresh decoder needs both.
+priv fn split_audio_block(track: Track, start: i64) -> bool {
+    if !track.audio || track.rate != 48000 || start*48%1024 == 0 || track.units.len() < 2 { return false }
+    let pts = 126000+(start*48/1024-1)*1920
+    track.units[0].pts == pts%WRAP
+}
+
 priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64, preroll: bool) -> (u64,u64) fails { wire.Error } {
     let blocks = if preroll { sound_block(until-start,track.rate).to_u64() }
         else { (sound_block(until,track.rate)-sound_block(start,track.rate)).to_u64() }
@@ -186,10 +194,12 @@ priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64,
     let total = track.units.len()
     if count > total+2 { fail invalid() }
     // A fresh AAC encoder can add a priming access unit at the beginning of each piece.
-    if preroll && total > count { count += 1 }
-    let first = if !preroll && total > count { 1u64 } else { 0u64 }
+    let split = split_audio_block(track,start)
+    if preroll && total > count { count = if split { total } else { count+1 } }
+    let first = if !preroll && total > count { if split && total > count+1 { 2u64 } else { 1u64 } } else { 0u64 }
     let last = if count+first > total { total } else { count+first }
-    let from = if first == 1 { track.units[0].size.to_u64() } else { 0u64 }
+    let from = 0u64
+    for i in 0u64..first { from += track.units[i].size.to_u64() }
     let length = 0u64
     for i in first..last {
         let duration = if i+1 == last { (count+first-i)*1024 } else { 1024u64 }
@@ -242,7 +252,10 @@ pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error
     end(mut bytes,header)
     let timing = atom(mut bytes,"tfdt")
     bytes.push_u32_be(0x01000000)
-    bytes.push_u64_be((if spec.audio { sound_block(start,track.rate)*1024 } else { start*90 }).to_u64())
+    let decode_time = if !spec.audio { start*90 }
+        else if spec.include_preroll && split_audio_block(track,start) { start*48/1024*1024 }
+        else { sound_block(start,track.rate)*1024 }
+    bytes.push_u64_be(decode_time.to_u64())
     end(mut bytes,timing)
     let run = atom(mut bytes,"trun")
     bytes.push_u32_be(if spec.audio { 0x301 } else { 0x01000f01 })

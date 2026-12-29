@@ -55,6 +55,7 @@ priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std
 
 priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     host.ensure_dir(MEDIA_DIR)?
+    if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
     if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; fuzz_outputs()?; return }
     probes(if args.len() > 2 { args[2..] } else { args[..0] })?
     if args.len() >= 2 && args[1] == "--probes" { return }
@@ -95,6 +96,7 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts"])
         record("ref-${q.id()}.ts",clip,reference(args)?,q.height > 0)?
     }
+    audio_benchmark()?
     for mode in ["copy","h264","vp8"] {
         let args:Vec<str> = ["-i",clip.clone()]
         let format = if mode == "vp8" { "webm" } else { "mp4" }

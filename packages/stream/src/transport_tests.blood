@@ -35,6 +35,25 @@ test "transport parsing bounds-checks every PES and ADTS length and detects dama
     let web_media = std.bytes.find(web.view_of(),0,web.len(),"mdat")
     let native_media = std.bytes.find(native.view_of(),0,native.len(),"mdat")
     assert web.len()-web_media == 5 && native.len()-native_media == 6
+    let split = std.bytes.Bytes.new()
+    for i in 0u64..3 {
+        let p = audio_transport()
+        let pts = 126000+(186+i)*1920
+        p.set(3,0x30|i.to_u8())
+        p.set(176,((pts>>22)&255).to_u8())
+        p.set(177,(((pts>>14)&254)|1).to_u8())
+        p.set(178,((pts>>7)&255).to_u8())
+        p.set(179,(((pts<<1)&254)|1).to_u8())
+        p.set(187,i.to_u8())
+        split.push_bytes(p.view_of())
+    }
+    for fresh in [false,true] {
+        let part = fragment(split.view_of(),Segment { index:1,duration:20,audio:true,include_preroll:fresh })?
+        let time = std.bytes.find(part.view_of(),0,part.len(),"tfdt")
+        let mdat = std.bytes.find(part.view_of(),0,part.len(),"mdat")+4
+        assert std.bytes.load_u64_be(part.view_of(),time+8) == (if fresh {187u64} else {188u64})*1024
+        assert part.view_range(mdat,part.len()) == (if fresh { b"\x00\x01\x02" } else { b"\x02" })
+    }
     // Released servers preserve the source sample rate during adaptive conversion.
     for (header,rate,config) in [(84u8,32000u64,0x1290u16),(80u8,44100u64,0x1210u16),(64u8,96000u64,0x1010u16)] {
         let legacy = audio_transport()

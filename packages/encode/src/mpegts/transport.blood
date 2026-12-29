@@ -73,7 +73,9 @@ pub fn Transport.write(mut t: Transport, data: [u8], pts: u64, key: bool) fails 
         t.tables = (t.tables+1)&15
         t.announced = pts
     }
-    let time = (pts+TS_OFFSET)&0x1ffffffff
+    // An AAC unit presents the previous 1024 samples of MDCT overlap.
+    let delay = if t.audio { AAC_SAMPLES*90000/AUDIO_RATE } else { 0u64 }
+    let time = (pts+TS_OFFSET-delay)&0x1ffffffff
     let i = 0u64
     while i < data.len() {
         let start = t.data.len()

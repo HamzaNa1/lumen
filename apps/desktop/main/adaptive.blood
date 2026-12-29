@@ -58,7 +58,7 @@ priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client
         // Each piece restarts the encoder. Synthesize the priming block but present only samples inside the piece.
         let rate = track.rate.to_i64()
         let primed = track.samples.len().to_i64() > stream.sound_block(duration,rate)
-        let offset = track.samples[0].pts-start+if primed { 1024.0/rate.to_f64() } else { 0.0 }
+        let offset = std.num.max(0.0,track.samples[0].pts-start)+if primed { 1024.0/rate.to_f64() } else { 0.0 }
         for sample in mut track.samples {
             sample.offset += piece.bytes.len()
             sample.pts -= offset
