@@ -197,6 +197,26 @@ test "AVC vertical prediction reads the correct column within and across worker 
     }
 }
 
+test "AVC 4x4 mode search agrees with reconstruction at every edge" {
+    let pixels = [0i16;128]
+    for seed in 0u64..16 {
+        for i in 0u64..pixels.len() { pixels[i] = ((i*137+(i*i+17)*seed)&255).to_i16() }
+        for (x,y) in [(0u64,0u64),(0,4),(4,0),(4,4),(12,4)] {
+            for right in [true,false] {
+                let edge = avc_intra(pixels,16,x,y,4,right) ?? { fail Error.Video }
+                let e = edges(pixels,y*16+x,16,4,4,x > 0,y > 0,x*y > 0,right && x <= 8,false,8)
+                for mode in 0u8..9 {
+                    let expected = [0i16;16]
+                    let actual = [0i16;16]
+                    let valid = try predict_intra(mut expected,0,4,e,4,4,mode,false,false,[0i64;16],0,4,false)
+                    assert edge.predict(mode,mut actual) == valid.is_ok()
+                    assert actual == expected
+                }
+            }
+        }
+    }
+}
+
 test "AVC plane prediction matches the wide path for gradients, clipping and chroma subsampling" {
     let wide = [0i64;256]
     let narrow = [0i16;256]

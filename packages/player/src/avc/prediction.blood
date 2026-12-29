@@ -29,7 +29,68 @@ pub fn avc_intra(src: [i16], stride: u64, x: u64, y: u64, size: u64, right: bool
 pub fn AvcIntra.predict(i: AvcIntra, mode: u8, mut out: [i16]) -> bool {
     let n = i.size
     if out.len() < n*n || mode > (if n == 4 { 8u8 } else { 3u8 }) { return false }
+    if n == 4 {
+        if !intra_available(i.samples,mode,false) { return false }
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array(predict4(i.samples,mode)),mut out,0)
+        return true
+    }
     (try predict_intra(mut out,0,n,i.samples,n,n,mode,n == 8,n > 4,[],0,n,false,AVC_EMPTY_RES)).is_ok()
+}
+
+// Rows two and three reuse the first two shifted by one sample. The horizontal
+// modes use the same taps with the predictor transposed.
+@inline(always)
+priv fn angles4(top: [i64;18], left: [i64;18], forward: bool, transpose: bool) -> [i16;16] {
+    let a = angled(top,left,0,0,forward).to_i16()
+    let b = angled(top,left,1,0,forward).to_i16()
+    let c = angled(top,left,2,0,forward).to_i16()
+    let d = angled(top,left,3,0,forward).to_i16()
+    let e = angled(top,left,0,1,forward).to_i16()
+    let f = angled(top,left,1,1,forward).to_i16()
+    let g = angled(top,left,2,1,forward).to_i16()
+    let h = angled(top,left,3,1,forward).to_i16()
+    let x = if forward { 3u64 } else { 0u64 }
+    let i = angled(top,left,x,2,forward).to_i16()
+    let j = angled(top,left,x,3,forward).to_i16()
+    if forward {
+        if transpose { [a,e,b,f, b,f,c,g, c,g,d,h, d,h,i,j] }
+        else { [a,b,c,d, e,f,g,h, b,c,d,i, f,g,h,j] }
+    } else {
+        if transpose { [a,e,i,j, b,f,a,e, c,g,b,f, d,h,c,g] }
+        else { [a,b,c,d, e,f,g,h, i,a,b,c, j,e,f,g] }
+    }
+}
+
+@inline(always)
+priv fn predict4(edge: Edges, mode: u8) -> [i16;16] {
+    if mode == 2 { return [dc_value(edge,0,0,4).to_i16();16] }
+    if mode == 0 || mode == 1 {
+        let v = if mode == 0 { edge.top } else { edge.left }
+        let a = v[1].to_i16()
+        let b = v[2].to_i16()
+        let c = v[3].to_i16()
+        let d = v[4].to_i16()
+        if mode == 0 { return [a,b,c,d, a,b,c,d, a,b,c,d, a,b,c,d] }
+        return [a,a,a,a, b,b,b,b, c,c,c,c, d,d,d,d]
+    }
+    if mode == 3 || mode == 4 {
+        let v = [0i16;7]
+        for k in 0u64..7 {
+            v[k] = (if mode == 3 { tap(edge.top[k+1],edge.top[k+2],edge.top[k+3]) }
+                else if k >= 3 { diagonal(edge,k-3,0) } else { diagonal(edge,0,3-k) }).to_i16()
+        }
+        let a = v[0]
+        let b = v[1]
+        let c = v[2]
+        let d = v[3]
+        let e = v[4]
+        let f = v[5]
+        let g = v[6]
+        if mode == 3 { return [a,b,c,d, b,c,d,e, c,d,e,f, d,e,f,g] }
+        return [d,e,f,g, c,d,e,f, b,c,d,e, a,b,c,d]
+    }
+    if mode&1 == 0 { angles4(edge.left,edge.top,mode == 8,true) }
+    else { angles4(edge.top,edge.left,mode == 7,false) }
 }
 
 pub fn avc_loop_edge(mut pixels: [i16], x: u64, y: u64, stride: u64, vertical: bool, strength: [u8;4], chroma: bool, qp: i64) {
