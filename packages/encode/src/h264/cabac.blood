@@ -1,0 +1,163 @@
+namespace encode
+
+priv struct Cabac {
+    state: [u8;460] = [0;460]
+    low: u64 = 0
+    range: u64 = 510
+    pending: u64 = 0
+    first: bool = true
+    previous: bool = false
+}
+
+@inline(always)
+priv fn resolve(mut b: Writer, mut c: Cabac, carry: bool) {
+    if !c.first { flag(mut b,carry) } else { c.first = false }
+    while c.pending != 0 {
+        c.pending -= 1
+        flag(mut b,!carry)
+    }
+}
+
+@inline(always)
+priv fn normalize(mut b: Writer, mut c: Cabac) {
+    while c.range < 256 {
+        if c.low < 256 { resolve(mut b,mut c,false) }
+        else if c.low >= 512 {
+            c.low -= 512
+            resolve(mut b,mut c,true)
+        } else {
+            c.low -= 256
+            c.pending += 1
+        }
+        c.low *= 2
+        c.range *= 2
+    }
+}
+
+@inline(always)
+priv fn decision(mut b: Writer, mut c: Cabac, ctx: u64, value: bool) {
+    let state = c.state[ctx]
+    let entry = player.CABAC_STATE[state.to_u64()|((c.range<<1)&384)]
+    let lps = (entry&255).to_u64()
+    c.range -= lps
+    if value == (state&1 != 0) {
+        c.state[ctx] = ((entry>>17)&127).to_u8()
+    } else {
+        c.low += c.range
+        c.range = lps
+        c.state[ctx] = (entry>>25).to_u8()
+    }
+    normalize(mut b,mut c)
+}
+
+@inline(always)
+priv fn bypass_bit(mut b: Writer, mut c: Cabac, value: bool) {
+    c.low *= 2
+    if value { c.low += c.range }
+    if c.low < 512 { resolve(mut b,mut c,false) }
+    else if c.low >= 1024 {
+        c.low -= 1024
+        resolve(mut b,mut c,true)
+    } else {
+        c.low -= 512
+        c.pending += 1
+    }
+}
+
+priv fn cabac_suffix(mut b: Writer, mut c: Cabac, value: u64, order: u64) {
+    let rest = value
+    let n = order
+    while rest >= 1u64<<n {
+        bypass_bit(mut b,mut c,true)
+        rest -= 1u64<<n
+        n += 1
+    }
+    bypass_bit(mut b,mut c,false)
+    while n > 0 {
+        n -= 1
+        bypass_bit(mut b,mut c,(rest>>n)&1 != 0)
+    }
+}
+
+priv fn cabac_end(mut b: Writer, mut c: Cabac, final: bool) {
+    c.range -= 2
+    if final {
+        c.low += c.range
+        c.range = 2
+    }
+    normalize(mut b,mut c)
+    if final {
+        resolve(mut b,mut c,c.low >= 512)
+        flag(mut b,c.low&256 != 0)
+    }
+}
+
+@inline(always)
+priv fn set(value: bool) -> u64 { if value { 1 } else { 0 } }
+
+priv fn cabac_block(mut b: Writer, mut c: Cabac, category: u64, inc: u64, levels: [i16], count: u8) {
+    decision(mut b,mut c,player.AVC_FLAG_BASE[category]+inc,count != 0)
+    if count == 0 { return }
+    let sig = player.AVC_SIG_FRAME[category]
+    let last = player.AVC_LAST_FRAME[category]
+    let base = player.AVC_LEVEL_BASE[category]
+    let limit = if category == 3 { 3u64 } else { 4u64 }
+    let left = count
+    let finish = levels.len()
+    for i in 0u64..levels.len()-1 {
+        decision(mut b,mut c,sig+i,levels[i] != 0)
+        if levels[i] == 0 { continue }
+        left -= 1
+        decision(mut b,mut c,last+i,left == 0)
+        if left == 0 { finish = i+1; break }
+    }
+    let ones = 0u64
+    let greater = 0u64
+    while finish > 0 {
+        finish -= 1
+        let value = levels[finish]
+        if value == 0 { continue }
+        let magnitude = value.to_i64().unsigned_abs()
+        let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,ones+1) }
+        decision(mut b,mut c,base+ctx,magnitude > 1)
+        if magnitude > 1 {
+            let code = base+5+std.num.min(greater,limit)
+            for k in 2u64..std.num.min(15u64,magnitude+1) { decision(mut b,mut c,code,magnitude > k) }
+            if magnitude >= 15 { cabac_suffix(mut b,mut c,magnitude-15,0) }
+            greater += 1
+        } else { ones += 1 }
+        bypass_bit(mut b,mut c,value < 0)
+    }
+}
+
+@inline
+priv fn cabac_context(mb: Coded, left: Coded, top: Coded, i: u64, dc: bool) -> u64 {
+    if dc {
+        return set(if left.valid { left.dc[i] != 0 } else { intra(mb) })+
+            2*set(if top.valid { top.dc[i] != 0 } else { intra(mb) })
+    }
+    let (a,t,has_a,has_t) = neighbors(mb,left,top,i)
+    set(if has_a { a != 0 } else { intra(mb) }) + 2*set(if has_t { t != 0 } else { intra(mb) })
+}
+
+priv fn cabac_residual(mut b: Writer, mut c: Cabac, mb: Coded, left: Coded, top: Coded, r: Residual) {
+    let first = set(mb.kind == INTRA16)
+    if first != 0 { cabac_block(mut b,mut c,0,cabac_context(mb,left,top,0,true),r.dc[0],mb.dc[0]) }
+    for g in 0u64..4 {
+        if (mb.pattern>>g.to_u8())&1 == 0 { continue }
+        for j in g*4..g*4+4 {
+            let i = player.BLOCK_ORDER[j].to_u64()
+            cabac_block(mut b,mut c,2-first,cabac_context(mb,left,top,i,false),r.ac[i][first..],mb.counts[i])
+        }
+    }
+    if mb.pattern >= 16 {
+        for k in 1u64..3 {
+            cabac_block(mut b,mut c,3,cabac_context(mb,left,top,k,true),r.dc[k][..4],mb.dc[k])
+        }
+    }
+    if mb.pattern >= 32 {
+        for i in 16u64..24 {
+            cabac_block(mut b,mut c,4,cabac_context(mb,left,top,i,false),r.ac[i][1..],mb.counts[i])
+        }
+    }
+}

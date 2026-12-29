@@ -20,7 +20,7 @@ pub fn H264.new(video: Video, threads: u64 = 0) -> H264 needs { std.tasks.Tasks 
     let cols = (v.width+15)/16
     let rows = (v.height+15)/16
     let size = cols*rows*384
-    let headers = avc_headers(v,false)?
+    let headers = avc_headers(v,v.main)?
     let e = H264 { video:v,headers,cols,rows,reference:Vec.filled(size,0i16) }
     let count = std.num.min(parallelism(threads),std.num.max(1u64,rows/2))
     for k in 0u64..count {
@@ -45,7 +45,8 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
         s.target = qp
         s.budget = budget*s.rows*16/src.ref.height
         max_rows = std.num.max(max_rows,s.rows)
-        start_slice(mut s.writer,s.start*s.cols,frame,src.video.gop,qp,false)
+        if src.video.main { s.cabac = Cabac { state:player.cabac_states(set(!src.key),qp) } }
+        start_slice(mut s.writer,s.start*s.cols,frame,src.video.gop,qp,src.video.main)
     }
     let total = 0u64
     for _ in 0u64..max_rows {
@@ -133,43 +134,45 @@ priv fn reference_plane(e: H264, plane: u64) -> Vec<u8> {
 test "AVC decoder references agree after multiple slices, inter partitions, filtering, crop and random access" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
-        let video = Video { width:158,height:94,bitrate:340000,gop:12 }
-        let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
-            std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
-        },|| false)?
-        let encoder = H264.new(video,2)?
-        let scaler = Scaler {}
-        let mux = Transport { audio:false }
-        let expected: Vec<Vec<u8>> = []
-        while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
-            let item = move chunk
-            if item.frame.width == 0 { continue }
-            let input = scaler.frame(mut item.frame,video,2,|| false)?
-            let bytes = encoder.picture(input,|| false)?
-            for plane in 0u64..3 { expected.push(reference_plane(encoder,plane)) }
-            mux.write(bytes.view_of(),(encoder.frame-1)*3750,encoder.frame == 1)?
-            if encoder.frame == 12 { break }
-        }
-        assert encoder.frame == 12
-        let stream = mux.data.view_of()
-        let decoded = Source.open(stream.len(),player.Selection { audio:0 },|at,n| {
-            std.bytes.Bytes.from_vec(stream[at..at+n].to_vec())
-        },|| false)?
-        let index = 0u64
-        while decoded.next(|at,n| { std.bytes.Bytes.from_vec(stream[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
-            if chunk.frame.width == 0 { continue }
-            let .Some(image) = chunk.frame.yuv() else { fail player.Error.Video }
-            for plane in image.planes {
-                let match_plane = expected[index]
-                assert match_plane.len() == plane.width*plane.height
-                for y in 0u64..plane.height {
-                    for x in 0u64..plane.width {
-                        assert sample8(image,plane.offset+y*plane.stride+x).to_u8() == match_plane[y*plane.width+x]
-                    }
-                }
-                index += 1
+        for main in [false,true] {
+            let video = Video { width:158,height:94,bitrate:340000,gop:12,main }
+            let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
+                std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+            },|| false)?
+            let encoder = H264.new(video,2)?
+            let scaler = Scaler {}
+            let mux = Transport { audio:false }
+            let expected: Vec<Vec<u8>> = []
+            while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                let item = move chunk
+                if item.frame.width == 0 { continue }
+                let input = scaler.frame(mut item.frame,video,2,|| false)?
+                let bytes = encoder.picture(input,|| false)?
+                for plane in 0u64..3 { expected.push(reference_plane(encoder,plane)) }
+                mux.write(bytes.view_of(),(encoder.frame-1)*3750,encoder.frame == 1)?
+                if encoder.frame == 12 { break }
             }
+            assert encoder.frame == 12
+            let stream = mux.data.view_of()
+            let decoded = Source.open(stream.len(),player.Selection { audio:0 },|at,n| {
+                std.bytes.Bytes.from_vec(stream[at..at+n].to_vec())
+            },|| false)?
+            let index = 0u64
+            while decoded.next(|at,n| { std.bytes.Bytes.from_vec(stream[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                if chunk.frame.width == 0 { continue }
+                let .Some(image) = chunk.frame.yuv() else { fail player.Error.Video }
+                for plane in image.planes {
+                    let match_plane = expected[index]
+                    assert match_plane.len() == plane.width*plane.height
+                    for y in 0u64..plane.height {
+                        for x in 0u64..plane.width {
+                            assert sample8(image,plane.offset+y*plane.stride+x).to_u8() == match_plane[y*plane.width+x]
+                        }
+                    }
+                    index += 1
+                }
+            }
+            assert index == 36
         }
-        assert index == 36
     }
 }

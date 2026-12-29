@@ -7,6 +7,7 @@ priv struct AvcBand {
     blocks: Vec<Coded>
     recon: Vec<i16>
     writer: Writer = Writer {}
+    cabac: Cabac = Cabac {}
     row: u64 = 0
     run: u64 = 0
     qp: i64 = 0
@@ -112,7 +113,10 @@ priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
         let neighbors = surround(s.blocks,i,col,s.cols)
         let r = Residual {}
         let mb = predict_mb(src,original,mut s,col*16,s.row*16,neighbors,lambda,mut r)
-        if mb.kind == SKIP { s.run += 1 }
+        if src.video.main {
+            if i != 0 { cabac_end(mut s.writer,mut s.cabac,false) }
+            cabac_macroblock(mut s.writer,mut s.cabac,mb,neighbors.left,neighbors.top,r,src.key,mb.qp-s.qp)
+        } else if mb.kind == SKIP { s.run += 1 }
         else {
             if !src.key { ue(mut s.writer,s.run); s.run = 0 }
             vlc_macroblock(mut s.writer,tables,mb,neighbors.left,neighbors.top,r,src.key,mb.qp-s.qp)
@@ -126,6 +130,7 @@ priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
     if used > budget*5/4 { s.target = std.num.min(51i64,std.num.min(s.initial+6,s.target+1)) }
     else if used < budget*3/4 { s.target = std.num.max(s.initial-2,s.target-1) }
     if s.row == s.rows {
+        if src.video.main { cabac_end(mut s.writer,mut s.cabac,true) }
         if s.run > 0 { ue(mut s.writer,s.run) }
         trailing(mut s.writer)
         filter_band(mut s.recon,s.blocks,s.cols,s.rows)

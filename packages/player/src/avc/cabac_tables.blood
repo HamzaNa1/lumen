@@ -214,7 +214,7 @@ priv const LAST8: [u8;63] = [
 
 // Four range bins, each indexed by probability state and predicted bit. The low bytes
 // hold the LPS range and its shift. The MPS and LPS bytes each pack next_state<<1 | bit.
-priv const CABAC_STATE: [u32;512] = [
+pub const CABAC_STATE: [u32;512] = [
     0x03040180,0x00070180,0x01080180,0x020b0180,0x050c0180,0x060f0180,0x0910027b,0x0a13027b,
     0x09140274,0x0a170274,0x1118026f,0x121b026f,0x111c0269,0x121f0269,0x15200264,0x16230264,
     0x1924025f,0x1a27025f,0x1d28025a,0x1e2b025a,0x212c0255,0x222f0255,0x25300251,0x26330251,

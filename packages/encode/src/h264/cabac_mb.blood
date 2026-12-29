@@ -1,0 +1,90 @@
+namespace encode
+
+priv fn cabac_intra(mut b: Writer, mut c: Cabac, mb: Coded, left: Coded, top: Coded, key: bool) {
+    let ctx = if key { 3+set(left.kind == INTRA16)+set(top.kind == INTRA16) } else { 17u64 }
+    decision(mut b,mut c,ctx,mb.kind == INTRA16)
+    if mb.kind == INTRA16 {
+        cabac_end(mut b,mut c,false)
+        let base = if key { 6u64 } else { 18u64 }
+        let step = set(key)
+        decision(mut b,mut c,base,mb.pattern&15 != 0)
+        decision(mut b,mut c,base+1,mb.pattern >= 16)
+        if mb.pattern >= 16 { decision(mut b,mut c,base+1+step,mb.pattern >= 32) }
+        decision(mut b,mut c,base+2+step,mb.luma >= 2)
+        decision(mut b,mut c,base+2+2*step,mb.luma&1 != 0)
+    } else {
+        for id in player.BLOCK_ORDER {
+            let i = id.to_u64()
+            let predicted = mode_prediction(mb,left,top,i)
+            let value = mb.modes[i]
+            decision(mut b,mut c,68,value == predicted)
+            if value != predicted {
+                let mode = if value < predicted { value } else { value-1 }
+                for k in 0u8..3 { decision(mut b,mut c,69,(mode>>k)&1 != 0) }
+            }
+        }
+    }
+    decision(mut b,mut c,64+set(left.chroma != 0)+set(top.chroma != 0),mb.chroma > 0)
+    if mb.chroma > 0 { decision(mut b,mut c,67,mb.chroma > 1) }
+    if mb.chroma > 1 { decision(mut b,mut c,67,mb.chroma > 2) }
+}
+
+priv fn cabac_vector(mut b: Writer, mut c: Cabac, base: u64, a: i16, t: i16, value: i16) {
+    let sum = a.to_i64().unsigned_abs()+t.to_i64().unsigned_abs()
+    let ctx = base+set(sum >= 3)+set(sum > 32)
+    decision(mut b,mut c,ctx,value != 0)
+    if value == 0 { return }
+    let mag = value.to_i64().unsigned_abs()
+    for i in 1u64..std.num.min(9u64,mag+1) {
+        decision(mut b,mut c,base+std.num.min(i+2,6u64),mag > i)
+    }
+    if mag >= 9 { cabac_suffix(mut b,mut c,mag-9,3) }
+    bypass_bit(mut b,mut c,value < 0)
+}
+
+priv fn cabac_motion(mut b: Writer, mut c: Cabac, mb: Coded, left: Coded, top: Coded) {
+    let split = mb.kind == P16X8 || mb.kind == P8X16
+    decision(mut b,mut c,15,split)
+    if split { decision(mut b,mut c,17,mb.kind == P16X8) }
+    else { decision(mut b,mut c,16,mb.kind == P8) }
+    if mb.kind == P8 { for _ in 0..4 { decision(mut b,mut c,21,true) } }
+    for i in 0u64..part_count(mb.kind) {
+        let j = part_index(mb.kind,i)
+        let a = if j&1 == 0 { left.delta[j+1] } else { mb.delta[j-1] }
+        let t = if j < 2 { top.delta[j+2] } else { mb.delta[j-2] }
+        cabac_vector(mut b,mut c,40,a.x,t.x,mb.delta[j].x)
+        cabac_vector(mut b,mut c,47,a.y,t.y,mb.delta[j].y)
+    }
+}
+
+priv fn cabac_pattern(mut b: Writer, mut c: Cabac, pattern: u8, left: Coded, top: Coded) {
+    let a = if left.valid { left.pattern } else { 15u8 }
+    let t = if top.valid { top.pattern } else { 15u8 }
+    for i in 0u8..4 {
+        let side = if i&1 == 0 { (a>>(i+1))&1 } else { (pattern>>(i-1))&1 }
+        let above = if i < 2 { (t>>(i+2))&1 } else { (pattern>>(i-2))&1 }
+        decision(mut b,mut c,76-side.to_u64()-2*above.to_u64(),(pattern>>i)&1 != 0)
+    }
+    decision(mut b,mut c,77+set(a >= 16)+2*set(t >= 16),pattern >= 16)
+    if pattern >= 16 { decision(mut b,mut c,81+set(a >= 32)+2*set(t >= 32),pattern >= 32) }
+}
+
+priv fn cabac_macroblock(mut b: Writer, mut c: Cabac, mb: Coded, left: Coded, top: Coded,
+    r: Residual, key: bool, delta: i64) {
+    if !key {
+        decision(mut b,mut c,11+set(left.kind != SKIP)+set(top.kind != SKIP),mb.kind == SKIP)
+        if mb.kind == SKIP { c.previous = false; return }
+        decision(mut b,mut c,14,intra(mb))
+    }
+    if intra(mb) { cabac_intra(mut b,mut c,mb,left,top,key) }
+    else { cabac_motion(mut b,mut c,mb,left,top) }
+    if mb.kind != INTRA16 { cabac_pattern(mut b,mut c,mb.pattern,left,top) }
+    if mb.pattern == 0 && mb.kind != INTRA16 { c.previous = false; return }
+    decision(mut b,mut c,60+set(c.previous),delta != 0)
+    c.previous = delta != 0
+    if delta != 0 {
+        let code = 2*delta.unsigned_abs()-set(delta > 0)
+        for k in 1u64..code+1 { decision(mut b,mut c,if k == 1 { 62 } else { 63 },k < code) }
+    }
+    cabac_residual(mut b,mut c,mb,left,top,r)
+}

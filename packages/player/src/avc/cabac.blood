@@ -18,17 +18,23 @@ priv struct Entropy {
     avail: u64 = 0
 }
 
+pub fn cabac_states(init: u64, qp: i64) -> [u8;460] {
+    let state = [0u8;460]
+    for i in 0u64..460 {
+        let pair = CABAC_INIT[init&3][i]
+        let pre = std.num.clamp(((pair[0].to_i64()*std.num.clamp(qp,0,51))>>4)+pair[1].to_i64(),1,126)
+        state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
+    }
+    state
+}
+
 priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fails { Error } {
     let c = Entropy { b, cabac, color }
     if cabac {
         while c.b.pos&7 != 0 { if !flag(mut c.b)? { fail .Video } }
         cabac_start(mut c)?
-        let init = sh.init.to_u64()
-        for i in 0u64..460 {
-            let pair = CABAC_INIT[init][i]
-            let pre = std.num.clamp(((pair[0].to_i64()*std.num.max(0i64,sh.qp))>>4) + pair[1].to_i64(),1,126)
-            c.state[i] = (if pre < 64 { (63-pre)*2 } else { (pre-64)*2+1 }).to_u8()
-        }
+        let initial = cabac_states(sh.init.to_u64(),sh.qp)
+        let _ = std.slice.copy_from(mut c.state[..460],initial)
         if color.sampling == 3 {
             // The additional Cb and Cr contexts start with the luma probabilities (tables 9-25 to 9-33).
             let runs: [[u64;4];11] = [
@@ -282,12 +288,12 @@ priv fn ref_index(mut c: Entropy, count: i64, inc: u64) -> i64 fails { Error } {
     v
 }
 
-priv const AVC_FLAG_BASE: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
-priv const AVC_SIG_FRAME: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
+pub const AVC_FLAG_BASE: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
+pub const AVC_SIG_FRAME: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
 priv const AVC_SIG_FIELD: [u64;14] = [277,292,306,321,324,436,776,791,805,675,820,835,849,733]
-priv const AVC_LAST_FRAME: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
+pub const AVC_LAST_FRAME: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
 priv const AVC_LAST_FIELD: [u64;14] = [338,353,367,382,385,451,864,879,893,699,908,923,937,757]
-priv const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
+pub const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
 
 @overflow(wrap)
 priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
