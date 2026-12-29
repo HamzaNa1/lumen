@@ -139,9 +139,6 @@ priv fn flash_file(mut m: Movie, input: [u8]) -> bool fails { Error } {
         if m.sample_count == 0 { fail .Malformed }
         m.more = false
         if !m.headers { m.duration = 0.0 }
-        else if m.duration == 0.0 {
-            for t in m.tracks { if !t.samples.is_empty() { m.duration = std.num.max(m.duration,t.samples[t.samples.len()-1].pts) } }
-        }
         return true
     }
     if last || m.size-m.offset < 15 { fail .Truncated }

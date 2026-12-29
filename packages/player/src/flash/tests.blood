@@ -43,6 +43,9 @@ test "screen recordings preserve unchanged blocks and decode variable-width Flas
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/capture.flv")?
         let m = index(data)?
+        let probe = Movie.headers(data.len())
+        while !probe.feed(data[probe.offset..])? {}
+        assert probe.duration == m.duration && probe.duration >= 0.48
         let t = m.tracks[0]
         let v = open_video(t,false)?
         let hashes: [u32;12] = [
