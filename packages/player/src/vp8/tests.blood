@@ -32,6 +32,25 @@ test "VP8 and VP9 normalize both sides of every boolean split" {
     }
 }
 
+test "VP8 motion interpolation matches scalar blocks at every fractional offset" {
+    let source = [0u8;1024]
+    for i in 0u64..source.len() { source[i] = ((i*73+i*i/13)&255).to_u8() }
+    for phase in 0u64..64 {
+        let mv = VpMotion { x: (phase&7).to_i32(), y: (phase>>3).to_i32() }
+        for n in [8u64,16] {
+            let actual = [77u8;288]
+            let expected = actual
+            vp_mc_block(mut actual,1,18,source,0,32,32,8,8,n,n,mv,false)
+            for block in 0u64..n*n/16 {
+                let x = 4*(block%(n/4))
+                let y = 4*(block/(n/4))
+                vp_mc_block(mut expected,1+y*18+x,18,source,0,32,32,8+x.to_i64(),8+y.to_i64(),4,4,mv,false)
+            }
+            assert actual == expected
+        }
+    }
+}
+
 test "VP8 vector filters match scalar rounding on both sides of a block edge" {
     for step in [1u64,8] {
         let across = 8/step

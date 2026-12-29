@@ -57,10 +57,13 @@ priv fn vp_expand_mode(job: VpJob, work: VpWork) -> VpMode {
     VpMode { reference: vp_job_reference(job).to_u64(), mode: vp_job_mode(job).to_u64(), chroma: vp_job_chroma(job).to_u64(), mv: [mv;16] }
 }
 
+// Estimate one compressed byte as six skipped macroblocks when dividing up the remaining rows.
+priv const VP_BYTE_COST: u64 = 6
+
 @inline
 priv fn vp_parse_cost(r: BoolReader, parts: [BoolReader], blocks: u64) -> u64 {
-    let n = 2*r.pos+blocks
-    for part in parts { n += 2*part.pos }
+    let n = VP_BYTE_COST*r.pos+blocks
+    for part in parts { n += VP_BYTE_COST*part.pos }
     n
 }
 
@@ -98,12 +101,11 @@ priv fn vp_dc_skips(h: VpHeader, p: VpProbs) -> [VpDcSkip;128] {
 priv fn vp_parse_rows(mut r: BoolReader, mut parts: [BoolReader], h: VpHeader, mut config: VpConfig,
     p: VpProbs, w: u64, rows: u64, steps: u64, mut work: VpWork) fails { Error } {
     let from = work.jobs.len()/w
-    // Split the remaining compressed bytes and allow four bits of work per macroblock, even a skipped one.
     let budget = 0u64
     if steps > 1 {
         let used = vp_parse_cost(r,parts,from*w)
-        let total = 2*r.data.len()+rows*w
-        for part in parts { total += 2*part.data.len() }
+        let total = VP_BYTE_COST*r.data.len()+rows*w
+        for part in parts { total += VP_BYTE_COST*part.data.len() }
         budget = used+(total-used)/steps
     }
     if from == 0 {

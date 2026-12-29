@@ -197,29 +197,74 @@ priv fn vp_store8(mut dst: [u8], at: u64, v: simd<i16,8>, step: u64 = 4) {
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_taps8(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,8> {
+priv fn vp_store16(mut dst: [u8], v: simd<i16,16>) {
+    let clamped = std.simd.i16x16.min(std.simd.i16x16.splat(255),std.simd.i16x16.max(std.simd.i16x16.splat(0),v))
+    let a = std.simd.i16x16.to_array(clamped)
+    for j in 0u64..16 { dst[j] = a[j].to_u8() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_load16(src: [u8], at: u64) -> simd<i16,16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_taps16(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,16> {
     // Center at 128 so the result of the signed 6-tap convolution fits in 16 bits.
-    let z = std.simd.i16x8.splat(-16320)
-        +vp_load8(src,at+step)*std.simd.i16x8.splat(t[1].to_i16())
-        +vp_load8(src,at+2*step)*std.simd.i16x8.splat(t[2].to_i16())
-        +vp_load8(src,at+3*step)*std.simd.i16x8.splat(t[3].to_i16())
-        +vp_load8(src,at+4*step)*std.simd.i16x8.splat(t[4].to_i16())
+    let samples = src[at..at+5*step+16]
+    let z = std.simd.i16x16.splat(-16320)
+        +vp_load16(samples,step)*std.simd.i16x16.splat(t[1].to_i16())
+        +vp_load16(samples,2*step)*std.simd.i16x16.splat(t[2].to_i16())
+        +vp_load16(samples,3*step)*std.simd.i16x16.splat(t[3].to_i16())
+        +vp_load16(samples,4*step)*std.simd.i16x16.splat(t[4].to_i16())
     if t[0] != 0 {
-        z += vp_load8(src,at)*std.simd.i16x8.splat(t[0].to_i16())
-            +vp_load8(src,at+5*step)*std.simd.i16x8.splat(t[5].to_i16())
+        z += vp_load16(samples,0)*std.simd.i16x16.splat(t[0].to_i16())
+            +vp_load16(samples,5*step)*std.simd.i16x16.splat(t[5].to_i16())
+    }
+    (z>>std.simd.i16x16.splat(7))+std.simd.i16x16.splat(128)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_taps8(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,8> {
+    let samples = src[at..at+5*step+8]
+    let z = std.simd.i16x8.splat(-16320)
+        +vp_load8(samples,step)*std.simd.i16x8.splat(t[1].to_i16())
+        +vp_load8(samples,2*step)*std.simd.i16x8.splat(t[2].to_i16())
+        +vp_load8(samples,3*step)*std.simd.i16x8.splat(t[3].to_i16())
+        +vp_load8(samples,4*step)*std.simd.i16x8.splat(t[4].to_i16())
+    if t[0] != 0 {
+        z += vp_load8(samples,0)*std.simd.i16x8.splat(t[0].to_i16())
+            +vp_load8(samples,5*step)*std.simd.i16x8.splat(t[5].to_i16())
     }
     (z>>std.simd.i16x8.splat(7))+std.simd.i16x8.splat(128)
 }
 
 @inline
 @overflow(wrap)
+priv fn vp_taps_wide(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64,
+    height: u64, step: u64, t: [i32;6]) {
+    for r in 0u64..height {
+        let v = vp_taps16(src,at+r*stride,step,t)
+        let start = out+r*pitch
+        vp_store16(mut dst[start..start+16],v)
+    }
+}
+
+@inline
+@overflow(wrap)
 priv fn vp_taps_rows(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64,
     width: u64, height: u64, step: u64, t: [i32;6]) {
+    if width == 16 {
+        vp_taps_wide(mut dst,out,pitch,src,at,stride,height,step,t)
+        return
+    }
     for r in 0u64..height {
         let q = out+r*pitch
         let p = at+r*stride
         vp_store8(mut dst,q,vp_taps8(src,p,step,t))
-        if width == 16 { vp_store8(mut dst,q+8,vp_taps8(src,p+8,step,t)) }
     }
 }
 
@@ -334,7 +379,9 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
         else if fx == 0 { vp_taps_rows(mut dst,dst_at,dst_stride,src,at-2*src_stride,src_stride,bw,bh,src_stride,ty) }
         else {
             let temp = [0u8;336]
-            vp_taps_rows(mut temp,0,bw,src,at-2*src_stride-2,src_stride,bw,bh+5,1,tx)
+            // Four-tap vertical phases never read the outer two rows.
+            let gap = if ty[0] == 0 { 1u64 } else { 0u64 }
+            vp_taps_rows(mut temp,gap*bw,bw,src,at-(2-gap)*src_stride-2,src_stride,bw,bh+5-2*gap,1,tx)
             vp_taps_rows(mut dst,dst_at,dst_stride,temp,0,bw,bw,bh,bw,ty)
         }
         return
