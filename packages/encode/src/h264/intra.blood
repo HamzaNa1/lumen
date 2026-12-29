@@ -62,11 +62,11 @@ priv fn intra_small(original: [i16], mut recon: [i16], stride: u64, x: u64, y: u
                 if best <= 3*lambda { break }
             }
         }
-        let dc = 0i32
-        let count = transform4(input,chosen,0,4,q,false,mut r.ac[i],mut dc)
-        mb.counts[i] = count
+        let dc = [0i32;2]
+        forward_blocks(input,chosen,0,4,q,false,mut r.ac[i..],mut dc,mut mb.counts[i..])
+        let count = mb.counts[i]
         if count > 0 { mb.pattern |= 1u8<<(j/4).to_u8() }
-        restore4(mut chosen,0,4,q,r.ac[i],false,dc,count)
+        restore4(mut chosen,0,4,q,r.ac[i],false,dc[0],count)
         for row in 0u64..4 {
             let pos = (y+py+row)*stride+x+px
             for col in 0u64..4 { recon[pos+col] = chosen[4*row+col] }

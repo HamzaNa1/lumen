@@ -43,16 +43,6 @@ priv fn transpose4(rows: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
 
 @inline(always)
 @overflow(wrap)
-priv fn integer_dct(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
-    let a = x[0]+x[3]
-    let b = x[1]+x[2]
-    let c = x[1]-x[2]
-    let d = x[0]-x[3]
-    [a+b,d+d+c,a-b,d-c-c]
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn integer_idct(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
     let a = x[0]+x[2]
     let b = x[0]-x[2]
@@ -116,39 +106,85 @@ priv fn quant_dc(q: Quantizer, value: i32) -> i16 {
     (if value < 0 { -level } else { level }).to_i16()
 }
 
+// Two adjacent 4x4 transforms fit in one row. Even the largest coefficient
+// (36 * 255) fits in a signed halfword before quantization.
+@inline(always)
 @overflow(wrap)
-priv fn transform4(original: [i16], pred: [i16], at: u64, stride: u64, q: Quantizer,
-    separate: bool, mut coded: [i16;16], mut dc: i32) -> u8 {
-    let delta = error4(original,at,stride,pred,at,stride)
-    let zero = std.simd.i32x4.splat(0)
-    if !std.simd.boolx4.any((delta[0]|delta[1]|delta[2]|delta[3]) != zero) {
-        dc = 0
-        coded = [0i16;16]
-        return 0
-    }
-    let rows = integer_dct(transpose4(integer_dct(transpose4(delta))))
-    dc = std.simd.i32x4.to_array(rows[0])[0]
-    let factors = q.factors
-    let scale = [std.simd.i32x4.from_array([factors[0],factors[1],factors[0],factors[1]]),
-        std.simd.i32x4.from_array([factors[1],factors[2],factors[1],factors[2]])]
+priv fn pair_dct(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
+    let a = rows[0]+rows[3]
+    let b = rows[1]+rows[2]
+    let c = rows[1]-rows[2]
+    let d = rows[0]-rows[3]
+    [a+b,d+d+c,a-b,d-c-c]
+}
+
+@inline(always)
+priv fn pair_transpose(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
+    let a = std.simd.i16x8.to_array(rows[0])
+    let b = std.simd.i16x8.to_array(rows[1])
+    let c = std.simd.i16x8.to_array(rows[2])
+    let d = std.simd.i16x8.to_array(rows[3])
+    [std.simd.i16x8.from_array([a[0],b[0],c[0],d[0],a[4],b[4],c[4],d[4]]),
+     std.simd.i16x8.from_array([a[1],b[1],c[1],d[1],a[5],b[5],c[5],d[5]]),
+     std.simd.i16x8.from_array([a[2],b[2],c[2],d[2],a[6],b[6],c[6],d[6]]),
+     std.simd.i16x8.from_array([a[3],b[3],c[3],d[3],a[7],b[7],c[7],d[7]])]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pair_quant(row: simd<i16,8>, q: Quantizer, k: u64) -> simd<i16,8> {
+    let a = q.factors[k].to_i16()
+    let b = q.factors[k+1].to_i16()
     let bias = std.simd.i32x4.splat(q.bias)
     let shift = std.simd.i32x4.splat(q.shift)
-    for i in 0u64..4 {
-        let v = rows[i]
-        let sign = v>>std.simd.i32x4.splat(31)
-        let levels = (std.simd.i32x4.max(v,zero-v)*scale[i&1]+bias)>>shift
-        rows[i] = (levels^sign)-sign
+    let mag = std.simd.i16x8.max(row,std.simd.i16x8.splat(0)-row)
+    let lo = std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([a,0,a,0,a,0,a,0]))
+    let hi = std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([0,b,0,b,0,b,0,b]))
+    let u = std.simd.i32x4.to_array((lo+bias)>>shift)
+    let v = std.simd.i32x4.to_array((hi+bias)>>shift)
+    let sign = row>>std.simd.i16x8.splat(15)
+    let levels = std.simd.i16x8.from_array([u[0].to_i16(),v[0].to_i16(),u[1].to_i16(),v[1].to_i16(),
+        u[2].to_i16(),v[2].to_i16(),u[3].to_i16(),v[3].to_i16()])
+    (levels^sign)-sign
+}
+
+@inline(always)
+priv fn pair_scan(rows: [simd<i16,8>;4], k: u64, mut coeff: [i16;16]) -> u8 {
+    let a = std.simd.i16x8.to_array(rows[0])
+    let b = std.simd.i16x8.to_array(rows[1])
+    let c = std.simd.i16x8.to_array(rows[2])
+    let d = std.simd.i16x8.to_array(rows[3])
+    coeff = [a[k],a[k+1],b[k],c[k],b[k+1],a[k+2],a[k+3],b[k+2],
+        c[k+1],d[k],d[k+1],c[k+2],b[k+3],c[k+3],d[k+2],d[k+3]]
+    std.simd.boolx16.bitmask(std.simd.i16x16.from_array(coeff) != std.simd.i16x16.splat(0)).popcount().to_u8()
+}
+
+@overflow(wrap)
+priv fn forward_blocks(original: [i16], pred: [i16], at: u64, stride: u64, q: Quantizer, separate: bool,
+    mut ac: [[i16;16]], mut dc: [i32], mut counts: [u8]) {
+    let zero = std.simd.i16x8.splat(0)
+    let rows = [zero;4]
+    for j in 0u64..4 {
+        let start = at+j*stride
+        if stride == 4 {
+            rows[j] = std.simd.i16x8.from_array([original[start]-pred[start],original[start+1]-pred[start+1],
+                original[start+2]-pred[start+2],original[start+3]-pred[start+3],0,0,0,0])
+        } else {
+            rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
+        }
     }
-    if separate { rows[0] &= std.simd.i32x4.from_array([0i32,-1,-1,-1]) }
-    if !std.simd.boolx4.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) {
-        coded = [0i16;16]
-        return 0
+    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return }
+    rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+    if separate {
+        let first = std.simd.i16x8.to_array(rows[0])
+        dc[0] = first[0].to_i32()
+        dc[1] = first[4].to_i32()
+        rows[0] &= std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
     }
-    let m = square4(rows)
-    for i in 0u64..16 {
-        coded[i] = m[player.SCAN4[i].to_u64()].to_i16()
-    }
-    std.simd.boolx16.bitmask(std.simd.i16x16.from_array(coded) != std.simd.i16x16.splat(0)).popcount().to_u8()
+    for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
+    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return }
+    counts[0] = pair_scan(rows,0,mut ac[0])
+    if stride > 4 { counts[1] = pair_scan(rows,4,mut ac[1]) }
 }
 
 @inline
@@ -239,12 +275,12 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
     let separate = !y || mb.kind == INTRA16
     if residual_zero(original,pred,q,y,separate) { return }
     let dc = [0i32;16]
-    for i in 0u64..blocks {
+    for pair in 0u64..blocks/2 {
+        let i = pair*2
         let at = (i%(n/4))*4+(i/(n/4))*4*n
         let index = base+i
-        let count = transform4(original,pred,at,n,q,separate,mut r.ac[index],mut dc[i])
-        mb.counts[index] = count
-        if count == 0 { continue }
+        forward_blocks(original,pred,at,n,q,separate,mut r.ac[index..],mut dc[i..],mut mb.counts[index..])
+        if mb.counts[index]|mb.counts[index+1] == 0 { continue }
         if !y { mb.pattern = (mb.pattern&15)|32 }
         else if separate { mb.pattern |= 15 }
         else { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
@@ -298,11 +334,13 @@ test "AVC plane rejection leaves no AC or DC symbols at the quantizer boundary" 
                     }
                     if !residual_zero(original,mid,q,luma,separate) { continue }
                     let dc = [0i32;16]
-                    let ac = [0i16;16]
-                    assert transform4(original,mid,0,if luma { 16u64 } else { 8u64 },q,separate,mut ac,mut dc[0]) == 0
+                    let ac = [[0i16;16];2]
+                    let counts = [0u8;2]
+                    forward_blocks(original,mid,0,if luma { 16u64 } else { 8u64 },q,separate,mut ac,mut dc,mut counts)
+                    assert counts == [0u8;2]
                     if separate {
                         for k in 1u64..16 { dc[k] = dc[0] }
-                        assert dc_transform(mut dc,q,luma,mut ac) == 0
+                        assert dc_transform(mut dc,q,luma,mut ac[0]) == 0
                     }
                 }
             }
