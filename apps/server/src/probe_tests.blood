@@ -1,80 +1,33 @@
 namespace server
 
-priv fn pump(mut child:std.sys.IoChild, program:str, input:[u8], limit:u64, deadline:u64, stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
-    let bytes = std.bytes.Bytes.new()
-    let sent = 0u64
-    let eof = false
-    if input.len() == 0 { child.close_stdin() }
-    loop {
-        let now = std.sys.Clock.now()
-        if stop.expired(now) { fail shutting_down() }
-        if now >= deadline { fail wire.internal("$program timed out") }
-        if eof {
-            if (child.wait_within(100000000) ?? { fail wire.internal("Cannot wait for $program") }).is_some() { break }
-            continue
-        }
-        if sent < input.len() {
-            let count = try { child.write_some(input[sent..input.len()])? } catch {
-                std.sys.IoError { kind, .. } => {
-                    if kind != .WouldBlock { fail wire.internal("Cannot feed $program") }
-                    0u64
-                }
-            }
-            sent += count
-            if sent == input.len() { child.close_stdin() }
-            else if count > 0 { continue }
-        }
-        let wait = if sent < input.len() { 1000000u64 } else { 100000000u64 }
-        let n = try { child.read_stdout_within(mut bytes,wait)? } catch {
-            std.sys.IoError { kind, .. } => {
-                if kind != .TimedOut { fail wire.internal("$program failed to read") }
-                continue
-            }
-        }
-        if bytes.len() > limit { fail wire.internal("$program output exceeded limit") }
-        if n == 0 {
-            if sent != input.len() { fail wire.internal("$program stopped reading") }
-            eof = true
-        }
-    }
-    bytes
-}
-
-priv fn capture(program: str, move args: Vec<str>, timeout_ms: i64, limit: u64, input: [u8], stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
-    let cmd = std.sys.command(program)
-    cmd.args = move args
-    cmd.timeout_ns = timeout_ms.to_u64()*1000000
-    let deadline = std.sys.Clock.now()+cmd.timeout_ns
-    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
-        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
-    }) ?? { fail wire.internal("Cannot start $program") }
-    let bytes = try { pump(mut child,program,input,limit,deadline,stop)? } catch {
-        error => { child.abort(); fail error }
-    }
-    let status = child.wait() ?? { fail wire.internal("$program timed out") }
-    if status != .Code(0) { fail wire.internal("$program exited unsuccessfully") }
-    bytes
+priv fn verify_segment(bytes: [u8]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-"])
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 15000000000
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(bytes) catch { e => { child.abort(); fail e } }
+    assert std.sys.PipeChild.close_exit(move child)? == .Code(0)
 }
 
 test "the browser decodes the final audio and video segments when the sound lasts ten milliseconds longer" {
-    provide { net.Http,std.sys.Host } {
-        let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",size:0,modified:0,
-            path:"tests/fixtures/playback.mp4",mime:"video/mp4"}
+    provide { VideoDevices,std.tasks.PoolTasks,std.sys.Host } {
+        let path = "tests/fixtures/playback.mp4"
+        let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",
+            size:std.sys.Fs.stat(path)?.len.to_i64(),modified:0,path,mime:"video/mp4"}
         let probe = probe_source(media.path,|| false)?
         let index = wire.piece_count(probe.duration)-1
         let duration = wire.piece_duration(probe.duration,index)
         assert index == 5 && duration == 10
         for audio in [false,true] {
             let level = if audio { wire.Quality {height:0,kbps:192} } else { wire.Quality {height:360,kbps:800} }
-            let args = segment_arguments(media,wire.Transcoding {},"",level,0,index,probe.duration)
-            let joined = std.text.join(args," ")
-            assert joined.contains(if audio { "-to 20.010" } else { "-to 20.250" })
-            assert joined.contains("-frames:v 1") == !audio
-            let data = capture("ffmpeg",move args,15000,262144,"",Shutdown {})?
+            let data = make_segment(media,wire.Transcoding {},"",level,0,index,probe.duration,|| false)?
             let spec = stream.Segment {index,duration,audio,width:640,height:360}
             let fragment = stream.fragment(data.view_of(),spec)?
-            let decoder: Vec<str> = ["-v","error","-xerror","-i","pipe:0","-f","null","-"]
-            let _ = capture("ffmpeg",move decoder,15000,65536,fragment.view_of(),Shutdown {})?
+            let movie = player.index(fragment.view_of())?
+            assert movie.tracks.len() == 1 && movie.tracks[0].samples.len() == 1
+            verify_segment(data.view_of())?
+            verify_segment(fragment.view_of())?
             assert (try stream.fragment(data.view_range(0,data.len()-1),spec)).is_err()
         }
     }

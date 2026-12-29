@@ -62,7 +62,7 @@ priv fn error_response(status: i32, message: str, request_id: str) -> net.Respon
     res
 }
 
-priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response needs { std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
     if web_path(r.path) {
         let origin = request_origin(r)
         let socket = if origin.starts_with("http") { "ws${origin[4..]}" } else { "" }
@@ -165,7 +165,7 @@ priv fn request_id(r: net.Request) -> str needs { net.Http, db.Native } {
     if wire.request_id_shape(supplied) { std.text.ascii_lower_str(supplied) } else { db.uuid() ?? "" }
 }
 
-priv fn accept(conn: u64, data: u64) -> i32 needs { std.tasks.Tasks, db.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, net.Http, std.Unsafe } {
+priv fn accept(conn: u64, data: u64) -> i32 needs { VideoDevices, std.tasks.Tasks, db.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, net.Http, std.Unsafe } {
     let start = std.sys.Clock.now()
     let r = net.request(conn) ?? { return error_response(400,"Invalid request","").reject(conn) }
     if std.text.ascii_lower_str(r.at(0)) == "jellyfin" { jelly_request(mut r) }
@@ -203,7 +203,7 @@ priv fn accept(conn: u64, data: u64) -> i32 needs { std.tasks.Tasks, db.Native, 
     handle(mut r,cfg,now,start,!normal)
 }
 
-priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -> i32 needs { std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http, std.sys.Stdio } {
+priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -> i32 needs { VideoDevices, std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http, std.sys.Stdio } {
     let id = r.request_id.clone()
     let res = try {
         dispatch(mut r, cfg, now)?
@@ -221,7 +221,7 @@ priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -
 
 @c_fn("lumen_request")
 pub fn request(conn: u64, data: u64) -> i32 {
-    provide { std.tasks.PoolTasks,db.Native,net.Http,std.sys.Host } { provide { std.Unsafe } { accept(conn,data) } }
+    provide { VideoDevices,std.tasks.PoolTasks,db.Native,net.Http,std.sys.Host } { provide { std.Unsafe } { accept(conn,data) } }
 }
 
 priv fn run(test_clock: bool) needs { std.sys.Random, db.Native, net.Http, Callbacks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.Unsafe } fails { wire.Error } {

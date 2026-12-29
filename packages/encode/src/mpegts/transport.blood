@@ -3,6 +3,8 @@ namespace encode
 pub const SEGMENT_BYTES: u64 = 16*1024*1024
 pub const TS_OFFSET: u64 = 126000
 
+pub fn Transport.video() -> Transport { Transport { audio:false } }
+
 pub struct Transport {
     audio: bool
     data: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -135,4 +137,16 @@ test "transport carries complete access units across stuffing and the 33 bit clo
     }
     assert units == 8 && bytes == 1+161+162+163+345+346+347+16384
     assert (try mux.write([1u8],base+36000,true)).is_err()
+}
+// Keep even a single-frame tail recognizable as transport in a 2 KiB probe window.
+// Short inputs containing one PES can otherwise be mistaken for an elementary stream.
+pub fn Transport.finish(move mux: Transport) -> std.bytes.Bytes fails { player.Error } {
+    if mux.units == 0 { fail .Malformed }
+    let bytes = move mux.data
+    while bytes.len() < 12*188 {
+        let end = bytes.len()+188
+        bytes.push_u32_be(0x471fff10)
+        bytes.resize(end,0xff)
+    }
+    move bytes
 }

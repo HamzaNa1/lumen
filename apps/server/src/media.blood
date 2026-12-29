@@ -58,7 +58,7 @@ priv fn media_request(r: net.Request) -> bool {
     r.parts.len() >= 6 && r.path.starts_with("/api/v1/media/${r.at(3)}/adaptive/") && !r.path.contains("//")
 }
 
-priv fn media_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { std.sys.Process, std.sys.Clock, db.Native, std.sys.Fs, net.Http } fails { wire.Error } {
+priv fn media_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, std.sys.Process, std.sys.Clock, db.Native, std.sys.Fs, net.Http } fails { wire.Error } {
     if !media_request(r) { fail wire.missing() }
     let key = client_key(r,cfg)
     let retry = shared(r,|mut state| enter_peer(mut state,key,now))

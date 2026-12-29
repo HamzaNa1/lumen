@@ -200,24 +200,6 @@ priv fn encoder_exited(r:net.Request, move child:std.sys.IoChild, deadline:u64) 
     false
 }
 
-priv fn encode_file(r: net.Request, executable: str, move args: Vec<str>, seconds: u64, limit: u64) -> std.bytes.Bytes needs { net.Http, std.sys.Process, std.sys.Clock } fails { wire.Error } {
-    let child = start_process(executable,move args)?
-    let bytes = std.bytes.Bytes.new()
-    let buf = std.bytes.Bytes.new()
-    let started = std.sys.Clock.now()
-    loop {
-        let more = try { next_output(r,mut child,mut buf,seconds)? } catch { err => { child.abort(); fail err } }
-        if !more { break }
-        if bytes.len()+buf.len() > limit || std.sys.Clock.now()-started > seconds*1000000000 {
-            child.abort()
-            fail service_unavailable("Conversion exceeds limits")
-        }
-        bytes.push_bytes(buf.view_of())
-    }
-    if !encoder_exited(r,move child,started+seconds*1000000000) || bytes.len() == 0 { fail service_unavailable("FFmpeg could not convert this media") }
-    bytes
-}
-
 priv fn convert(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let p = params(r)?
     let settings = transcoding(conn)?

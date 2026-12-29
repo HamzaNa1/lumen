@@ -33,7 +33,7 @@ pub fn audio_segment(size: u64, audio_index: u64, start_ms: u64, duration_ms: u6
             mux.write(frame.view_of(),i*1920,true)?
         }
     }
-    move mux.data
+    Transport.finish(move mux)?
 }
 
 test "two adjacent audio pieces independently encode identical overlap on the absolute sample grid" {
@@ -75,6 +75,6 @@ test "two adjacent audio pieces independently encode identical overlap on the ab
         assert packets[187] != packets[188]
         assert packets[187] == packets[189] && packets[188] == packets[190]
         let tail = audio_segment(data.len(),0,20000,10,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
-        assert tail.len() == 8*188
+        assert tail.len() == 12*188
     }
 }

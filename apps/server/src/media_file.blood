@@ -16,6 +16,7 @@ pub fn probe_source(path: str, cancelled: () -> bool, limit: u64 = encode.PROBE_
     if info.kind != .File || info.len < 8 { fail .Malformed }
     encode.probe(info.len,|at,n| { media_range(fd,at,n) },cancelled,limit)?
 }
+
 priv struct MediaWork {
     deadline: u64
     next_grant: u64
@@ -29,13 +30,19 @@ priv fn media_work(timeout_seconds: u64) -> MediaWork needs { std.sys.Clock } {
         next_grant: now+5000000000 }
 }
 
-priv fn interrupted(mut work: MediaWork, r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> bool
-    needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs } {
+priv fn poll_media(mut work: MediaWork, r: net.Request) -> bool needs { net.Http,std.sys.Clock } {
     let now = std.sys.Clock.now()
     if work.revoked || now >= work.deadline { return true }
     if now < work.next_poll { return false }
     work.next_poll = now+1000000
     if cancelled(r) { work.revoked = true; return true }
+    false
+}
+
+priv fn interrupted(mut work: MediaWork, r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> bool
+    needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs } {
+    if poll_media(mut work,r) { return true }
+    let now = std.sys.Clock.now()
     if now >= work.next_grant {
         let current = revalidate_media(conn,media,token,server_time(cfg)) ?? { work.revoked = true; return true }
         work.revoked = current.session != media.session || current.source != media.source || current.path != media.path ||

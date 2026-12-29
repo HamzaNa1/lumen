@@ -1,0 +1,104 @@
+namespace encode
+
+pub fn video_format(frame: player.Frame, fps: f64, height: u64, bitrate: u64) -> Video fails { player.Error } {
+    if frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
+        !(frame.pixel_aspect > 0.0 && frame.pixel_aspect < 1000.0) || height > 8192 { fail .Video }
+    let display = frame.width.to_f64()*frame.pixel_aspect
+    let adaptive = height > 0
+    let w = if adaptive { 2*std.num.max(1u64,(display*height.to_f64()/(2*frame.height).to_f64()).round().to_u64()) }
+        else { 2*std.num.max(1u64,(display.round().to_u64()+1)/2) }
+    let h = if adaptive { height } else { (frame.height+1)/2*2 }
+    let rate = if fps > 0.0 && fps <= 240.0 { fps } else { 24.0 }
+    let div = if (rate-rate.round()).abs() < 0.0001 { 1u64 }
+        else if rate <= 65.0 && (rate*1001.0-(rate*1001.0).round()).abs() < 0.1 { 1001u64 }
+        else { 100u64 }
+    let num = std.num.max(1u64,(rate*div.to_f64()).round().to_u64())
+    let factor = gcd(num,div)
+    let v = Video { width:w,height:h,rate:num/factor,divisor:div/factor,bitrate,
+        gop:if adaptive { 100000 } else { 48 },main:adaptive }
+    if !v.valid() { fail .Video }
+    v
+}
+
+pub struct VideoSegment {
+    video: Video
+    pts: u64 = 0
+    index: u64 = 0
+    priv src: Source
+    priv scale: Scaler = Scaler {}
+    priv end: u64
+    priv stub: bool
+    priv terminal: bool
+    priv exhausted: bool = false
+    priv threads: u64
+}
+
+pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, bitrate: u64, threads: u64,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> VideoSegment needs { std.tasks.Tasks } fails { player.Error } {
+    if height < 2 || total_ms > 604800000 || start_ms >= total_ms { fail .Limit }
+    let terminal = total_ms-start_ms <= 4000
+    let stub = terminal && total_ms-start_ms <= 100
+    let seconds = (if terminal && start_ms >= 1000 { start_ms-1000 } else { start_ms }).to_f64()/1000.0
+    let src = Source.open(size,player.Selection { seconds,audio:0 },load,cancelled)?
+    let start = start_ms*90
+    let end = std.num.min(start_ms+4000,total_ms)*90
+    let last = player.Frame.empty()
+    let pts = start
+    let exhausted = false
+    loop {
+        let .Some(chunk) = src.next(load,cancelled)? else { exhausted = true; break }
+        let item = move chunk
+        if item.frame.width == 0 { continue }
+        let time = (item.picture_time*90000.0).round().to_u64()
+        if time >= end && last.width > 0 { exhausted = true; break }
+        if last.width != 0 { src.recycle(mut last) }
+        last = move item.frame
+        if time >= start { pts = if time >= end || stub { start } else { time }; break }
+    }
+    if last.width == 0 { fail .Video }
+    let video = video_format(last,src.fps,height,bitrate)?
+    let scale = Scaler {}
+    let _ = scale.frame(mut last,video,threads,cancelled)?
+    src.recycle(mut last)
+    VideoSegment { video,src,scale,pts,end,terminal,stub,threads,exhausted }
+}
+
+pub fn VideoSegment.pixels(part: VideoSegment) -> [u8] { part.scale.pixels() }
+
+pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    if part.stub { return false }
+    if part.index >= 1024 || cancelled() { fail .Limit }
+    while !part.exhausted {
+        let .Some(chunk) = part.src.next(load,cancelled)? else { part.exhausted = true; break }
+        let item = move chunk
+        if item.frame.width == 0 { continue }
+        let pts = (item.picture_time*90000.0).round().to_u64()
+        if pts >= part.end { return false }
+        if pts <= part.pts { continue }
+        let _ = part.scale.frame(mut item.frame,part.video,part.threads,cancelled)?
+        part.src.recycle(mut item.frame)
+        part.index += 1
+        part.pts = pts
+        return true
+    }
+    if !part.terminal { return false }
+    let next = part.pts+(90000*part.video.divisor+part.video.rate/2)/part.video.rate
+    if next >= part.end { return false }
+    part.pts = next
+    part.index += 1
+    true
+}
+
+pub fn VideoSegment.software(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+    let encoder = H264.new(part.video,part.threads)?
+    let mux = Transport { audio:false }
+    loop {
+        let packet = encoder.picture(part.pixels(),cancelled)?
+        mux.write(packet.view_of(),part.pts,part.index == 0)?
+        if !part.advance(load,cancelled)? { break }
+    }
+    Transport.finish(move mux)?
+}

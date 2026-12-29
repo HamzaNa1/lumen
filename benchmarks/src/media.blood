@@ -57,7 +57,8 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
     host.ensure_dir(MEDIA_DIR)?
     if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
     if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; fuzz_outputs()?; return }
-    probes(if args.len() > 2 { args[2..] } else { args[..0] })?
+    let hls = args.len() >= 2 && args[1] == "--hls"
+    if !hls { probes(if args.len() > 2 { args[2..] } else { args[..0] })? }
     if args.len() >= 2 && args[1] == "--probes" { return }
     let clip = "$MEDIA_DIR/source.mp4"
     if !host.file(clip) {
@@ -66,6 +67,14 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
             "-crf","18","-g","48","-c:a","aac","-b:a","192k","-ac","2",clip.clone()])?
     }
     host.output("output\tfirst_ms\ttotal_ms\tbytes\tSSIM\tPSNR")
+    if hls {
+        let selected = if args.len() > 2 { args[2] } else { "" }
+        let threads = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 0u64 }
+        for q in wire.qualities(1080,0,true) {
+            if selected.is_empty() || q.id() == selected { measure_piece(clip,q,threads)? }
+        }
+        return
+    }
     for ext in ["jpg","png","webp"] {
         let file = "$MEDIA_DIR/source.$ext"
         if !host.file(file) { host.run(["ffmpeg","-nostdin","-v","error","-i",clip.clone(),"-frames:v","1",file.clone()])? }
@@ -95,6 +104,7 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         }
         args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts"])
         record("ref-${q.id()}.ts",clip,reference(args)?,q.height > 0)?
+        measure_piece(clip,q,0)?
     }
     audio_benchmark()?
     for mode in ["copy","h264","vp8"] {

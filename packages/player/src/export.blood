@@ -36,7 +36,7 @@ pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
         if plane.height == 0 || plane.width == 0 || plane.offset+(plane.height-1)*plane.stride+plane.width > length { return .None }
     }
     let full = s.signal.range == 2
-    let matrix = color_matrix(s.signal.matrix,full,frame.height > 576 || frame.width > 1024).code
+    let matrix = s.signal.matrix
     .Some(Yuv { planes,bytes:s.bytes.view_of(),wide:s.samples.view_of(),depth:frame.depth,full,matrix,transfer:s.signal.transfer })
 }
 
