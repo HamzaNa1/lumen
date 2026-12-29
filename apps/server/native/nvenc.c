@@ -2,20 +2,30 @@
 #include <dlfcn.h>
 #include <nvEncodeAPI.h>
 
+// NVENC requires four buffer pairs plus one per B-frame, even for synchronous encoding.
+enum { NV_BUFFERS = 4 };
+
 typedef struct {
     VideoDevice base;
     void *lib, *cuda, *context, *session;
     int (*destroy_context)(void *);
     NV_ENCODE_API_FUNCTION_LIST api;
-    NV_ENC_INPUT_PTR input;
-    NV_ENC_OUTPUT_PTR output;
+    int initialized;
+    NV_ENC_INPUT_PTR input[NV_BUFFERS];
+    NV_ENC_OUTPUT_PTR output[NV_BUFFERS];
 } Nv;
 
 static void nv_close(VideoDevice *device) {
     Nv *n = (Nv *)device;
     if (n->session) {
-        if (n->output) n->api.nvEncDestroyBitstreamBuffer(n->session, n->output);
-        if (n->input) n->api.nvEncDestroyInputBuffer(n->session, n->input);
+        if (n->initialized) {
+            NV_ENC_PIC_PARAMS eos = { .version = NV_ENC_PIC_PARAMS_VER, .encodePicFlags = NV_ENC_PIC_FLAG_EOS };
+            n->api.nvEncEncodePicture(n->session, &eos);
+        }
+        for (unsigned i = 0; i < NV_BUFFERS; ++i) {
+            if (n->output[i]) n->api.nvEncDestroyBitstreamBuffer(n->session, n->output[i]);
+            if (n->input[i]) n->api.nvEncDestroyInputBuffer(n->session, n->input[i]);
+        }
         n->api.nvEncDestroyEncoder(n->session);
     }
     if (n->context) n->destroy_context(n->context);
@@ -30,32 +40,47 @@ static int nv_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
     (void)sps; (void)sps_len; (void)pps; (void)pps_len;
     Nv *n = (Nv *)device;
     const VideoConfig *c = &device->config;
-    NV_ENC_LOCK_INPUT_BUFFER lock = { .version = NV_ENC_LOCK_INPUT_BUFFER_VER, .inputBuffer = n->input };
+    const unsigned slot = frame % NV_BUFFERS;
+    NV_ENC_INPUT_PTR input = n->input[slot];
+    NV_ENC_OUTPUT_PTR output = n->output[slot];
+    NV_ENC_LOCK_INPUT_BUFFER lock = { .version = NV_ENC_LOCK_INPUT_BUFFER_VER, .inputBuffer = input };
     if (n->api.nvEncLockInputBuffer(n->session, &lock)) return -1;
     uint8_t *y = lock.bufferDataPtr;
     int valid = y && lock.pitch >= c->width;
     if (valid) upload_nv12(c, src, y, lock.pitch, y + (size_t)lock.pitch * c->height, lock.pitch);
-    if (n->api.nvEncUnlockInputBuffer(n->session, n->input) || !valid) return -1;
+    if (n->api.nvEncUnlockInputBuffer(n->session, input) || !valid) return -1;
 
     NV_ENC_PIC_PARAMS pic = {
         .version = NV_ENC_PIC_PARAMS_VER, .inputWidth = c->width, .inputHeight = c->height,
         .inputPitch = lock.pitch, .frameIdx = frame, .inputTimeStamp = frame, .inputDuration = 1,
-        .inputBuffer = n->input, .outputBitstream = n->output,
+        .inputBuffer = input, .outputBitstream = output,
         .bufferFmt = NV_ENC_BUFFER_FORMAT_NV12, .pictureStruct = NV_ENC_PIC_STRUCT_FRAME
     };
     if (frame % c->gop == 0)
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     if (n->api.nvEncEncodePicture(n->session, &pic)) return -1;
-    NV_ENC_LOCK_BITSTREAM data = { .version = NV_ENC_LOCK_BITSTREAM_VER, .outputBitstream = n->output };
+    NV_ENC_LOCK_BITSTREAM data = { .version = NV_ENC_LOCK_BITSTREAM_VER, .outputBitstream = output };
     if (n->api.nvEncLockBitstream(n->session, &data)) return -1;
     size_t bytes = data.bitstreamSizeInBytes;
     valid = data.bitstreamBufferPtr && bytes && bytes <= cap;
     if (valid) memcpy(out, data.bitstreamBufferPtr, bytes);
-    if (n->api.nvEncUnlockBitstream(n->session, n->output) || !valid) return -1;
+    if (n->api.nvEncUnlockBitstream(n->session, output) || !valid) return -1;
     return (int)bytes;
 }
 
+static int nv_accepts_nv12(Nv *n) {
+    NV_ENC_BUFFER_FORMAT formats[64];
+    uint32_t count = 0, used = 0;
+    if (n->api.nvEncGetInputFormatCount(n->session, NV_ENC_CODEC_H264_GUID, &count) ||
+        !count || count > sizeof(formats) / sizeof(*formats) ||
+        n->api.nvEncGetInputFormats(n->session, NV_ENC_CODEC_H264_GUID, formats, count, &used) ||
+        used > count) return 0;
+    for (uint32_t i = 0; i < used; ++i) if (formats[i] == NV_ENC_BUFFER_FORMAT_NV12) return 1;
+    return 0;
+}
+
 static int nv_configure(Nv *n) {
+    if (!nv_accepts_nv12(n)) return 0;
     const VideoConfig *c = &n->base.config;
     NV_ENC_PRESET_CONFIG preset = {
         .version = NV_ENC_PRESET_CONFIG_VER, .presetCfg.version = NV_ENC_CONFIG_VER
@@ -99,15 +124,18 @@ static int nv_configure(Nv *n) {
         .frameRateNum = c->fps_num, .frameRateDen = c->fps_den, .enablePTD = 1, .encodeConfig = cfg
     };
     if (n->api.nvEncInitializeEncoder(n->session, &params)) return 0;
-    NV_ENC_CREATE_INPUT_BUFFER input = {
-        .version = NV_ENC_CREATE_INPUT_BUFFER_VER, .width = c->width, .height = c->height,
-        .bufferFmt = NV_ENC_BUFFER_FORMAT_NV12
-    };
-    if (n->api.nvEncCreateInputBuffer(n->session, &input)) return 0;
-    n->input = input.inputBuffer;
-    NV_ENC_CREATE_BITSTREAM_BUFFER output = { .version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER };
-    if (n->api.nvEncCreateBitstreamBuffer(n->session, &output)) return 0;
-    n->output = output.bitstreamBuffer;
+    n->initialized = 1;
+    for (unsigned i = 0; i < NV_BUFFERS; ++i) {
+        NV_ENC_CREATE_INPUT_BUFFER input = {
+            .version = NV_ENC_CREATE_INPUT_BUFFER_VER, .width = c->width, .height = c->height,
+            .bufferFmt = NV_ENC_BUFFER_FORMAT_NV12
+        };
+        if (n->api.nvEncCreateInputBuffer(n->session, &input)) return 0;
+        n->input[i] = input.inputBuffer;
+        NV_ENC_CREATE_BITSTREAM_BUFFER output = { .version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER };
+        if (n->api.nvEncCreateBitstreamBuffer(n->session, &output)) return 0;
+        n->output[i] = output.bitstreamBuffer;
+    }
     return 1;
 }
 
