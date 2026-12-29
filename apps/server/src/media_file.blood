@@ -35,7 +35,7 @@ priv fn poll_media(mut work: MediaWork, r: net.Request) -> bool needs { net.Http
     if work.revoked || now >= work.deadline { return true }
     if now < work.next_poll { return false }
     work.next_poll = now+1000000
-    if cancelled(r) { work.revoked = true; return true }
+    if cancelled(r) || net.Http.peer_closed(r.conn) != 0 { work.revoked = true; return true }
     false
 }
 

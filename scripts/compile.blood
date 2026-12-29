@@ -56,10 +56,10 @@ priv fn wasm(entry: str, name: str) needs { std.sys.Process } fails { wire.Error
     host.run(["wasm-validate", path])?
 }
 
-priv fn http_ready() -> bool needs { std.sys.Fs } {
+priv fn http_ready() -> bool needs { Hash,std.sys.Fs } {
     if !host.file("$NATIVE/liblumen_http.a") { return false }
     let built = std.sys.Fs.read_text("$NATIVE/revision") ?? ""
-    built.trim() == CIVET_REVISION
+    built.trim() == (http_version() ?? { return false })
 }
 
 priv fn server(dev: bool, fixture: bool) needs { std.sys.Env, Hash, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
