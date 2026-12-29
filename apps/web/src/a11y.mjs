@@ -1169,6 +1169,19 @@ function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
   return dlg
 }
 
+function updateEncoderTest(dlg, tc) {
+  const test = dlg.querySelector('[data-a11y-key="action:test-encoder"]')
+  if (test) {
+    test.disabled = tc.saving || tc.testRunning
+    const result = dlg.querySelector('[data-encoder-result]')
+    result.hidden = !tc.testMessage
+    result.setAttribute('role', tc.testFailed ? 'alert' : 'status')
+    if (result.textContent !== tc.testMessage) result.textContent = tc.testMessage
+  }
+  dlg.querySelector('[data-a11y-key="save:transcoding"]').disabled =
+    (!tc.dirty && !tc.saveError) || tc.saving || tc.saveBlocked
+}
+
 function renderDialogMirror(root, s, dispatch, focusAfter) {
   if (!s.dialog) {
     delete root.dataset.dialog
@@ -1268,9 +1281,8 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       if (tc.encoderTest) {
         dlg.appendChild(btn('Test encoder', () => dispatch({ kind: 'action', name: 'test-encoder' }), {
           'data-a11y-key': 'action:test-encoder',
-          disabled: !!tc.saving || !!tc.testRunning,
         }))
-        if (tc.testMessage) dlg.appendChild(el('div', { role: tc.testFailed ? 'alert' : 'status', text: tc.testMessage }))
+        dlg.appendChild(el('div', { 'data-encoder-result': '' }))
       }
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
@@ -1291,8 +1303,8 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       }, [btn(tc.saveError ? 'Retry' : 'Save transcoding settings', null, {
         type: 'submit',
         'data-a11y-key': 'save:transcoding',
-        disabled: (!tc.dirty && !tc.saveError) || !!tc.saving || !!tc.saveBlocked,
       })]))
+      updateEncoderTest(dlg, tc)
     }
   } else if (s.dialog === 'user') {
     const ue = s.userEdit || {}
@@ -1624,6 +1636,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let lastShellKey = ''
   let lastMatchKey = ''
   let lastMatchTab = ''
+  let lastEncoderKey = ''
   let autoLoadedCursor = ''
 
   function focusAfter(key) {
@@ -1635,6 +1648,15 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   }
 
   function updateDialog(state) {
+    const tc = state.dialog === 'settings' && state.category === 'Transcoding' && state.transcoding
+    // A test can finish between pointerdown and click on Save, Discard or a switch.
+    const encoderKey = tc?.loaded && tc.encoderTest && JSON.stringify([state.admin, state.capabilities?.transcoding,
+      state.choiceOpen, { ...tc, testRunning: null, testMessage: null, testFailed: null, saveBlocked: null }])
+    if (encoderKey && encoderKey === lastEncoderKey) {
+      updateEncoderTest(semanticOver, tc)
+      return
+    }
+    lastEncoderKey = encoderKey
     const match = state.dialog === 'item' ? state.match : null
     const key = match && JSON.stringify(match)
     if (key && key === lastMatchKey) return

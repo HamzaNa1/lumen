@@ -215,18 +215,25 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
         d.enabled(p,save,false)?
         d.enabled(p,test_button,true)?
         d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png",true)?
-        d.routes(p,[hold])?
+        d.routes(p,[hold.clone()])?
         d.click(p,test_button)?
         let retest = d.hold_request(p,"")?
         d.contains(p,status,"Testing H.264")?
         d.release(retest)?
         d.contains(p,alert,"GPU 65535")?
-        d.routes(p,[])?
+        d.routes(p,[hold])?
         d.enter(p,"GPU devices","65535,1")?
         d.enter(p,"Maximum jobs per GPU","3")?
+        let edited = d.hold_request(p,"")?
         d.click(p,enable)?
-        d.click(p,save)?
+        d.enabled(p,save,true)?
+        d.hover(p,save)?
+        d.mouse_down(p)?
+        d.release(edited)?
+        d.contains(p,alert,"GPU 65535")?
+        d.mouse_up(p)?
         d.visible(p,pw.text(saved))?
+        d.routes(p,[])?
         d.reload(p)?
         open_settings(mut d,p,"Transcoding")?
         d.has_value(p,pw.label("GPU devices"),"65535,1")?
