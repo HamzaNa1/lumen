@@ -54,6 +54,11 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
                     let source = original.tracks[0]
                     let expected = if video == .Copy { i } else { source.decode_index(i) }
                     assert (t.samples[i].pts-source.samples[expected].pts).abs() < 0.00002
+                    if video == .Copy && name == "motion.mp4" {
+                        let a = source.samples[i]
+                        let b = t.samples[i]
+                        assert input[a.offset..a.offset+a.size.to_u64()] == bytes.view_of()[b.offset..b.offset+b.size.to_u64()]
+                    }
                     if video != .Copy && i > 0 {
                         let previous = t.samples[i-1]
                         assert (previous.pts+previous.duration-t.samples[i].pts).abs() < 0.5/90000.0

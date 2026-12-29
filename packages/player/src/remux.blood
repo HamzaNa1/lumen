@@ -70,11 +70,11 @@ pub fn Playback.sample(p: Playback, lane: u64, index: u64) -> Option<Sample> {
     .Some(p.movie.tracks[lane].samples[index])
 }
 
-pub fn Playback.packet(p: Playback, lane: u64, index: u64, bytes: [u8]) -> Vec<u8> fails { Error } {
+// An empty result means the input range already contains the complete packet.
+pub fn Playback.repack(p: Playback, lane: u64, index: u64, bytes: [u8]) -> Vec<u8> fails { Error } {
     let .Some(s) = p.sample(lane,index) else { fail .Malformed }
     if bytes.len() != s.size.to_u64() || bytes.len() > MAX_PACKET { fail .Limit }
-    let payload = mux_payload(p.movie,lane,s,bytes)?
-    if payload.is_empty() { bytes.to_vec() } else { move payload }
+    mux_payload(p.movie,lane,s,bytes)?
 }
 
 pub fn avc_sets(data: [u8]) -> ([u8],[u8]) fails { Error } {

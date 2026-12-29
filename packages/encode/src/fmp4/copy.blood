@@ -86,12 +86,11 @@ priv fn copy_packets(mut src: Source, mut c: CopyLane, mut run: stream.SampleRun
         let n = sample.size.to_u64()
         if n == 0 || n > player.MAX_PACKET { fail .Limit }
         let bytes = src.reader.fetch(sample.offset,n,65536,load,cancelled)?
-        let packet = src.playback.packet(c.lane,c.index,bytes[..n])?
-        if video {
-            let avc = copy_avc(packet,c.length)?
-            if !avc.is_empty() { packet = move avc }
-        }
-        run.push(packet,pts,dts,duration,sample.key) ?? { fail .Malformed }
+        let replaced = src.playback.repack(c.lane,c.index,bytes[..n])?
+        let packet = if replaced.is_empty() { bytes[..n] } else { replaced.view_of() }
+        let avc = if video { copy_avc(packet,c.length)? } else { [] }
+        let payload = if avc.is_empty() { packet } else { avc.view_of() }
+        run.push(payload,pts,dts,duration,sample.key) ?? { fail .Malformed }
         c.index += 1
     }
 }
