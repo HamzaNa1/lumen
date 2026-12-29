@@ -8,9 +8,9 @@ priv struct Measurement {
     total_ns: u64
 }
 
-priv fn reference(args: Vec<str>) -> Measurement needs { std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn reference(args: Vec<str>, threads: u64 = 2) -> Measurement needs { std.sys.Process, std.sys.Clock } fails { wire.Error } {
     let cmd = std.sys.command("ffmpeg")
-    cmd.args = ["-nostdin","-v","error","-threads","2","-filter_threads","2"]
+    cmd.args = ["-nostdin","-v","error","-threads","$threads","-filter_threads","$threads"]
     for arg in args { cmd.args.push(arg.clone()) }
     cmd.args.push("pipe:1")
     let start = std.sys.Clock.now()
@@ -53,8 +53,19 @@ priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std
     host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality")
 }
 
+priv fn media_threads(args: [str], at: u64) -> u64 fails { wire.Error } {
+    if args.len() <= at { return (wire.Transcoding {}).threads.to_u64() }
+    let n = std.num.parse_u64(args[at]) ?? { fail wire.bad("Invalid thread count") }
+    if n > 256 { fail wire.bad("Invalid thread count") }
+    n
+}
+
 priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     host.ensure_dir(MEDIA_DIR)?
+    if args.len() >= 3 && args[1] == "--compare" {
+        compare_video(args[2],media_threads(args,3)?)?
+        return
+    }
     if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
     if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; fuzz_outputs()?; return }
     let hls = args.len() >= 2 && args[1] == "--hls"
@@ -71,15 +82,16 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
     if progressive {
         let input = if args.len() > 2 { args[2] } else { clip }
         for mode in ["copy","h264","vp8"] {
-            if args.len() < 4 || mode == args[3] { measure_conversion(input,mode)? }
+            if args.len() < 4 || mode == args[3] { measure_conversion(input,mode,media_threads(args,4)?)? }
         }
         return
     }
     if hls {
         let selected = if args.len() > 2 { args[2] } else { "" }
-        let threads = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 0u64 }
+        let threads = media_threads(args,3)?
+        let input = if args.len() > 4 { args[4] } else { clip }
         for q in wire.qualities(1080,0,true) {
-            if selected.is_empty() || q.id() == selected { measure_piece(clip,q,threads)? }
+            if selected.is_empty() || q.id() == selected { measure_piece(input,q,threads)? }
         }
         return
     }
@@ -99,6 +111,13 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
             record("blood-$ext-$width.$codec",file,Measurement { bytes:move scaled,first_ns:elapsed,total_ns:elapsed },true)?
         }
     }
+    compare_video(clip,media_threads(args,2)?)?
+    audio_benchmark()?
+}
+
+priv fn compare_video(clip: str, threads: u64)
+    needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    host.output("HLS and progressive output with $threads requested threads")
     let levels = wire.qualities(1080,0,true)
     levels.push(wire.Quality { height:0,kbps:wire.AUDIO_KBPS })
     for q in levels {
@@ -107,14 +126,13 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         else {
             args.append_move(["-map","0:V:0","-vf","scale=-2:${q.height}:out_color_matrix=bt709:out_range=tv,format=yuv420p",
                 "-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-c:v","libx264","-profile:v","main",
-                "-g","100000","-threads","2","-preset","veryfast","-crf","23","-sc_threshold","0","-forced-idr","1",
+                "-g","100000","-threads","$threads","-preset","veryfast","-crf","23","-sc_threshold","0","-forced-idr","1",
                 "-maxrate","${q.kbps}k","-bufsize","${q.kbps*2}k"])
         }
         args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts"])
-        record("ref-${q.id()}.ts",clip,reference(args)?,q.height > 0)?
-        measure_piece(clip,q,0)?
+        record("ref-${q.id()}.ts",clip,reference(args,threads)?,q.height > 0)?
+        measure_piece(clip,q,threads)?
     }
-    audio_benchmark()?
     for mode in ["copy","h264","vp8"] {
         let args:Vec<str> = ["-i",clip.clone()]
         let format = if mode == "vp8" { "webm" } else { "mp4" }
@@ -123,11 +141,11 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
             "h264" => args.append_move(["-c:v","libx264","-preset","veryfast","-crf","23","-profile:v","baseline","-bf","0","-g","48","-c:a","aac","-b:a","192k"]),
             _ => args.append_move(["-c","copy"])
         }
-        args.append_move(["-threads","2"])
+        args.append_move(["-threads","$threads"])
         if format == "mp4" { args.append_move(["-movflags","+frag_keyframe+empty_moov+default_base_moof","-frag_duration","1000000"]) }
         else { args.append_move(["-cluster_time_limit","1000"]) }
         args.append_move(["-f",format.clone()])
-        record("ref-$mode.$format",clip,reference(args)?,true)?
-        measure_conversion(clip,mode)?
+        record("ref-$mode.$format",clip,reference(args,threads)?,true)?
+        measure_conversion(clip,mode,threads)?
     }
 }

@@ -7,8 +7,9 @@ priv const BENCH_HELP:str = """
       media                        measure probes, artwork, 4s segments and first output
       media --probes [FILES...]    compare bounded headers against ffprobe
       media --fuzz | --audio       exercise malformed inputs or the adaptive audio join
-      media --hls [LEVEL [N]]      time a rendition (e.g. 720p) with N worker threads
-      media --progressive [FILE [copy|h264|vp8]]    measure a progressive conversion
+      media --compare FILE [N]     compare 4s of 1080p24 AVC/AAC using N threads (0 uses all)
+      media --hls [LEVEL [N [FILE]]]    time a rendition (e.g. 720p) with N worker threads
+      media --progressive [FILE [copy|h264|vp8 [N]]]    measure a progressive conversion
       decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
       video-presentation           measure playback and presentation for generated or supplied clips
       cache                        compare cache profiles

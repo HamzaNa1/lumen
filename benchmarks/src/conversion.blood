@@ -1,6 +1,6 @@
 namespace bench
 
-priv fn measure_conversion(clip: str, mode: str)
+priv fn measure_conversion(clip: str, mode: str, threads: u64)
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
     let source = std.sys.Fs.read(clip) ?? { fail wire.internal("Cannot read the benchmark video") }
     let settings = match mode {
@@ -9,6 +9,7 @@ priv fn measure_conversion(clip: str, mode: str)
         "vp8" => encode.Conversion { video:.Vp8,audio:.Opus },
         _ => fail wire.bad("Unknown conversion")
     }
+    settings.threads = threads
     let started = std.sys.Clock.now()
     let mux = encode.Progressive.open(source.len(),settings,|at,n| {
         std.bytes.Bytes.from_vec(source[at..at+n].to_vec())
@@ -21,6 +22,7 @@ priv fn measure_conversion(clip: str, mode: str)
         match move next {
             .Chunk { bytes } => {
                 if first == 0 { first = std.sys.Clock.now()-started }
+                if bytes.len() > 67108864-out.len() { fail wire.internal("Conversion exceeded 64 MiB") }
                 out.push_bytes(bytes.view_of())
             }
             .End => break,
