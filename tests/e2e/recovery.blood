@@ -1,12 +1,5 @@
 namespace qa
 
-priv fn hold_media_child(port:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
-    let n = std.num.parse_u64(port) ?? { fail wire.bad("Invalid media fixture listener.") }
-    let stream = tcp(n.to_u16())?
-    defer disconnect(move stream)
-    while receive(mut stream,pw.deadline(pw.TIMEOUT))? {}
-}
-
 priv fn await_provider(source:std.os.Fd, target:str) -> Socket needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
     let end = pw.deadline(pw.TIMEOUT)
     readable(source,end)?

@@ -31,8 +31,11 @@ priv fn option(mut vars:Vec<str>, name:str, value:str) {
 priv fn server_environment(lab:Sandbox, extra:Vec<str>) -> Vec<str> needs { std.sys.Env } fails { wire.Error } {
     let values:Vec<str> = []
     for (name,value) in std.sys.Env.vars() {
+        if !lab.released_server && std.text.ascii_lower_str(name) == "path" { continue }
         if !name.starts_with("LUMEN_") && name != "LOG_LEVEL" { values.push("$name=$value") }
     }
+    // Fixture generation may use FFmpeg. Candidate servers have no external media tools.
+    if !lab.released_server { values.push("PATH=${std.path.join(lab.root,"empty-bin")}") }
     for entry in ["LUMEN_WEB_APP=required","LUMEN_LOG_FORMAT=json","LUMEN_LAN_DISCOVERY=off","LUMEN_TLS_PORT=off",
         "LUMEN_MAX_REQUESTS_PER_MINUTE=100000","LUMEN_LOGIN_ATTEMPTS_PER_MINUTE=1000"] { values.push(entry.clone()) }
     for entry in extra {

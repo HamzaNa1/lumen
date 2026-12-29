@@ -112,6 +112,18 @@ priv fn conversion(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.Proc
         let duration = std.num.parse_f64(wire.text(info,"duration")) ?? 0.0
         check(duration > 6.9 && duration < 7.3,"Wrong offset after conversion ($duration seconds).")?
     }
+    host.run(["ffmpeg","-v","error","-nostdin","-xerror","-i",output,"-f","null","-"])?
+    for (options,name,expected) in [
+        ("video=copy&audio=copy","copy.mp4",r#"{"streams":[{"codec_name":"h264"},{"codec_name":"aac"}]}"#),
+        ("format=webm&video=vp8&audio=opus&start=17.25","seek.webm",r#"{"streams":[{"codec_name":"vp8"},{"codec_name":"opus","sample_rate":"48000","channels":2}]}"#),
+        ("format=webm&video=none&audio=opus&start=19.9","tail.webm",r#"{"streams":[{"codec_name":"opus","sample_rate":"48000","channels":2}]}"#)
+    ] {
+        let response = request(mut d,lab,"GET","$path?transcode=1&$options",[bearer(grant)],200)?
+        let file = std.path.join(lab.config.artifacts,name)
+        host.write(file,response.bytes)?
+        expect_json(probe_file(file,"stream=codec_name,channels,sample_rate")?,expected)?
+        host.run(["ffmpeg","-v","error","-nostdin","-xerror","-i",file,"-f","null","-"])?
+    }
     let _ = request(mut d,lab,"GET","$path?transcode=1&start=-1",[bearer(grant)],400)?
     stop_playback(mut d,lab,token,playback)?
     let _ = request(mut d,lab,"GET",url,[bearer(grant)],404)?
@@ -177,8 +189,8 @@ priv fn stop_and_drain(mut d:pw.Driver, lab:Lab, token:str, session:str, mut str
 priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Poll,std.sys.Net,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let source = listen(0)?
     defer std.sys.Net.close_quiet(move source)
-    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the encoder child.") }
-    start(mut lab,["LUMEN_E2E_ENCODER_PORT=$port"])?
+    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the encoder.") }
+    start(mut lab,[])?
     let admin = register(mut d,lab)?
     let settings = get(mut d,lab,admin,ENCODING)?
     let _ = api(mut d,lab,admin,"PUT",ENCODING,wire.overlay(settings,r#"{"maxJobs":1}"#))?
@@ -216,19 +228,18 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
         stop_and_drain(mut d,lab,admin,third,mut stream)?
     }
 
-    let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find the encoder fixture.") }
-    let stalled = wire.overlay(settings,"{\"maxJobs\":1,\"ffmpeg\":${wire.quote(exe)}}")
-    let _ = api(mut d,lab,admin,"PUT",ENCODING,stalled)?
+    stop(mut lab)?
+    start(mut lab,["LUMEN_E2E_ENCODER_PORT=$port"])?
     let film = play(mut d,lab,admin,item)?
     let stream = socket(lab)?
     defer disconnect(move stream)
     check(open_conversion(mut stream,lab,film)? == 200,"Cannot open a slow encoder.")?
     readable(source,pw.deadline(pw.TIMEOUT))?
-    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("No encoder process started.") }
+    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("The conversion never reached its pause point.") }
     let peer = Socket {fd:move fd}
     defer disconnect(move peer)
     stop_playback(mut d,lab,admin,film)?
-    check(!receive(mut peer,pw.deadline(4000))?,"Encoder outlived its session after closing stdout.")?
+    check(!receive(mut peer,pw.deadline(4000))?,"The paused conversion outlived its playback session.")?
     let _ = api(mut d,lab,admin,"PUT",ENCODING,settings)?
     disconnect(wait_encoder(lab,play(mut d,lab,admin,item)?)?)
 }

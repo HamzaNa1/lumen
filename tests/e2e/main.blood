@@ -70,12 +70,6 @@ priv fn exercise(project:str, name:str, dir:str, trace:bool) needs { FileLinks,s
 }
 
 priv fn run(args:Vec<str>) needs { FileLinks,std.os.Libc,std.sys.Net,std.sys.Poll,db.Native,std.sys.Process,std.sys.Clock,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
-    if args.len() > 2 && args[0] == "-hide_banner" && args[1] == "-loglevel" {
-        std.sys.Stdio.write_out("sample") ?? { fail wire.bad("Cannot write encoder sample.") }
-        std.sys.close_raw(1)
-        hold_media_child(host.env("LUMEN_E2E_ENCODER_PORT"))?
-        return
-    }
     if args.len() == 4 && args[0] == "--listener" { run_listener(args[1],args[2],args[3])?; return }
     if args.len() == 2 && args[0] == "--claim-worker" { claim_worker(args[1])?; return }
     if args.len() == 2 && args[0] == "--validation-worker" { validation_worker(args[1])?; return }

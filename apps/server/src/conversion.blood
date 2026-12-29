@@ -90,22 +90,11 @@ priv fn cancelled(r: net.Request) -> bool needs { net.Http } {
     })
 }
 
-priv fn encoder_program(settings: wire.Transcoding, gpu: str) -> Vec<str> {
-    let args: Vec<str> = ["-hide_banner","-loglevel","error","-nostdin","-threads","${settings.threads}",
-        "-filter_threads","${settings.threads}","-protocol_whitelist","file,pipe"]
-    if !gpu.is_empty() && settings.encoder == "vaapi" { args.append_move(["-vaapi_device",gpu.clone()]) }
-    args
-}
-
-priv fn h264_name(encoder: str) -> str {
-    match encoder { "nvenc" => "h264_nvenc", "vaapi" => "h264_vaapi", _ => "libx264" }
-}
-
 priv struct Conversion {
     video: str
     audio: str
     format: str
-    start: str
+    start: f64
     index: i64
 }
 
@@ -117,42 +106,15 @@ priv fn params(r: net.Request) -> Conversion fails { wire.Error } {
     let start = if r.has("start") { r.param("start") } else { "0" }
     let seconds = std.num.parse_f64(start) ?? { fail wire.bad("Invalid start time") }
     if !(seconds >= 0.0 && seconds <= 604800.0) || start.len() > 40 ||
-        (format == "webm" && ((video != "vp8" && video != "none") || audio != "opus")) {
+        (format == "webm" && ((video != "vp8" && video != "none") || audio != "opus")) ||
+        (format == "mp4" && (video == "vp8" || audio == "opus")) {
         fail wire.bad("Invalid transcoding parameters")
     }
     if seconds > 0.0 {
         if video == "copy" { video = "h264" }
         if audio == "copy" { audio = "aac" }
     }
-    Conversion { video, audio, format, start, index }
-}
-
-priv fn movie_arguments(media: Media, settings: wire.Transcoding, gpu: str, p: Conversion) -> Vec<str> {
-    let args = encoder_program(settings,gpu)
-    args.append_move(["-ss",p.start.clone(),"-i",media.path.clone(),"-map","0:V:0?","-map","0:a:${p.index}?","-sn","-dn"])
-    let pad = "pad=ceil(iw/2)*2:ceil(ih/2)*2"
-    match p.video {
-        "none" => args.push("-vn"),
-        "copy" => args.append_move(["-c:v","copy"]),
-        "vp8" => args.append_move(["-c:v","libvpx","-deadline","realtime","-cpu-used","4","-b:v","4M","-vf","$pad,format=yuv420p","-g","48"]),
-        _ => {
-            let va = settings.encoder == "vaapi"
-            let vf = if va { "$pad,format=nv12,hwupload" } else { "$pad,format=yuv420p" }
-            let profile = if va { "constrained_baseline" } else { "baseline" }
-            args.append_move(["-c:v",h264_name(settings.encoder)])
-            if settings.encoder == "cpu" { args.append_move(["-preset","veryfast","-crf","23"]) }
-            if settings.encoder == "nvenc" { args.append_move(["-gpu",gpu.clone()]) }
-            args.append_move(["-profile:v",profile,"-bf","0","-vf",vf,"-g","48"])
-        }
-    }
-    let codec = if p.audio == "opus" { "libopus" } else { p.audio.clone() }
-    args.append_move(["-threads","${settings.threads}","-c:a",codec])
-    if p.audio != "copy" { args.append_move(["-ac","2","-b:a","192k"]) }
-    if p.format == "mp4" {
-        args.append_move(["-movflags","+frag_keyframe+empty_moov+default_base_moof","-frag_duration","1000000"])
-    } else { args.append_move(["-cluster_time_limit","1000"]) }
-    args.append_move(["-f",p.format.clone(),"pipe:1"])
-    args
+    Conversion { video, audio, format, start:seconds, index }
 }
 
 priv fn check_revision(media: Media) needs { std.sys.Fs } fails { wire.Error } {
@@ -160,81 +122,88 @@ priv fn check_revision(media: Media) needs { std.sys.Fs } fails { wire.Error } {
     if st.kind != .File || st.len.to_i64() != media.size || st.modified.ns/1000000 != media.modified { fail wire.missing() }
 }
 
-priv fn start_process(program: str, move args: Vec<str>) -> std.sys.IoChild needs { std.sys.Process } fails { wire.Error } {
-    let command = std.sys.command(program)
-    command.args = move args
-    std.sys.spawn_io(command,std.sys.SpawnOptions {
-        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
-    }) ?? { fail service_unavailable("FFmpeg could not start") }
+priv fn conversion_options(p: Conversion, settings: wire.Transcoding) -> encode.Conversion {
+    let video: encode.PictureCodec = match p.video {
+        "none" => .None,
+        "vp8" => .Vp8,
+        "copy" => .Copy,
+        _ => if settings.encoder == "cpu" { .Avc } else { .Device },
+    }
+    let audio: encode.SoundCodec = match p.audio { "copy" => .Copy, "opus" => .Opus, _ => .Aac }
+    encode.Conversion { video,audio,
+        index:p.index.to_u64(),start:p.start,threads:settings.threads.to_u64() }
 }
 
-priv fn next_output(r: net.Request, mut child: std.sys.IoChild, mut buf: std.bytes.Bytes, seconds: u64) -> bool needs { net.Http, std.sys.Clock } fails { wire.Error } {
-    let started = std.sys.Clock.now()
-    buf.clear()
+priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str, gpu: str,
+    settings: wire.Transcoding, options: encode.Conversion, mut res: net.Response)
+    needs { db.Native,net.Http,VideoDevices,std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let fd = std.sys.Fs.open(media.path,.ReadNonBlockNoFollow) ?? { fail unavailable() }
+    defer std.sys.Fs.close_quiet(move fd)
+    let work = media_work(20)
+    let mux = encode.Progressive.open(media.size.to_u64(),options,|at,n| { media_range(fd,at,n) },
+        || poll_media(mut work,r)) ?? { fail service_unavailable("Cannot open the selected media tracks") }
+    let device: Option<DeviceEncoder> = .None
+    defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
     loop {
-        if cancelled(r) { fail service_unavailable("Conversion cancelled") }
-        let n = try { child.read_stdout_within(mut buf,200000000)? } catch {
-            std.sys.IoError { kind, .. } => {
-                if kind is .BrokenPipe { return false }
-                let retry = kind is .TimedOut || kind is .WouldBlock || kind is .Other { code: 4 }
-                if !retry || std.sys.Clock.now()-started > seconds*1000000000 { fail service_unavailable("FFmpeg stopped producing output") }
-                continue
+        if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+        let next = mux.next(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ??
+            { fail service_unavailable("Cannot convert the selected media tracks") }
+        match move next {
+            .More => continue,
+            .Device => {
+                let encoder = std.mem.replace(mut device,.None) ?? open_device(mux.format,settings.encoder,gpu)?
+                let packet = try { device_frame(mut encoder,mux.pixels())? } catch {
+                    wire.Error { status,message,code } => {
+                        VideoDevices.close(encoder.handle)
+                        fail wire.Error { status,message,code }
+                    }
+                }
+                device = .Some(move encoder)
+                mux.accept(packet.view_of()) ?? { fail service_unavailable("Invalid hardware encoder output") }
+            }
+            .Chunk { bytes } => {
+                let first = !res.sent
+                if first {
+                    work.next_grant = 0
+                    if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+                    check_revision(media)?
+                    res.sent = true
+                    res.prepared = std.sys.Clock.now()
+                    if !res.start_chunks(r) { fail unavailable() }
+                }
+                if !net.chunk(r.conn,bytes.view_of()) { fail unavailable() }
+                work.deadline = std.sys.Clock.now()+60000000000
+                if first && cfg.encoder_port != 0 {
+                    pause_worker(cfg.encoder_port,|| interrupted(mut work,r,cfg,conn,media,grant))?
+                }
+            }
+            .End => {
+                check_revision(media)?
+                if !net.chunk(r.conn,"") { fail unavailable() }
+                return
             }
         }
-        return n > 0
     }
 }
 
-// A closed output pipe does not guarantee that the encoder has exited.
-priv fn encoder_exited(r:net.Request, move child:std.sys.IoChild, deadline:u64) -> bool needs { net.Http,std.sys.Clock,std.sys.Process } {
-    while std.sys.Clock.now() < deadline && !cancelled(r) {
-        let status = try { child.wait_within(100000000)? } catch {
-            std.sys.IoError { kind, .. } => {
-                if kind is .TimedOut || kind is .WouldBlock || kind is .Other { code: 4 } { continue }
-                break
-            }
-        }
-        if status.is_some() { return (child.wait() ?? .Code(1)) == .Code(0) }
-    }
-    child.abort()
-    false
-}
-
-priv fn convert(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn convert(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str)
+    -> net.Response needs { db.Native,net.Http,VideoDevices,std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Net,std.sys.Poll } fails { wire.Error } {
     let p = params(r)?
     let settings = transcoding(conn)?
     if !settings.enabled { fail service_unavailable("Transcoding is disabled on this server") }
-    let res = net.Response { mime: "video/${p.format}",cache: "no-store" }
+    let res = net.Response { mime:"video/${p.format}",cache:"no-store" }
     res.add("Accept-Ranges","none")
     res.add("X-Request-Id",r.request_id)
     if r.method == "HEAD" { return res }
     check_revision(media)?
     let gpu = reserve_encoder(r,media,media.session,settings,p.video)?
     defer finish_encoder(r)
-    let child = start_process(settings.ffmpeg,movie_arguments(media,settings,gpu,p))?
-    let bytes = std.bytes.Bytes.new()
-    let first = next_output(r,mut child,mut bytes,20) ?? false
-    if !first { child.abort(); fail service_unavailable("FFmpeg could not start playback") }
-    let current = authorize_grant(conn,grant,media.track,server_time(cfg)) ?? { child.abort(); fail wire.missing() }
-    if current.session != media.session || current.path != media.path { child.abort(); fail wire.missing() }
-    res.sent = true
-    res.prepared = std.sys.Clock.now()
-    if !res.start_chunks(r) { child.abort(); return res }
-    let check = std.sys.Clock.now()
-    loop {
-        if !net.chunk(r.conn,bytes.view_of()) { break }
-        if std.sys.Clock.now()-check > 5000000000 {
-            check = std.sys.Clock.now()
-            let active = authorize_grant(conn,grant,media.track,server_time(cfg)) ?? { break }
-            if active.session != media.session || active.path != media.path || active.modified != media.modified { break }
-        }
-        let more = next_output(r,mut child,mut bytes,60) ?? { break }
-        if !more {
-            if encoder_exited(r,move child,std.sys.Clock.now()+5000000000) { let _ = net.chunk(r.conn,"") } else { net.Http.disable_keep_alive(r.conn) }
-            return res
+    let options = conversion_options(p,settings)
+    try { send_conversion(r,conn,cfg,media,grant,gpu,settings,options,mut res)? } catch {
+        wire.Error { status,message,code } => {
+            if !res.sent { fail wire.Error { status,message,code } }
+            net.Http.disable_keep_alive(r.conn)
         }
     }
-    child.abort()
-    net.Http.disable_keep_alive(r.conn)
     res
 }
