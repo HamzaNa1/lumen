@@ -41,8 +41,8 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
     if height < 2 || total_ms > 604800000 || start_ms >= total_ms { fail .Limit }
     let terminal = total_ms-start_ms <= 4000
     let stub = terminal && total_ms-start_ms <= 100
-    let seconds = (if terminal && start_ms >= 1000 { start_ms-1000 } else { start_ms }).to_f64()/1000.0
-    let src = Source.open(size,player.Selection { seconds,audio:0 },load,cancelled,(start_ms+4000).to_f64()/1000.0)?
+    let target = player.Selection { seconds:start_ms.to_f64()/1000.0,audio:0 }
+    let src = Source.open(size,target,load,cancelled,(start_ms+4000).to_f64()/1000.0,if terminal { 1.0 } else { 0.0 })?
     let start = start_ms*90
     let end = std.num.min(start_ms+4000,total_ms)*90
     let last = player.Frame.empty()
@@ -161,6 +161,9 @@ test "pipelined HLS keeps the decoded frame through terminal padding and joins o
         let segment = Transport.finish(move mux)?
         let fragment = stream.fragment(segment.view_of(),stream.Segment {index:0,width:800,height:480,audio:false,duration:1250})?
         assert player.index(fragment.view_of())?.tracks[0].samples.len() == 30
+        let past_end = VideoSegment.open(data.len(),1200,1500,480,1500000,2,
+            |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        assert past_end.exhausted && past_end.pts == 1200*90 && std.bytes.load_u64_le(past_end.pixels(),800) == last
         let short = std.sys.Fs.read("tests/fixtures/avc-batch.mp4")?
         let tail = VideoSegment.open(short.len(),0,417,144,480000,1,
             |at,n| { std.bytes.Bytes.from_vec(short[at..at+n].to_vec()) },|| false)?
@@ -175,6 +178,20 @@ test "pipelined HLS keeps the decoded frame through terminal padding and joins o
             assert (movie.tracks[0].samples[i].pts-i.to_f64()/24.0).abs() < 0.00001
         }
         assert (movie.duration-0.417).abs() < 0.00001
+        let recording = std.sys.Fs.read("tests/fixtures/surround-ac3.mkv")?
+        let indexed = player.index(recording)?
+        let .Some(lane) = indexed.track_index(.Video,1) else { fail player.Error.Video }
+        let track = indexed.tracks[lane]
+        let boundary = track.samples[track.decode_index(track.frame_at(28.0))]
+        assert boundary.key && boundary.pts == 28.0
+        // A broken earlier GOP must not prevent playback from the last segment's own keyframe.
+        for sample in track.samples {
+            if sample.pts >= 28.0 { continue }
+            for i in sample.offset..sample.offset+sample.size.to_u64() { recording[i] = 0xff }
+        }
+        let final = VideoSegment.open(recording.len(),28000,30000,144,480000,1,
+            |at,n| { std.bytes.Bytes.from_vec(recording[at..at+n].to_vec()) },|| false)?
+        assert final.pts == 28000*90
         let next = VideoSegment.open(data.len(),0,1000,480,1500000,2,
             |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
         let stopped = Transport.video()

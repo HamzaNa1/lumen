@@ -10,12 +10,16 @@ pub struct Source {
 }
 
 pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
-    cancelled: () -> bool, through: f64 = 0.0)
+    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
-    let movie = if through > 0.0 { player.Movie.interval(size,selection,through) } else { player.Movie.window(size,selection.seconds) }
+    let from = selection
+    from.seconds = std.num.max(0.0,selection.seconds-lookback)
+    let movie = if through > 0.0 { player.Movie.interval(size,from,through) } else { player.Movie.window(size,from.seconds) }
     let reader = Reader { size,limit:256*1024*1024,ahead:65536 }
     reader.index(mut movie,load,cancelled)?
-    indexed_source(move reader,move movie,selection)?
+    // Keep an earlier picture available for padding without decoding a previous GOP on every final segment.
+    let target = if selection.seconds < movie.duration { selection } else { from }
+    indexed_source(move reader,move movie,target)?
 }
 
 priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection)
