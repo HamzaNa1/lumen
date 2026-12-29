@@ -77,6 +77,8 @@ Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments
 
 Use `out/lumen-build bench media --stages FILE 2 1080` to time decoding and frame preparation separately for the first four seconds. The checksum covers all prepared frames and runs outside the timers. Use the same input and output height when comparing builds.
 
+After `--compare`, run `out/lumen-build bench media --matched FILE out/media-bench/blood-1080p.ts 2` to compare quality with a similar video payload size. This also accepts the progressive MP4 and WebM conversions. Use a short clip with the same frame count as the output. Check the reported video byte counts because encoders cannot hit every target exactly.
+
 Run `out/lumen-build image <tag>` to verify the server image with a read-only fixture and validate both adaptive tracks. On a Linux GPU host, append `vaapi /dev/dri/renderD128` or `nvenc 0` to select a device. These checks disable software video and use FFmpeg on the host to decode the hardware-generated HLS and progressive MP4.
 
 Run `out/lumen-build bench decoders` to benchmark every native video decoder without starting the desktop or server. Pass one or more names to select a subset. FFmpeg generates moving 3840×2160 clips at 30 FPS on first use and caches them in `out/decoder-fixtures`. H.263 uses 1920×1080 because its dimensions cannot represent 4K.

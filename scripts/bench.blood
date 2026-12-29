@@ -12,6 +12,7 @@ priv const BENCH_HELP:str = """
       media --seek FILE INDEX      measure file reads and first picture for a 4s segment
       media --stages FILE [N [HEIGHT]]    time video decoding and scaling separately, check all frames
       media --compare FILE [N]     compare 4s of 1080p24 AVC/AAC using N threads (0 uses all)
+      media --matched FILE OUTPUT [N]    compare quality at the closest measured video bitrate
       media --hls [LEVEL [N [FILE]]]    time a rendition (e.g. 720p) with N worker threads
       media --progressive [FILE [copy|h264|vp8 [N]]]    measure a progressive conversion
       decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
