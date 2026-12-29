@@ -109,9 +109,10 @@ priv fn vp_spatial(original: [i16], mut recon: [u8], pos: player.VpPos, luma: bo
 }
 
 priv fn vp_macroblock(original: [i16], last: [u8], golden: [u8], mut recon: [u8], pos: player.VpPos,
-    best: VpMatch, key: bool, q: u64, mut tokens: VpTokens) -> player.VpMode {
+    best: VpMatch, key: bool, steps: VpSteps, mut tokens: VpTokens) -> player.VpMode {
     let pred = [0i16;384]
     let mode = player.VpMode {}
+    let q = steps.q
     let cost = q*q/8
     let spatial = if key || best.score > 500+16*q+cost { vp_spatial(original,mut recon,pos,true,mut pred,mut mode) }
         else { 1000000u64 }
@@ -135,8 +136,8 @@ priv fn vp_macroblock(original: [i16], last: [u8], golden: [u8], mut recon: [u8]
             std.simd.i16x16.store_slice(vec,mut pred,i*16)
         }
     }
-    if mode.mode == 4 { vp_code_small(original,mut recon,pos,q,mut mode,mut tokens) }
-    else { vp_code_plane(original,pred,mut recon,pos,0,q,mut tokens) }
-    for plane in 1u64..3 { vp_code_plane(original,pred,mut recon,pos,plane,q,mut tokens) }
+    if mode.mode == 4 { vp_code_small(original,mut recon,pos,steps,mut mode,mut tokens) }
+    else { vp_code_plane(original,pred,mut recon,pos,0,steps,mut tokens) }
+    for plane in 1u64..3 { vp_code_plane(original,pred,mut recon,pos,plane,steps,mut tokens) }
     mode
 }

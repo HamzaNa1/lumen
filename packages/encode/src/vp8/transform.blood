@@ -31,32 +31,85 @@ priv fn vp_dct(input: [i16], at: u64, pitch: u64, prediction: [i16], offset: u64
     square4(vp_forward(transpose4(vp_forward(transpose4(delta),true)),false))
 }
 
-@inline
-@overflow(wrap)
-priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, q: u64, y2: bool) {
+@derive(Copy)
+priv struct VpQuantizer {
+    dc: i32
+    ac: i32
+    zero_dc: i32
+    zero_ac: i32
+    reciprocal: i32
+}
+
+@derive(Copy)
+priv struct VpSteps {
+    q: u64
+    luma: VpQuantizer
+    uv: VpQuantizer
+    y2: VpQuantizer
+}
+
+priv fn vp_quantizer(dc: i32, ac: i32, extra: i32) -> VpQuantizer {
+    // At the last quantizer increase the dead zone without changing the decoder's step.
+    VpQuantizer { dc,ac,zero_dc:dc-dc/2+dc*extra/32,zero_ac:ac-ac*3/8+ac*extra/32,reciprocal:131072/ac }
+}
+
+priv fn vp_steps(q: u64) -> VpSteps {
     let index = std.num.min(127u64,q)
+    let extra = (q-index).to_i32()
     let dc = player.VP8_DC[index].to_i32()
     let ac = player.VP8_AC[index].to_i32()
-    if block == 24 {
-        dc *= 2
-        ac = std.num.max(8i32,ac*155/100)
-    } else if block >= 16 { dc = std.num.min(132i32,dc) }
-    let from = set(y2 && block < 16)
-    let last = 0u8
-    for i in from..16 {
-        let j = player.SCAN4[i].to_u64()
-        let step = if i == 0 { dc } else { ac }
-        let v = coeff[j]
-        let abs = if v < 0 { -v } else { v }
-        let bias = if i == 0 { step/2 } else { step*3/8 }
-        // At the last quantizer increase the dead zone without changing the decoder's step.
-        let threshold = step-bias+step*(q-index).to_i32()/32
-        let magnitude = if abs < threshold { 0i32 } else { std.num.min(2047i32,(abs+bias)/step) }
-        let value = if v < 0 { -magnitude } else { magnitude }
-        if value != 0 { last = (i+1).to_u8() }
-        tokens.values[block][i] = value.to_i16()
-        coeff[j] = step*value
+    VpSteps { q,
+        luma:vp_quantizer(dc,ac,extra),
+        uv:vp_quantizer(std.num.min(132i32,dc),ac,extra),
+        y2:vp_quantizer(2*dc,std.num.max(8i32,ac*155/100),extra) }
+}
+
+@inline
+@overflow(wrap)
+priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step: VpQuantizer, separate: bool) {
+    let dc = coeff[0]
+    let level = 0i32
+    let size = if dc < 0 { -dc } else { dc }
+    if !separate && size >= step.zero_dc {
+        level = std.num.min(2047i32,(size+step.dc/2)/step.dc)
+        if dc < 0 { level = -level }
     }
+    let last = set(level != 0).to_u8()
+    tokens.values[block][0] = level.to_i16()
+    coeff[0] = 0
+    let rows = rows4(coeff)
+    let zero = std.simd.i32x4.splat(0)
+    let threshold = std.simd.i32x4.splat(step.zero_ac-1)
+    let peak = zero
+    for v in rows { peak = std.simd.i32x4.max(peak,std.simd.i32x4.max(v,zero-v)) }
+    if !std.simd.boolx4.any(peak > threshold) { coeff = [0i32;16] }
+    else {
+        let factor = std.simd.i32x4.splat(step.reciprocal)
+        let bias = std.simd.i32x4.splat(step.ac*3/8)
+        let scale = std.simd.i32x4.splat(step.ac)
+        let sign_bit = std.simd.i32x4.splat(31)
+        let one = std.simd.i32x4.splat(1)
+        for i in 0u64..4 {
+            let v = rows[i]
+            let sign = v>>sign_bit
+            let abs = std.simd.i32x4.max(v,zero-v)
+            let numerator = abs+bias
+            // A 17-bit reciprocal underestimates by at most one for a 4x4 residual.
+            let low = (numerator*factor)>>std.simd.i32x4.splat(17)
+            let adjust = (scale-one-(numerator-low*scale))>>sign_bit
+            let mag = (low-adjust)&((threshold-abs)>>sign_bit)
+            let value = (mag^sign)-sign
+            rows[i] = value
+            std.simd.i32x4.store_slice(value*scale,mut coeff,i*4)
+        }
+        let levels = square4(rows)
+        for i in 1u64..16 {
+            let value = levels[player.SCAN4[i].to_u64()]
+            if value != 0 { last = (i+1).to_u8() }
+            tokens.values[block][i] = value.to_i16()
+        }
+    }
+    coeff[0] = level*step.dc
     tokens.end[block] = last
     if last != 0 { tokens.mask |= 1u32<<block.to_u32() }
 }
@@ -74,7 +127,7 @@ priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offse
 }
 
 priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player.VpPos, plane: u64,
-    quant: u64, mut tokens: VpTokens) {
+    steps: VpSteps, mut tokens: VpTokens) {
     let y = plane == 0
     let n = if y { 16u64 } else { 8u64 }
     let stride = pos.w*n
@@ -86,12 +139,12 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
         let at = base*16+i/(n/4)*4*n+i%(n/4)*4
         coeff[i] = vp_dct(original,at,n,pred,at,n)
         dc[i] = coeff[i][0]
-        vp_quantize(mut coeff[i],mut tokens,base+i,quant,y)
+        vp_quantize(mut coeff[i],mut tokens,base+i,if y { steps.luma } else { steps.uv },y)
     }
     if y {
         dc = square4(hadamard(transpose4(hadamard(transpose4(rows4(dc))))))
         for i in 0u64..16 { dc[i] = (dc[i]+1)>>1 }
-        vp_quantize(mut dc,mut tokens,24,quant,true)
+        vp_quantize(mut dc,mut tokens,24,steps.y2,false)
         player.vp_walsh(mut dc)
     }
     for i in 0u64..n*n/16 {
@@ -103,7 +156,7 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
     }
 }
 
-priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, quant: u64, mut mode: player.VpMode,
+priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, steps: VpSteps, mut mode: player.VpMode,
     mut tokens: VpTokens) {
     let stride = pos.w*16
     let start = (pos.y*stride+pos.x)*16
@@ -114,12 +167,12 @@ priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, quant
         let best = 0u64
         let cost = std.u64.MAX
         for i in 0u64..10 {
-            let score = satd4(original,at,16,prediction,16*i,4)+set(i != 0)*(quant/3+1)
+            let score = satd4(original,at,16,prediction,16*i,4)+set(i != 0)*(steps.q/3+1)
             if score < cost { best = i; cost = score }
         }
         mode.blocks[block] = best.to_u8()
         let coeff = vp_dct(original,at,16,prediction,16*best,4)
-        vp_quantize(mut coeff,mut tokens,block,quant,false)
+        vp_quantize(mut coeff,mut tokens,block,steps.luma,false)
         let dst = start+block/4*4*stride+block%4*4
         vp_store_block(mut recon,dst,stride,prediction,16*best,4,coeff,tokens.end[block] != 0)
     }

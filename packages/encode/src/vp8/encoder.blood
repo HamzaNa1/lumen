@@ -28,6 +28,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
     let w = (v.width+15)/16
     let h = (v.height+15)/16
     let quant = std.num.min(127u64,q)
+    let steps = vp_steps(q)
     let strength = ((quant+1)/3).to_u8()
     let partitions = if h >= 4 { 2u64 } else { 0u64 }
     let header = VpBits {}
@@ -53,7 +54,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
             let top = modes[col]
             let original = read_mb(v,pixels,col*16,row*16)
             let tokens = VpTokens {}
-            let mode = vp_macroblock(original,e.last,e.golden,mut e.recon,pos,search[col],key,q,mut tokens)
+            let mode = vp_macroblock(original,e.last,e.golden,mut e.recon,pos,search[col],key,steps,mut tokens)
             vp_mode_code(mut header,key,pos,mut mode,top,left,corner,tokens.mask == 0)
             vp_tokens(mut parts[part],tokens,mode.mode != 4,mut side,mut contexts[col])
             filters[row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
