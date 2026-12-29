@@ -159,13 +159,16 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
             track.width = std.bytes.load_u16_be(desc,24).to_u64()
             track.height = std.bytes.load_u16_be(desc,26).to_u64()
             track.depth = std.bytes.load_u16_be(desc,74).to_u64()
+            track.metadata.video.tag = track.codec.clone()
             visual_extensions(mut track,desc[78..])
+            let _ = try mp4_extensions(mut track,desc[78..])
             match track.codec {
                 "avc1" | "avc3" => full(desc[78..],"avcC",7)?,
-                "hvc1" | "hev1" => full(desc[78..],"hvcC",23)?,
+                "hvc1" | "hev1" | "dvhe" | "dvh1" => full(desc[78..],"hvcC",23)?,
                 "av01" => full(desc[78..],"av1C",4)?,
                 "mp4v" => {
                     let info = decoder_info(full(desc[78..],"esds",4)?)?
+                    if track.metadata.bitrate == 0 { track.metadata.bitrate = std.bytes.load_u32_be(info,9).to_u64() }
                     if info[0] == 0x6a { track.codec = "mp1v" }
                     if info[0] >= 0x60 && info[0] <= 0x65 { track.codec = "mp2v" }
                     if track.codec != "mp4v" && (info.len() == 13 || info[13] != 5) { desc[0..0] }
@@ -176,10 +179,12 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
         }
         .Audio => {
             let start = sound_extensions(mut track,desc)?
+            let _ = try mp4_extensions(mut track,desc[start..])
             match track.codec {
                 "mp4a" => {
                     let wave = child(desc[start..],"wave")?
                     let info = decoder_info(full(if wave.is_empty() { desc[start..] } else { wave },"esds",4)?)?
+                    if track.metadata.bitrate == 0 { track.metadata.bitrate = std.bytes.load_u32_be(info,9).to_u64() }
                     if info[0] == 0x6b || info[0] == 0x69 {
                         track.codec = ".mp3"
                         desc[0..0]
@@ -191,7 +196,10 @@ priv fn mp4_description(mut track: Track, data: [u8]) fails { Error } {
                 _ => desc[0..0]
             }
         }
-        .Subtitle => desc[0..0]
+        .Subtitle => {
+            if track.codec == "tx3g" && desc.len() >= 12 { track.metadata.forced = std.bytes.load_u32_be(desc,8)&0x80000000 != 0 }
+            desc[0..0]
+        }
     }
     if config.len() > 1048576 { fail .Limit }
     if track.kind == .Audio && track.codec == "mp4a" {
@@ -320,6 +328,8 @@ priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool) fails { Error 
 priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let media = child(trak,"mdia")?
     let handler = full(media,"hdlr",12)?
+    let ordinal = m.ordinal.to_i64()
+    m.ordinal += 1
     let code = std.bytes.load_u32_be(handler,8)
     let kind: Kind = if code == tag("vide") { .Video } else if code == tag("soun") { .Audio }
         else if code == tag("sbtl") || code == tag("subt") || code == tag("text") { .Subtitle } else { return }
@@ -327,16 +337,33 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     let tk = full(trak,"tkhd",16)?
     let at = if tk[0] == 1 { 20u64 } else { 12u64 }
     if tk.len() < at+4 { fail .Truncated }
-    let (rate,_) = scaled(full(media,"mdhd",20)?)?
+    let mdhd = full(media,"mdhd",20)?
+    let (rate,duration) = scaled(mdhd)?
     let start = edit_start(child(trak,"edts")?,scale,rate)?
     let track = Track { kind, id: std.bytes.load_u32_be(tk,at).to_u64(), scale: rate, start, codec: "" }
+    track.metadata.ordinal = ordinal
+    track.metadata.selected = tk[3]&1 != 0
     if track.id == 0 || !start.is_finite() || start.abs() > 31536000.0 { fail .Malformed }
     for old in m.tracks { if old.id == track.id { fail .Malformed } }
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     if kind == .Video { track_matrix(mut track,tk) }
     let quicktime = std.bytes.load_u32_be(handler,4) == tag("mhlr")
-    mp4_samples(mut track,stbl,m.size,MAX_SAMPLES-m.sample_count,quicktime)?
+    if m.headers {
+        duration = sample_span(stbl,rate,duration)?
+        let _ = try mp4_labels(mut track,trak,media,handler,mdhd)
+        if track.id != m.chapter_track {
+            let span = std.num.min(duration+std.num.max(0.0,start),presentation_duration(child(trak,"edts")?,scale,duration)?)
+            if span > 0.0 && span <= 31536000.0 { m.duration = std.num.max(m.duration,span) }
+        }
+    }
+    let chapter = kind == .Subtitle && track.id == m.chapter_track && m.chapters.is_empty()
+    if m.headers && !chapter && m.subtitle != ordinal {
+        mp4_summary(mut track,stbl,duration,m.size)?
+    } else {
+        let budget = if !m.headers { MAX_SAMPLES-m.sample_count } else if chapter { MAX_CHAPTERS } else { 262144u64 }
+        mp4_samples(mut track,stbl,m.size,budget,quicktime)?
+    }
     m.sample_count += track.samples.len()
     m.tracks.push(move track)
 }
@@ -383,6 +410,7 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
         let moov = data[box.head..box.size]
         let (scale,duration) = scaled(full(moov,"mvhd",20)?)?
         m.duration = duration
+        if m.headers { m.duration = 0.0; let _ = try mp4_chapters(mut m,moov) }
         let at = 0u64
         while at < moov.len() {
             let entry = atom(moov[at..],moov.len()-at)?
@@ -390,6 +418,10 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
             at += entry.size
         }
         let extensions = child(moov,"mvex")?
+        if m.headers && extensions.is_empty() {
+            if m.duration == 0.0 { m.duration = duration }
+            return true
+        }
         if extensions.is_empty() && m.sample_count != 0 {
             if m.tracks.len() == 1 && m.tracks[0].codec == "mp4a" && m.tracks[0].rate != 0 &&
                 child(child(moov,"trak")?,"edts")?.is_empty() {

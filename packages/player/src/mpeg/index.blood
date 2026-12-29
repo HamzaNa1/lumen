@@ -142,6 +142,9 @@ priv fn mpeg_mux(mut m: Movie, input: [u8]) -> bool fails { Error } {
         m.mux.retained -= consumed
         m.sample_count += m.tracks[i].samples.len()-count
     }
+    if m.headers && m.format == .Transport && m.offset == n {
+        let _ = try transport_labels(mut m,data)
+    }
     if last {
         m.more = false
         m.duration = 0.0

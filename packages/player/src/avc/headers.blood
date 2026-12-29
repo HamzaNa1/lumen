@@ -2,6 +2,9 @@ namespace player
 
 @derive(Copy)
 priv struct Sps {
+    profile: i64 = 0
+    constraints: i64 = 0
+    level: i64 = 0
     vui_bit: u64 = 0
     depth: i64 = 8
     chroma: i64 = 1
@@ -107,8 +110,9 @@ priv fn aspect_ratio(mut b: Bits) -> f64 fails { Error } {
 priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     let b = Bits { data }
     let profile = bits(mut b,8)?
-    let _ = bits(mut b,16)?
-    let s = Sps { id: ue(mut b)? }
+    let constraints = bits(mut b,8)?
+    let level = bits(mut b,8)?
+    let s = Sps { profile, constraints, level, id: ue(mut b)? }
     if s.id > 31 { fail .Video }
     if profile != 66 && profile != 77 && profile != 88 {
         s.chroma = ue(mut b)?

@@ -53,6 +53,9 @@ priv fn flac_metadata(mut m: Movie, data: [u8]) -> bool fails { Error } {
         m.duration = d.total.to_f64()/d.rate.to_f64()
         m.tracks.push(Track { id: 1, codec: "fLaC", kind: .Audio, config: info.to_vec(),
             channels: d.channels, depth: d.depth.to_u64(), rate: d.rate })
+    } else if kind == 4 && m.headers && size <= 1048576 {
+        if data.len() < end { m.needed = end; return false }
+        let _ = try vorbis_comments(mut m.tracks[0],data[at+4..end])
     } else if kind == 3 && m.target > 0.0 {
         if size%18 != 0 { fail .Malformed }
         if data.len() < end { m.needed = end; return false }
@@ -67,6 +70,7 @@ priv fn flac_metadata(mut m: Movie, data: [u8]) -> bool fails { Error } {
     m.needed = 4
     if data[at]&128 != 0 {
         if m.flac.seek >= m.size-m.offset { fail .Truncated }
+        if m.headers && m.duration > 0.0 { return true }
         m.flac.frames = true
         m.offset += m.flac.seek
         m.needed = std.num.min(AUDIO_WINDOW,m.size-m.offset)

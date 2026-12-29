@@ -82,6 +82,10 @@ priv fn v2_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
     }
     m.offset += pos
     if final { return true }
+    if m.headers && m.sample_count >= 16 {
+        m.duration = m.mpeg_video.next*m.size.to_f64()/m.offset.to_f64()
+        return true
+    }
     let left = data.len()-pos
     if left >= MAX_PACKET { fail .Limit }
     m.needed = std.num.min(m.size-m.offset,std.num.max(524288u64,2*left))

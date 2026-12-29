@@ -170,6 +170,7 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
         if data.len() < size+8 { m.needed = size+8; return false }
         let bytes = data[8..8+size]
         let t = if aiff { aiff_format(bytes,m.sound.compressed)? } else { wave_format(bytes)? }
+        if !aiff && bytes.len() >= 12 { t.metadata.bitrate = std.bytes.load_u32_le(bytes,8).to_u64()*8 }
         m.tracks.push(move t)
     } else if name == tag("ds64") && !aiff {
         if size < 28 { fail .Malformed }
@@ -199,6 +200,10 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
                     return false
                 }
             }
+        }
+        if m.headers && m.tracks[0].metadata.bitrate > 0 {
+            m.duration = (size-offset).to_f64()*8.0/m.tracks[0].metadata.bitrate.to_f64()
+            return true
         }
         if wma_track_codec(m.tracks[0]) {
             m.offset = start+offset

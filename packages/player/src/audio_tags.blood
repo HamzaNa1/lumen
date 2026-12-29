@@ -1,0 +1,117 @@
+namespace player
+
+priv fn chapter_time(text: str) -> i64 fails { Error } {
+    let parts = text.split(":")
+    if parts.len() != 3 { fail .Malformed }
+    let h = std.num.parse_u64(parts[0]) ?? { fail .Malformed }
+    let m = std.num.parse_u64(parts[1]) ?? { fail .Malformed }
+    let s = std.num.parse_f64(parts[2]) ?? { fail .Malformed }
+    if h > 8760 || m >= 60 || !(s >= 0.0 && s < 60.0) { fail .Malformed }
+    ((h*3600+m*60).to_f64()*1000.0+s*1000.0).round().to_i64()
+}
+
+priv fn vorbis_comments(mut t: Track, bytes: [u8]) fails { Error } {
+    if bytes.len() < 8 || bytes.len() > 1048576 { return }
+    let pos = 4+std.bytes.load_u32_le(bytes,0).to_u64()
+    if pos+4 > bytes.len() { fail .Truncated }
+    let count = std.bytes.load_u32_le(bytes,pos).to_u64()
+    if count > 16384 { fail .Limit }
+    pos += 4
+    for _ in 0u64..count {
+        if pos+4 > bytes.len() { fail .Truncated }
+        let n = std.bytes.load_u32_le(bytes,pos).to_u64()
+        pos += 4
+        if n > bytes.len()-pos { fail .Truncated }
+        let data = bytes[pos..pos+n]
+        pos += n
+        if n > 4096 { continue }
+        let part = label(data).split_once("=") ?? { continue }
+        let name = std.text.ascii_upper_str(part.before)
+        if name == "LANGUAGE" { t.metadata.language = part.after.trim() }
+        else if name == "TITLE" { t.metadata.title = part.after.trim() }
+        else if name.starts_with("CHAPTER") {
+            let title = name.ends_with("NAME")
+            let end = if title { name.len()-4 } else { name.len() }
+            if end <= 7 { continue }
+            let index = std.num.parse_u64(name[7..end]) ?? { continue }
+            if index >= MAX_CHAPTERS { continue }
+            while t.metadata.chapters.len() <= index { t.metadata.chapters.push(Chapter { start:-1,title:"" }) }
+            if title { t.metadata.chapters[index].title = part.after.trim() }
+            else { t.metadata.chapters[index].start = chapter_time(part.after) ?? -1 }
+        }
+    }
+}
+
+priv fn id3_frame(data: [u8], version: u8) -> (u32,u64) fails { Error } {
+    if data.len() < 10 { fail .Truncated }
+    let size = std.bytes.load_u32_be(data,4).to_u64()
+    if version == 4 {
+        size = 0
+        for b in data[4..8] {
+            if b >= 128 { fail .Malformed }
+            size = (size<<7)|b.to_u64()
+        }
+    }
+    if size > data.len()-10 { fail .Truncated }
+    (std.bytes.load_u32_be(data,0),size+10)
+}
+
+priv fn utf16_label(data: [u8], little: bool) -> str {
+    if data.len() > 4096 || data.len()%2 != 0 { return "" }
+    let bytes: Vec<u8> = if little { [255,254] } else { [254,255] }
+    let end = data.len()
+    while end >= 2 && data[end-1] == 0 && data[end-2] == 0 { end -= 2 }
+    bytes.append_move(data[..end].to_vec())
+    cue_string(bytes) ?? ""
+}
+
+priv fn id3_title(data: [u8]) -> str {
+    if data.len() < 2 || data.len() > 4097 { return "" }
+    if data[0] == 2 { return utf16_label(data[1..],false) }
+    if data[0] == 1 { return (cue_string(data[1..]) ?? "").replace("\0","").trim() }
+    if data[0] == 3 { return label(data[1..]) }
+    let title = ""
+    for c in data[1..] {
+        if c == 0 { break }
+        title.push_char(std.text.Char(c.to_u32()))
+    }
+    title.trim()
+}
+
+priv fn id3_chapters(mut m: Movie, tag_bytes: [u8]) fails { Error } {
+    let version = tag_bytes[3]
+    if version < 3 || tag_bytes[5]&128 != 0 { return }
+    let pos = 10u64
+    if tag_bytes[5]&64 != 0 {
+        if tag_bytes.len() < 14 { fail .Truncated }
+        let n = std.bytes.load_u32_be(tag_bytes,10).to_u64()
+        if version == 3 { pos += 4+n }
+        else {
+            let length = 0u64
+            for b in tag_bytes[10..14] { length = (length<<7)|(b&127).to_u64() }
+            pos += length
+        }
+    }
+    let frames = 0u64
+    while pos+10 <= tag_bytes.len() && tag_bytes[pos] != 0 {
+        frames += 1
+        if frames > 65536 { fail .Limit }
+        let (kind,n) = id3_frame(tag_bytes[pos..],version)?
+        let data = tag_bytes[pos+10..pos+n]
+        pos += n
+        if kind != tag("CHAP") { continue }
+        if m.chapters.len() >= MAX_CHAPTERS { fail .Limit }
+        let at = std.bytes.find(data,0,data.len(),b"\0")
+        if at >= data.len() || at+17 > data.len() { fail .Truncated }
+        let start = std.bytes.load_u32_be(data,at+1).to_i64()
+        let end = std.bytes.load_u32_be(data,at+5).to_i64()
+        let title = ""
+        at += 17
+        while at+10 <= data.len() {
+            let (name,size) = id3_frame(data[at..],version)?
+            if name == tag("TIT2") { title = id3_title(data[at+10..at+size]); break }
+            at += size
+        }
+        m.chapters.push(Chapter { title,start,end:if end == 4294967295 { -1 } else { end } })
+    }
+}

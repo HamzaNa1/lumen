@@ -1,0 +1,63 @@
+namespace player
+
+priv fn visual_interval(layer: M4Layer, bytes: [u8]) -> f64 fails { Error } {
+    let ticks = layer.increment
+    if ticks == 0 {
+        let pos = 0u64
+        let seconds = 0i64
+        let prior = 0i64
+        let first = -1i64
+        for _ in 0u64..16 {
+            pos = std.bytes.find(bytes,pos,bytes.len(),b"\0\0\x01\xb6")
+            if pos >= bytes.len() { break }
+            let b = Bits { data: bytes[pos..] }
+            let value = m4_header(mut b,layer,mut seconds,mut prior)?.time
+            if first == -1 { first = value }
+            else if value > first && (ticks == 0 || value-first < ticks) { ticks = value-first }
+            pos += 4
+        }
+    }
+    if ticks < 1 { ticks = 1 }
+    ticks.to_f64()/layer.rate.to_f64()
+}
+
+priv fn m4_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let final = data.len() == m.size-m.offset
+    if !final && data.len() < MUX_WINDOW {
+        m.needed = std.num.min(MUX_WINDOW,m.size-m.offset)
+        return false
+    }
+    let first = std.bytes.find(data,0,data.len(),b"\0\0\x01\xb6")
+    if first >= data.len() || first > 1048576 { fail .Video }
+    if m.tracks.is_empty() {
+        let visual = m4_layer(data[..first])?
+        let dt = visual_interval(visual,data)?
+        if dt < 0.0001 || dt > 60.0 { fail .Video }
+        m.tracks.push(Track { kind:.Video, codec:"mp4v", config:data[..first].to_vec(), id:1,
+            width:visual.width, height:visual.height, frame_duration:dt })
+        m.avi.lanes.push(AviLane { stride:0, visual })
+    }
+    let end = data.len()
+    if !final {
+        end = first
+        loop {
+            let at = std.bytes.find(data,end+4,data.len(),b"\0\0\x01\xb6")
+            if at >= data.len() { break }
+            if at-end > MAX_PACKET { fail .Limit }
+            end = at
+        }
+        if end == first {
+            if data.len() >= MAX_PACKET { fail .Limit }
+            m.needed = std.num.min(m.size-m.offset,2*data.len())
+            return false
+        }
+    }
+    avi_visual(mut m.avi.lanes[0],mut m.tracks[0],data[..end],m.offset,MAX_SAMPLES)?
+    m.offset += end
+    if m.headers && m.offset > 0 {
+        m.duration = m.avi.lanes[0].time*m.size.to_f64()/m.offset.to_f64()
+        return true
+    }
+    m.needed = std.num.min(MUX_WINDOW,m.size-m.offset)
+    final
+}

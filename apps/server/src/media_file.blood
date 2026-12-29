@@ -1,0 +1,18 @@
+namespace server
+
+priv fn media_range(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.with_capacity(n)
+    while bytes.len() < n {
+        let read = std.sys.Fs.read_at(fd,at+bytes.len(),n-bytes.len(),mut bytes) ?? 0
+        if read == 0 { break }
+    }
+    bytes
+}
+
+pub fn probe_source(path: str, cancelled: () -> bool, limit: u64 = encode.PROBE_BYTES) -> player.Probe needs { std.sys.Fs } fails { player.Error } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail .Truncated }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { fail .Truncated }
+    if info.kind != .File || info.len < 8 { fail .Malformed }
+    encode.probe(info.len,|at,n| { media_range(fd,at,n) },cancelled,limit)?
+}

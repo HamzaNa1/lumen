@@ -1,29 +1,18 @@
 namespace server
 
-priv fn probe_entry(fields:str) -> VideoFacts {
-    let stream = wire.overlay(r#"{"codec_type":"video"}"#,fields)
-    video_details("{\"streams\":[$stream]}") ?? VideoFacts {}
-}
-
 test "video profile, depth, range and display geometry use Jellyfin names" {
-    let hdr = probe_entry(r#"{"profile":"Main 10","level":153,"pix_fmt":"yuv420p10le","color_transfer":"smpte2084"}"#)
+    let hdr = video_details(player.VideoInfo { profile:"Main 10", level:153, bits:10, transfer:16 })
     assert hdr.profile == "Main 10" && hdr.level == "153" && hdr.bits == "10" && hdr.range == "HDR10"
-    assert probe_entry(r#"{"color_transfer":"arib-std-b67"}"#).range == "HLG"
-    for id in ["0","1","2","4","6"] {
-        let expected = match id { "1" | "6" => "DOVIWithHDR10","2" => "DOVIWithSDR","4" => "DOVIWithHLG",_ => "DOVI" }
-        let v = probe_entry("""
-            {"color_transfer":"smpte2084","side_data_list":[
-             {"side_data_type":"DOVI configuration record","dv_bl_signal_compatibility_id":$id}]}
-            """)
-        assert v.range == expected
+    assert video_details(player.VideoInfo {transfer:18}).range == "HLG"
+    for id in [0i64,1,2,4,6] {
+        let expected = match id { 1 | 6 => "DOVIWithHDR10",2 => "DOVIWithSDR",4 => "DOVIWithHLG",_ => "DOVI" }
+        assert video_details(player.VideoInfo {transfer:16,dolby:id}).range == expected
     }
-    let tv = probe_entry(r#"{"field_order":"tt","sample_aspect_ratio":"4:3","refs":4,"avg_frame_rate":"24000/1001"}"#)
+    let tv = video_details(player.VideoInfo {interlaced:true,aspect:4.0/3.0,refs:4,fps:24000.0/1001.0})
     assert tv.interlaced && tv.anamorphic == "true" && tv.refs == "4" && tv.fps == "23.976"
-    let film = probe_entry(r#"{"field_order":"progressive","sample_aspect_ratio":"1:1","pix_fmt":"yuv420p"}"#)
+    let film = video_details(player.VideoInfo {aspect:1.0})
     assert !film.interlaced && film.anamorphic == "false" && film.bits == "8" && film.range == "SDR"
-    let unknown = probe_entry(r#"{"field_order":"unknown"}"#)
-    assert !unknown.interlaced && unknown.bits.is_empty()
-    assert video_details(r#"{"streams":[{"codec_type":"audio"}]}"#).is_none()
+    assert video_details(player.VideoInfo {}).anamorphic.is_empty()
 }
 
 priv fn video_rule(operator:str, property:str, value:str, required:bool) -> str {

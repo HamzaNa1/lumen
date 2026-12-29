@@ -33,14 +33,17 @@ priv fn ogg_headers(mut t: Track, packet: [u8]) fails { Error } {
     if packet.is_empty() { fail .Malformed }
     if t.codec == "Opus" {
         if packet.len() < 16 || std.bytes.find(packet,0,8,b"OpusTags") != 0 { fail .Malformed }
+        let _ = try vorbis_comments(mut t,packet[8..])
         t.ogg.headers = 0
     } else if t.codec == "fLaC" {
+        if packet[0]&127 == 4 && packet.len() >= 4 { let _ = try vorbis_comments(mut t,packet[4..]) }
         if packet[0]&128 != 0 { t.ogg.headers = 0 }
     } else {
         if t.ogg.headers == 2 {
             if t.kind == .Video {
                 if !th_signature(packet,129) { fail .Malformed }
             } else if !vorbis_packet(packet,3) { fail .Malformed }
+            if packet.len() >= 7 { let _ = try vorbis_comments(mut t,packet[7..]) }
         } else {
             if packet.len() > 1048576 { fail .Limit }
             if t.kind == .Video {

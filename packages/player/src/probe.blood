@@ -1,0 +1,247 @@
+namespace player
+
+pub struct Chapter {
+    title: str
+    start: i64
+    end: i64 = -1
+}
+
+pub struct VideoInfo {
+    profile: str = ""
+    level: i64 = 0
+    bits: i64 = 8
+    refs: i64 = 0
+    tag: str = ""
+    fps: f64 = 0.0
+    interlaced: bool = false
+    aspect: f64 = 0.0
+    transfer: i64 = 2
+    dolby: i64 = -1
+}
+
+priv struct Metadata {
+    ordinal: i64 = -1
+    language: str = ""
+    title: str = ""
+    bitrate: u64 = 0
+    selected: bool = false
+    forced: bool = false
+    commentary: bool = false
+    hearing: bool = false
+    attached: bool = false
+    mlp: bool = false
+    uid: u64 = 0
+    video: VideoInfo = VideoInfo {}
+    chapters: Vec<Chapter> = []
+}
+
+pub struct StreamInfo {
+    kind: Kind
+    ordinal: u64
+    codec: str
+    language: str = ""
+    title: str = ""
+    bitrate: u64 = 0
+    rate: u64 = 0
+    channels: u64 = 0
+    width: u64 = 0
+    height: u64 = 0
+    selected: bool = false
+    forced: bool = false
+    commentary: bool = false
+    hearing: bool = false
+    video: VideoInfo = VideoInfo {}
+}
+
+pub struct Probe {
+    duration: i64
+    streams: Vec<StreamInfo> = []
+    chapters: Vec<Chapter> = []
+    read: u64 = 0
+}
+
+pub fn Movie.headers(size: u64, subtitle: i64 = -1) -> Movie {
+    Movie { size, target: 0.0, headers: true, subtitle }
+}
+
+pub fn Track.ordinal(t: Track, index: u64) -> u64 {
+    if t.metadata.ordinal >= 0 { t.metadata.ordinal.to_u64() } else { index }
+}
+
+pub fn Track.codec_name(t: Track) -> str {
+    match t.codec {
+        "avc1" | "avc3" => "h264"
+        "hvc1" | "hev1" | "dvh1" | "dvhe" => "hevc"
+        "vp08" => "vp8"
+        "vp09" => "vp9"
+        "av01" => "av1"
+        "mp4v" => "mpeg4"
+        "mp2v" => "mpeg2video"
+        "mp1v" => "mpeg1video"
+        "s263" | "h263" => "h263"
+        "jpeg" | "mjpa" | "mjpb" => "mjpeg"
+        "png " => "png"
+        "apch" | "apcn" | "apcs" | "apco" | "ap4h" | "ap4x" => "prores"
+        "V_THEORA" => "theora"
+        "fsv1" => "flashsv"
+        "I420" | "YV12" | "NV12" | "YUY2" | "UYVY" | "dib " | "bgr " | "2vuy" | "yuv2" => "rawvideo"
+        "mp4a" => "aac"
+        "ac-3" => "ac3"
+        "ec-3" => "eac3"
+        "dtsc" | "dtsh" | "dtsl" | "dtse" => "dts"
+        "mlpa" => if t.metadata.mlp { "mlp" } else { "truehd" }
+        "Opus" => "opus"
+        "fLaC" => "flac"
+        "A_VORBIS" => "vorbis"
+        ".mp3" => "mp3"
+        ".mp2" => "mp2"
+        ".mp1" => "mp1"
+        "adps" => "adpcm_swf"
+        "ima4" => "adpcm_ima_qt"
+        "ulaw" => "pcm_mulaw"
+        "alaw" => "pcm_alaw"
+        "raw " => if t.kind == .Audio { "pcm_u8" } else { "rawvideo" }
+        "sowt" | "twos" | "float" | "fl32" | "fl64" | "in24" | "in32" => {
+            let p = pcm_format(t) ?? { return "pcm" }
+            let kind = if p.floating { "f" } else { "s" }
+            let order = if p.width == 1 { "" } else if p.big { "be" } else { "le" }
+            "pcm_$kind${8*p.width}$order"
+        }
+        "S_TEXT/UTF8" => "subrip"
+        "S_TEXT/ASS" | "S_ASS" => "ass"
+        "S_TEXT/SSA" | "S_SSA" => "ssa"
+        "wvtt" | "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" => "webvtt"
+        "tx3g" | "text" => "mov_text"
+        "S_HDMV/PGS" => "hdmv_pgs_subtitle"
+        "S_VOBSUB" => "dvd_subtitle"
+        "S_DVBSUB" => "dvb_subtitle"
+        _ => t.codec.clone()
+    }
+}
+
+priv fn label(data: [u8]) -> str {
+    let n = std.num.min(data.len(),4096u64)
+    for i in 0u64..n { if data[i] == 0 { n = i; break } }
+    (std.text.from_utf8_slice(data[..n]) ?? "").trim()
+}
+
+priv const MAX_CHAPTERS: u64 = 4096
+
+pub fn Movie.chapter_samples(m: Movie, index: u64) -> bool {
+    m.chapter_track == m.tracks[index].id && m.chapter_track != 0 && m.chapters.is_empty()
+}
+
+pub fn Movie.add_chapter(mut m: Movie, sample: Sample, data: [u8]) fails { Error } {
+    if data.len() < 2 { return }
+    let n = std.bytes.load_u16_be(data,0).to_u64()
+    if n > data.len()-2 || sample.pts < 0.0 || sample.pts > 31536000.0 { return }
+    if m.chapters.len() >= MAX_CHAPTERS { fail .Limit }
+    m.chapters.push(Chapter { title: label(data[2..2+n]), start: (1000.0*sample.pts).round().to_i64(),
+        end: (1000.0*(sample.pts+sample.duration)).round().to_i64() })
+}
+
+pub fn Probe.normalize(mut report: Probe) {
+    for kind in [Kind.Audio,Kind.Video,Kind.Subtitle] {
+        let selected = std.u64.MAX
+        for i in 0..report.streams.len() {
+            if report.streams[i].kind != kind { continue }
+            if report.streams[i].selected { selected = i; break }
+            if selected == std.u64.MAX && kind != .Subtitle { selected = i }
+        }
+        for i in 0..report.streams.len() {
+            if report.streams[i].kind == kind { report.streams[i].selected = i == selected }
+        }
+    }
+    let chapters = move report.chapters
+    report.chapters = []
+    chapters.sort_by(|a,b| { a.start.cmp(b.start) })
+    let last = -1i64
+    for c in move chapters {
+        if c.start < 0 || c.start == last || (c.end != -1 && c.end <= c.start) { continue }
+        if !report.chapters.is_empty() {
+            let prev = report.chapters.len()-1
+            if report.chapters[prev].end == -1 { report.chapters[prev].end = c.start }
+        }
+        last = c.start
+        report.chapters.push(move c)
+    }
+    if !report.chapters.is_empty() {
+        let prev = report.chapters.len()-1
+        if report.chapters[prev].end == -1 {
+            if last >= report.duration { report.chapters.truncate(prev) }
+            else { report.chapters[prev].end = report.duration }
+        }
+    }
+}
+
+pub fn Movie.describe(move m: Movie, read: u64) -> Probe fails { Error } {
+    let result = Probe { duration: (m.duration*1000.0).round().to_i64(), read }
+    let audio = false
+    for t in m.tracks { if t.kind == .Audio { audio = true } }
+    for i in 0u64..m.tracks.len() {
+        let t = m.tracks[i]
+        if (m.chapter_track != 0 && t.id == m.chapter_track) || (t.metadata.attached && audio) { continue }
+        if m.chapters.is_empty() && !t.metadata.chapters.is_empty() { m.chapters = t.metadata.chapters.clone() }
+        if m.format == .Ogg && t.codec == "Opus" && t.rate != 0 {
+            result.duration = ((m.duration+t.ogg.skip.to_f64()/t.rate.to_f64())*1000.0).round().to_i64()
+        }
+        let info = t.metadata
+        let video = if t.kind == .Video { video_info(t) } else { VideoInfo {} }
+        result.streams.push(StreamInfo { kind: t.kind, codec: t.codec_name(), ordinal: t.ordinal(i),
+            language: info.language.clone(), title: info.title.clone(), selected: info.selected, bitrate: info.bitrate,
+            rate: t.rate, channels: t.channels, width: t.width, height: t.height, video,
+            commentary: info.commentary, forced: info.forced, hearing: info.hearing })
+    }
+    for t in result.streams {
+        if t.kind == .Video && t.width > 0 {
+            let w = t.width
+            let h = t.height
+            for sub in mut result.streams {
+                if sub.codec == "hdmv_pgs_subtitle" || sub.codec == "dvd_subtitle" { sub.width = w; sub.height = h }
+            }
+            break
+        }
+    }
+    if result.streams.is_empty() { fail .Unsupported }
+    if result.streams.len() == 1 && result.streams[0].bitrate == 0 && m.duration > 0.0 {
+        result.streams[0].bitrate = std.num.min(9007199254740991.0,8.0*m.size.to_f64()/m.duration).round().to_u64()
+    }
+    result.chapters = move m.chapters
+    result.normalize()
+    result
+}
+test "a cover is not video and invalid or repeated chapter starts stay out of playback" {
+    let m = Movie { size:100000, duration:83.685, tracks:[
+        Track { kind:.Video,id:1,codec:"jpeg",metadata:Metadata { attached:true } },
+        Track { kind:.Audio,id:2,codec:"mp4a",rate:44100 }
+    ],chapters:[
+        Chapter { start:5000,end:4000,title:"Backwards" },
+        Chapter { start:1000,end:2000,title:"Opening" },
+        Chapter { start:1000,end:3000,title:"Duplicate" }
+    ] }
+    let report = m.describe(2000)?
+    assert report.duration == 83685 && report.streams.len() == 1
+    assert report.streams[0].ordinal == 1 && report.streams[0].selected && report.streams[0].rate == 44100
+    assert report.chapters.len() == 1 && report.chapters[0].start == 1000
+}
+
+test "packed languages, Dolby Vision and Vorbis chapters use container metadata" {
+    let head: Vec<u8> = Vec.filled(22,0u8)
+    head[20] = 0x15
+    head[21] = 0xc7
+    assert mp4_language([],head) == "eng"
+    let info = VideoInfo {}
+    dolby_config(mut info,[1,0,16,5,0x40])
+    assert info.dolby == 4
+    let track = Track { kind:.Audio,codec:"Opus",id:1 }
+    let tags = std.bytes.Bytes.new()
+    tags.push_bytes(b"\0\0\0\0\x03\0\0\0")
+    for value in ["LANGUAGE=por","CHAPTER001NAME=Start","CHAPTER001=01:02:03.456"] {
+        tags.push_byte(value.len().to_u8())
+        tags.push_bytes(b"\0\0\0")
+        tags.push_str(value)
+    }
+    vorbis_comments(mut track,tags.view_of())?
+    assert track.metadata.language == "por"
+    assert track.metadata.chapters[1].title == "Start" && track.metadata.chapters[1].start == 3723456
+}

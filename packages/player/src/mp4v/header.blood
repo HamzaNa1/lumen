@@ -31,6 +31,7 @@ priv struct M4Layer {
     mbh: u64 = 0
     aspect: f64 = 1.0
     rate: i64 = 0
+    increment: i64 = 0
     time_bits: i64 = 0
     matrix: bool = false
     packets: bool = false
@@ -114,7 +115,7 @@ priv fn m4_layer(data: [u8]) -> M4Layer fails { Error } {
     if layer.rate == 0 { fail .Malformed }
     layer.time_bits = bits_for(layer.rate.to_u64())
     marker(mut b)?
-    if flag(mut b)? { b.pos += layer.time_bits.to_u64() }
+    if flag(mut b)? { layer.increment = bits(mut b,layer.time_bits)? }
     marker(mut b)?
     layer.width = bits(mut b,13)?.to_u64()
     marker(mut b)?

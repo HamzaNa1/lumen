@@ -1,26 +1,66 @@
 namespace server
 
-test "ffprobe reads the shipped fixture and enforces the output cap" {
-    provide { net.Http,std.sys.Host } {
-        let path = "tests/fixtures/playback.mp4"
-        let probe = ffprobe("ffprobe",path,15000,1048576,Shutdown {})?
-        assert probe.duration > 0 && !probe.streams.is_empty()
-        assert (try ffprobe("ffprobe",path,15000,128,Shutdown {})).is_err()
+priv fn pump(mut child:std.sys.IoChild, program:str, input:[u8], limit:u64, deadline:u64, stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let bytes = std.bytes.Bytes.new()
+    let sent = 0u64
+    let eof = false
+    if input.len() == 0 { child.close_stdin() }
+    loop {
+        let now = std.sys.Clock.now()
+        if stop.expired(now) { fail shutting_down() }
+        if now >= deadline { fail wire.internal("$program timed out") }
+        if eof {
+            if (child.wait_within(100000000) ?? { fail wire.internal("Cannot wait for $program") }).is_some() { break }
+            continue
+        }
+        if sent < input.len() {
+            let count = try { child.write_some(input[sent..input.len()])? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if kind != .WouldBlock { fail wire.internal("Cannot feed $program") }
+                    0u64
+                }
+            }
+            sent += count
+            if sent == input.len() { child.close_stdin() }
+            else if count > 0 { continue }
+        }
+        let wait = if sent < input.len() { 1000000u64 } else { 100000000u64 }
+        let n = try { child.read_stdout_within(mut bytes,wait)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if kind != .TimedOut { fail wire.internal("$program failed to read") }
+                continue
+            }
+        }
+        if bytes.len() > limit { fail wire.internal("$program output exceeded limit") }
+        if n == 0 {
+            if sent != input.len() { fail wire.internal("$program stopped reading") }
+            eof = true
+        }
     }
+    bytes
 }
 
-test "attached pictures, duplicate chapters and bad intervals stay out of playback" {
-    let media = parse_probe(r#"{"format":{"duration":"83.685"},"streams":[{"index":0,"codec_type":"video","disposition":{"attached_pic":1}},{"index":1,"codec_type":"audio","sample_rate":"44100"}],"chapters":[{"start_time":"1","end_time":"2"},{"start_time":"1","end_time":"3"},{"start_time":"5","end_time":"4"}]}"#)?
-    assert media.duration == 83685 && media.streams.len() == 1
-    assert media.streams[0].selected && media.streams[0].rate == "44100"
-    assert media.chapters.len() == 1 && media.chapters[0].start == 1000
+priv fn capture(program: str, move args: Vec<str>, timeout_ms: i64, limit: u64, input: [u8], stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = timeout_ms.to_u64()*1000000
+    let deadline = std.sys.Clock.now()+cmd.timeout_ns
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true
+    }) ?? { fail wire.internal("Cannot start $program") }
+    let bytes = try { pump(mut child,program,input,limit,deadline,stop)? } catch {
+        error => { child.abort(); fail error }
+    }
+    let status = child.wait() ?? { fail wire.internal("$program timed out") }
+    if status != .Code(0) { fail wire.internal("$program exited unsuccessfully") }
+    bytes
 }
 
 test "the browser decodes the final audio and video segments when the sound lasts ten milliseconds longer" {
     provide { net.Http,std.sys.Host } {
         let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",size:0,modified:0,
             path:"tests/fixtures/playback.mp4",mime:"video/mp4"}
-        let probe = ffprobe("ffprobe",media.path,15000,1048576,Shutdown {})?
+        let probe = probe_source(media.path,|| false)?
         let index = wire.piece_count(probe.duration)-1
         let duration = wire.piece_duration(probe.duration,index)
         assert index == 5 && duration == 10

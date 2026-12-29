@@ -1,0 +1,91 @@
+namespace player
+
+priv const MKV_CHAPTERS: u64 = 0x1043a770
+priv const MKV_TAGS: u64 = 0x1254c367
+
+priv fn mkv_labels(mut t: Track, entry: [u8]) fails { Error } {
+    let lang = field_bytes(entry,0x22b59d)?
+    let iso = field_bytes(entry,0x22b59c)?
+    if lang.is_empty() || (lang.len() == 2 && iso.len() == 3 && !std.bytes.eq(iso,"und")) { lang = iso }
+    t.metadata.language = if lang.is_empty() || (iso.is_empty() && std.bytes.eq(lang,"en")) { "eng" } else { label(lang) }
+    t.metadata.title = label(field_bytes(entry,0x536e)?)
+    t.metadata.uid = uint_field(entry,0x73c5)?
+    let default = field_bytes(entry,0x88)?
+    t.metadata.selected = default.is_empty() || ebml_uint(default)? != 0
+    t.metadata.forced = uint_field(entry,0x55aa)? != 0
+    t.metadata.hearing = uint_field(entry,0x55ab)? != 0
+    t.metadata.commentary = uint_field(entry,0x55af)? != 0
+    if t.kind != .Video { return }
+    t.metadata.video.interlaced = uint_field(field_bytes(entry,0xe0)?,0x9a)? == 1
+    let pos = 0u64
+    while pos < entry.len() {
+        let el = element(entry[pos..],entry.len()-pos)?
+        let field = entry[pos+el.header..pos+el.end]
+        pos += el.end
+        if el.id != 0x41e4 { continue }
+        let kind = uint_field(field,0x41e7)?
+        if kind == tag("dvcC").to_u64() || kind == tag("dvvC").to_u64() || kind == tag("dvwC").to_u64() {
+            dolby_config(mut t.metadata.video,field_bytes(field,0x41ed)?)
+        }
+    }
+}
+
+priv fn mkv_chapters(mut m: Movie, data: [u8], depth: u64) fails { Error } {
+    if depth >= 12 { fail .Limit }
+    let pos = 0u64
+    while pos < data.len() {
+        let el = element(data[pos..],data.len()-pos)?
+        let item = data[pos+el.header..pos+el.end]
+        pos += el.end
+        if el.id == 0x45b9 { mkv_chapters(mut m,item,depth+1)?; break }
+        if el.id != 0xb6 { continue }
+        if m.chapters.len() >= MAX_CHAPTERS { fail .Limit }
+        let start = field_bytes(item,0x91)?
+        if start.is_empty() || uint_field(item,0x98)? != 0 { continue }
+        let end = field_bytes(item,0x92)?
+        let title = label(field_bytes(field_bytes(item,0x80)?,0x85)?)
+        m.chapters.push(Chapter { title, start:(ebml_uint(start)?.to_f64()/1000000.0).round().to_i64(),
+            end: if end.is_empty() { -1 } else { (ebml_uint(end)?.to_f64()/1000000.0).round().to_i64() } })
+        mkv_chapters(mut m,item,depth+1)?
+    }
+}
+
+priv fn mkv_rates(mut m: Movie, data: [u8]) fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let el = element(data[pos..],data.len()-pos)?
+        let item = data[pos+el.header..pos+el.end]
+        pos += el.end
+        if el.id != 0x7373 { continue }
+        let uid = uint_field(field_bytes(item,0x63c0)?,0x63c5)?
+        if uid == 0 { continue }
+        let at = 0u64
+        while at < item.len() {
+            let child = element(item[at..],item.len()-at)?
+            let tag = item[at+child.header..at+child.end]
+            at += child.end
+            if child.id != 0x67c8 { continue }
+            let name = label(field_bytes(tag,0x45a3)?)
+            if name != "BPS" && !name.starts_with("BPS-") { continue }
+            let bps = std.num.parse_u64(label(field_bytes(tag,0x4487)?)) ?? 0
+            for t in mut m.tracks { if t.metadata.uid == uid && bps <= 9007199254740991 { t.metadata.bitrate = bps } }
+        }
+    }
+}
+
+priv fn mkv_before_cluster(mut m: Movie) -> bool {
+    let next = 0u64
+    if m.mkv.chapters > m.offset { next = m.mkv.chapters; m.mkv.chapters = 0 }
+    else if m.mkv.tags > m.offset { next = m.mkv.tags; m.mkv.tags = 0 }
+    if next == 0 { return false }
+    m.mkv.probe_resume = m.offset
+    mkv_range(mut m,next)
+    true
+}
+
+priv fn mkv_probed(m: Movie) -> bool {
+    if !m.headers || m.subtitle >= 0 || m.duration <= 0.0 || m.tracks.is_empty() { return false }
+    if m.sample_count >= 64 { return true }
+    for t in m.tracks { if t.needs_preview() && t.samples.is_empty() { return false } }
+    true
+}

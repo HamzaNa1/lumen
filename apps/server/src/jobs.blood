@@ -60,7 +60,7 @@ priv fn run_watcher(conn: db.Connection, cfg: Config, now: i64) -> bool needs { 
     true
 }
 
-priv fn work(conn: db.Connection, cfg: Config, job: db.Row, now: i64) needs { net.Http, std.sys.Clock, std.sys.Process, db.Native, std.sys.Fs, std.sys.Random } fails { wire.Error } {
+priv fn work(conn: db.Connection, cfg: Config, job: db.Row, now: i64) needs { std.sys.Net,std.sys.Poll,net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Random } fails { wire.Error } {
     if job.get("operation") == "probe" { ingest(conn,cfg,job)?; return }
     if job.get("operation") == "metadata" { enrich(conn,cfg,job)?; return }
     let lib = conn.one("SELECT library_id FROM scan_runs WHERE id=?", [job.get("run_id")])?.get("library_id")
@@ -98,7 +98,7 @@ priv fn finish_job(conn: db.Connection, job: db.Row, error: str, now: i64) -> bo
     affected > 0
 }
 
-priv fn run_next(conn: db.Connection, cfg: Config, now: i64) -> bool needs { net.Http, std.sys.Process, db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
+priv fn run_next(conn: db.Connection, cfg: Config, now: i64) -> bool needs { std.sys.Net,std.sys.Poll,net.Http, db.Native, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { wire.Error } {
     if run_watcher(conn,cfg,now)? { return true }
     let .Some(job) = conn.claim_scan(now)? else { return false }
     let started = std.sys.Clock.now()

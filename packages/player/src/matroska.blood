@@ -21,6 +21,9 @@ priv struct Matroska {
     seeking: bool = false
     attachments: u64 = 0
     resume: u64 = 0
+    probe_resume: u64 = 0
+    chapters: u64 = 0
+    tags: u64 = 0
     fonts: Option<Sample> = .None
 }
 
@@ -37,6 +40,8 @@ priv fn stripped_header(encodings: [u8]) -> [u8] fails { Error } {
 }
 
 priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
+    let ordinal = m.ordinal.to_i64()
+    m.ordinal += 1
     let kind = match uint_field(data,0x83)? {
         1 => Kind.Video
         2 => Kind.Audio
@@ -142,6 +147,9 @@ priv fn matroska_track(mut m: Movie, data: [u8]) fails { Error } {
         }
     }
     if m.tracks.len() >= MAX_TRACKS { fail .Limit }
+    t.metadata.ordinal = ordinal
+    t.metadata.mlp = name == "A_MLP"
+    if m.headers { mkv_labels(mut t,data)? }
     m.tracks.push(move t)
 }
 
@@ -161,10 +169,12 @@ priv fn matroska_metadata(mut m: Movie, id: u64, data: [u8]) fails { Error } {
         if id == TRACKS && el.id == 0xae { matroska_track(mut m,item)? }
         if id == SEEK_HEAD && el.id == 0x4dbb {
             let kind = uint_field(item,0x53ab)?
-            if kind == CUES || kind == ATTACHMENTS {
+            if kind == CUES || kind == ATTACHMENTS || kind == MKV_CHAPTERS || kind == MKV_TAGS {
                 let pos = uint_field(item,0x53ac)?
                 if pos < m.mkv.end-m.mkv.start {
                     if kind == CUES { m.mkv.cues = m.mkv.start+pos }
+                    else if kind == MKV_CHAPTERS { m.mkv.chapters = m.mkv.start+pos }
+                    else if kind == MKV_TAGS { m.mkv.tags = m.mkv.start+pos }
                     else { m.mkv.attachments = m.mkv.start+pos }
                 }
             }
@@ -226,6 +236,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
     let end = m.offset+el.end
     let payload = m.offset+el.header
     let length = el.end-el.header
+    if m.mkv.probe_resume != 0 && id != MKV_CHAPTERS && id != MKV_TAGS { fail .Malformed }
     if m.mkv.seeking && id != CUES { fail .Malformed }
     if m.mkv.unknown_end && (id == CLUSTER || id == CUES || id == TRACKS || id == INFO || id == SEEK_HEAD) {
         m.mkv.cluster_end = 0
@@ -262,8 +273,17 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
         next = payload
     } else if id == ATTACHMENTS {
         matroska_fonts(mut m,data)
+    } else if m.headers && (id == MKV_CHAPTERS || id == MKV_TAGS) {
+        if el.end > 4194304 { fail .Limit }
+        if el.end > data.len() { m.needed = el.end; return false }
+        let bytes = data[el.header..el.end]
+        if id == MKV_CHAPTERS { mkv_chapters(mut m,bytes,0)?; m.mkv.chapters = 0 }
+        else { mkv_rates(mut m,bytes)?; m.mkv.tags = 0 }
+        if m.mkv.probe_resume != 0 { next = m.mkv.probe_resume; m.mkv.probe_resume = 0 }
     } else if id == CLUSTER {
         if m.mkv.start == 0 || length == 0 { fail .Malformed }
+        if m.headers && mkv_before_cluster(mut m) { return false }
+        if mkv_probed(m) { return true }
         if m.mkv.first == 0 {
             let ass = false
             for track in m.tracks { if track.kind == .Subtitle && ass_codec(track.codec) { ass = true } }
@@ -302,6 +322,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
             matroska_metadata(mut m,id,bytes)?
         }
     }
+    if m.mkv.cluster_end != 0 && mkv_probed(m) { return true }
     mkv_range(mut m,next)
     if next == m.mkv.end { m.more = false; return true }
     if next == m.mkv.cluster_end {

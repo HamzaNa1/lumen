@@ -4,7 +4,7 @@ priv const BENCH_HELP:str = """
     Usage: lumen-build bench <benchmark> [arguments] [--no-build]
       scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
       startup | next-episode       measure desktop playback through a controlled network link
-      media                        measure probes, artwork, 4s segments and first output
+      media [--probes [FILES...] | --fuzz]  measure probes, artwork, 4s segments and first output
       decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
       video-presentation           measure playback and presentation for generated or supplied clips
       cache                        compare cache profiles

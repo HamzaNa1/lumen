@@ -8,7 +8,7 @@ priv fn startup_metadata(conn:db.Connection) -> u64 needs { db.Native,std.sys.Cl
     count
 }
 
-priv fn background(ctx:u64, scheduling:bool) needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Process,std.sys.Random } {
+priv fn background(ctx:u64, scheduling:bool) needs { std.sys.Net,std.sys.Poll,db.Native,net.Http,std.sys.Clock,std.sys.Fs,std.sys.Stdio,std.sys.Random } {
     let data = net.Http.user_data(ctx)
     let cfg = synchronized(ctx,data,|mut state| state.config.clone())
     let component = if scheduling { "scheduler" } else { "job_worker" }

@@ -242,6 +242,8 @@ priv fn run(test_clock: bool) needs { std.sys.Random, db.Native, net.Http, Callb
     if test_clock && env("E2E_BRIEF_HTTP","") == "1" { cfg.http = net.Timeouts { active_ms: 500, idle_seconds: 1 } }
     if test_clock && env("E2E_WATCH_TIMERS","") != "" { cfg.watch_auth_ms = 1000 }
     if test_clock {
+        cfg.probe_port = setting("E2E_PROBE_PORT",0,0,65535)?.to_u16()
+        cfg.encoder_port = setting("E2E_ENCODER_PORT",0,0,65535)?.to_u16()
         if env("E2E_DISCOVERY_PORT","") != "" && env("LAN_DISCOVERY","") != "off" {
             cfg.discovery = setting("E2E_DISCOVERY_PORT",0,0,65535)?
         }

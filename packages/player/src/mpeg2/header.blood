@@ -8,6 +8,8 @@ priv const V2_DEFAULT: [u8;64] = [
 ]
 
 priv struct V2Sequence {
+    profile: i64 = 0
+    level: i64 = 0
     width: u64 = 0
     height: u64 = 0
     display_w: u64 = 0
@@ -129,7 +131,8 @@ priv fn v2_extension(mut s: V2Sequence, mut h: V2Header, mut b: Bits) fails { Er
         1 => {
             if s.second { fail .Malformed }
             s.second = true
-            b.pos += 8
+            s.profile = bits(mut b,4)?
+            s.level = bits(mut b,4)?
             s.progressive = flag(mut b)?
             s.chroma = bits(mut b,2)?.to_u64()
             s.width |= bits(mut b,2)?.to_u64()<<12

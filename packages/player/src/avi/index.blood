@@ -175,6 +175,13 @@ priv fn avi_headers(mut m: Movie, data: [u8]) -> bool fails { Error } {
             if size > MAX_INDEX_BYTES { fail .Limit }
             if data.len() < 8+size { m.needed = 8+size; return false }
             avi_hdrl(mut m,data[12..8+size])?
+            if m.headers && m.duration > 0.0 {
+                let ready = true
+                for t in m.tracks {
+                    if t.needs_preview() || (t.kind == .Video && t.config.is_empty() && t.codec != "jpeg") { ready = false }
+                }
+                if ready { return true }
+            }
         } else if kind == tag("movi") {
             if m.avi.start != 0 || m.tracks.is_empty() { fail .Malformed }
             m.avi.start = m.offset+12

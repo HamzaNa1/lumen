@@ -1,0 +1,55 @@
+namespace bench
+
+// Keep mutations reproducible across platforms and compiler versions.
+@overflow(wrap)
+priv fn draw(mut seed: u64) -> u64 {
+    seed = seed*6364136223846793005u64+1442695040888963407u64
+    seed>>16
+}
+
+priv fn mutate(mut input: Vec<u8>, mut seed: u64, step: u64) {
+    if input.is_empty() { return }
+    let count = 1+draw(mut seed)%8
+    for _ in 0u64..count {
+        let n = if step%3 == 0 { std.num.min(1024u64,input.len()) } else { input.len() }
+        let at = draw(mut seed)%n
+        match draw(mut seed)%4 {
+            0 => input[at] ^= 1u8<<(draw(mut seed)%8).to_u8()
+            1 => input[at] = (draw(mut seed)&255).to_u8()
+            mode => {
+                let end = std.num.min(input.len(),at+1+draw(mut seed)%8)
+                for i in at..end { input[i] = if mode == 2 { 255 } else { 0 } }
+            }
+        }
+    }
+    if step%4 == 0 { input.truncate(draw(mut seed)%input.len()) }
+}
+
+priv fn fuzz_probes() needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let files: Vec<str> = []
+    let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
+    for entry in entries {
+        if entry.kind == .File && !entry.name.ends_with(".json") { files.push(entry.name.clone()) }
+    }
+    files.sort()
+    let inputs: Vec<Vec<u8>> = []
+    for path in files { inputs.push(std.sys.Fs.read("tests/fixtures/$path") ?? { fail wire.internal("Cannot read $path") }) }
+    if inputs.is_empty() { fail wire.bad("No fixtures") }
+    let accepted = 0u64
+    for i in 0u64..65536 {
+        let seed = i+1
+        let k = draw(mut seed)%inputs.len()
+        let input = inputs[k].clone()
+        mutate(mut input,mut seed,i)
+        let result = try encode.probe(input.len(),|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| false,2097152)
+        if (move result) is .Ok(info) {
+            if info.read > 2097152 || info.streams.len() > 64 || info.chapters.len() > 4096 {
+                fail wire.bad("Limit exceeded on ${files[k]} mutation $i")
+            }
+            accepted += 1
+        }
+    }
+    host.output("65536 mutations of ${inputs.len()} files\t$accepted valid headers\t${65536-accepted} rejected")
+}

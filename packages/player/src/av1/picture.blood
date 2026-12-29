@@ -384,36 +384,41 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
     f.pic.cdf = move seed
 }
 
+priv fn a1_obu(packet: [u8], mut pos: u64) -> (u64,i64,[u8]) fails { Error } {
+    let tag = packet[pos].to_u64()
+    if tag&129 != 0 { fail .Malformed }
+    let kind = (tag>>3)&15
+    pos += 1
+    let layer = 0i64
+    if tag&4 != 0 {
+        if pos == packet.len() { fail .Truncated }
+        layer = packet[pos].to_i64()
+        pos += 1
+    }
+    let size = packet.len()-pos
+    if tag&2 != 0 {
+        size = 0
+        let shift = 0u64
+        loop {
+            if pos == packet.len() || shift >= 56 { fail .Truncated }
+            let v = packet[pos].to_u64()
+            pos += 1
+            size |= (v&127)<<shift
+            if v < 128 { break }
+            shift += 7
+        }
+    }
+    if size > packet.len()-pos { fail .Truncated }
+    let data = packet[pos..pos+size]
+    pos += size
+    (kind,layer,data)
+}
+
 priv fn a1_parse(mut d: Av1, packet: [u8], mut pos: u64, mut visible: u64, ahead: bool) -> Option<A1Frame> needs { std.tasks.Tasks } fails { Error } {
     if packet.is_empty() || packet.len() > MAX_PACKET { fail .Malformed }
     let pending: Option<A1Frame> = .None
     while pos < packet.len() {
-        let tag = packet[pos].to_u64()
-        if tag&129 != 0 { fail .Malformed }
-        let kind = (tag>>3)&15
-        pos += 1
-        let layer = 0i64
-        if tag&4 != 0 {
-            if pos == packet.len() { fail .Truncated }
-            layer = packet[pos].to_i64()
-            pos += 1
-        }
-        let size = packet.len()-pos
-        if tag&2 != 0 {
-            size = 0
-            let shift = 0u64
-            loop {
-                if pos == packet.len() || shift >= 56 { fail .Truncated }
-                let v = packet[pos].to_u64()
-                pos += 1
-                size |= (v&127)<<shift
-                if v < 128 { break }
-                shift += 7
-            }
-        }
-        if size > packet.len()-pos { fail .Truncated }
-        let data = packet[pos..pos+size]
-        pos += size
+        let (kind,layer,data) = a1_obu(packet,mut pos)?
         if ahead && kind != 2 && (kind != 6 || pos != packet.len()) { return .None }
         if kind == 1 { d.s = a1_sequence(data)? }
         else if kind == 3 || kind == 6 {

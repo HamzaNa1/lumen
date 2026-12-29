@@ -76,10 +76,6 @@ priv fn run(args:Vec<str>) needs { FileLinks,std.os.Libc,std.sys.Net,std.sys.Pol
         hold_media_child(host.env("LUMEN_E2E_ENCODER_PORT"))?
         return
     }
-    if args.len() > 2 && args[0] == "-v" && args[1] == "error" {
-        hold_media_child(host.env("LUMEN_E2E_PROBE_PORT"))?
-        return
-    }
     if args.len() == 4 && args[0] == "--listener" { run_listener(args[1],args[2],args[3])?; return }
     if args.len() == 2 && args[0] == "--claim-worker" { claim_worker(args[1])?; return }
     if args.len() == 2 && args[0] == "--validation-worker" { validation_worker(args[1])?; return }

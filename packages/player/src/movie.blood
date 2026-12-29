@@ -23,6 +23,7 @@ pub struct Track {
     kind: Kind
     codec: str
     id: u64
+    priv metadata: Metadata = Metadata {}
     config: Vec<u8> = []
     fonts: Option<Sample> = .None
     width: u64 = 0
@@ -53,7 +54,7 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
+priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, Visual, MpegVideo, Program, Transport }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
@@ -63,6 +64,7 @@ priv fn identify(data: [u8]) -> Container {
     if code == 0x464c5601 { return .Flash }
     if code == tag("fLaC") { return .FlacFile }
     if code == tag("MAC ") || code == tag("MACF") { return .Monkey }
+    if code == 0x000001b0 || code&0xfffffff0 == 0x00000120 { return .Visual }
     if code == 0x000001b3 { return .MpegVideo }
     if code == 0x000001ba { return .Program }
     if code>>8 == 0x494433 { return .Tagged }
@@ -77,6 +79,11 @@ priv fn identify(data: [u8]) -> Container {
 pub struct Movie {
     size: u64
     tracks: Vec<Track> = []
+    priv headers: bool = false
+    priv ordinal: u64 = 0
+    priv chapters: Vec<Chapter> = []
+    priv chapter_track: u64 = 0
+    priv subtitle: i64 = -1
     duration: f64 = 0.0
     offset: u64 = 0
     needed: u64 = 8
@@ -129,6 +136,7 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .Ogg => ogg_file(mut movie,data)?
         .Tagged => id3v2(mut movie,data)?
         .Elementary => elementary_file(mut movie,data)?
+        .Visual => m4_file(mut movie,data)?
         .MpegVideo => v2_file(mut movie,data)?
         .Program | .Transport => mpeg_mux(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
@@ -140,16 +148,18 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
     }
     if complete {
         if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = (movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
+        let declared = (movie.headers || movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
         let lone_audio = movie.tracks.len() == 1
         for t in mut movie.tracks {
-            if !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
+            if !movie.headers && !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
                 let last = t.samples.len()-1
                 t.samples[last].duration += t.delay*0.5
                 if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
             }
-            t.build_order()
-            if !t.samples.is_empty() && !declared {
+            if !movie.headers { t.build_order() }
+            if movie.headers && !declared && t.kind == .Video {
+                for sample in t.samples { movie.duration = std.num.max(movie.duration,sample.pts+sample.duration) }
+            } else if !t.samples.is_empty() && !declared {
                 let last = t.samples[t.decode_index(t.samples.len()-1)]
                 movie.duration = std.num.max(movie.duration, last.pts + last.duration)
             }

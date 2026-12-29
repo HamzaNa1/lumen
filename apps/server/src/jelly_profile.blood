@@ -1,49 +1,17 @@
 namespace server
 
-priv fn frame_rate(value: str) -> str {
-    let pair = value.split_once("/") ?? { return "" }
-    let a = std.num.parse_i64(pair.before) ?? { return "" }
-    let b = std.num.parse_i64(pair.after) ?? { return "" }
-    if a <= 0 || b <= 0 { return "" }
-    std.text.fmt_f64_fixed(a.to_f64()/b.to_f64(),3)
-}
-
-priv fn video_details(json: str) -> Option<VideoFacts> {
-    for s in wire.elements(wire.field(json,"streams")) {
-        if wire.text(s,"codec_type") != "video" { continue }
-        let range = match wire.text(s,"color_transfer") { "smpte2084" => "HDR10","arib-std-b67" => "HLG",_ => "SDR" }
-        for item in wire.elements(wire.field(s,"side_data_list")) {
-            if wire.text(item,"side_data_type") == "DOVI configuration record" {
-                range = match probe_number(item,"dv_bl_signal_compatibility_id") {
-                    "1" | "6" => "DOVIWithHDR10","2" => "DOVIWithSDR","4" => "DOVIWithHLG",_ => "DOVI"
-                }
-                break
-            }
-        }
-        let pixels = wire.text(s,"pix_fmt")
-        let bits = probe_number(s,"bits_per_raw_sample")
-        if bits.is_empty() && !pixels.is_empty() {
-            bits = "8"
-            let n = pixels.len()
-            if n >= 5 && pixels.byte(n-5) == 'p' && (pixels.ends_with("le") || pixels.ends_with("be")) &&
-                wire.digit(pixels.byte(n-4)) && wire.digit(pixels.byte(n-3)) {
-                let v = std.num.parse_i64(pixels[n-4..n-2]) ?? 0
-                if v > 0 { bits = "$v" }
-            }
-        }
-        let field = wire.text(s,"field_order")
-        let aspect = wire.text(s,"sample_aspect_ratio")
-        let tag = wire.text(s,"codec_tag_string")
-        let rate = frame_rate(wire.text(s,"avg_frame_rate"))
-        if rate.is_empty() { rate = frame_rate(wire.text(s,"r_frame_rate")) }
-        return .Some(VideoFacts {
-            profile:wire.text(s,"profile"),level:probe_number(s,"level"),bits,range,
-            interlaced:!wire.one_of(field,["","progressive","unknown"]),
-            anamorphic:if wire.one_of(aspect,["","0:1","N/A"]) { "" } else { "${aspect != "1:1"}" },
-            refs:probe_number(s,"refs"),tag:if tag.starts_with("[") { "" } else { tag },fps:rate
-        })
+priv fn video_details(v: player.VideoInfo) -> VideoFacts {
+    let range = match v.dolby {
+        -1 => match v.transfer { 16 => "HDR10",18 => "HLG",_ => "SDR" }
+        1 | 6 => "DOVIWithHDR10"
+        2 => "DOVIWithSDR"
+        4 => "DOVIWithHLG"
+        _ => "DOVI"
     }
-    .None
+    VideoFacts { profile:v.profile.clone(),level:media_number(v.level.to_u64()),bits:media_number(v.bits.to_u64()),
+        range,interlaced:v.interlaced,anamorphic:if v.aspect <= 0.0 { "" } else { "${v.aspect != 1.0}" },
+        refs:media_number(v.refs.to_u64()),tag:v.tag.clone(),
+        fps:if v.fps > 0.0 { std.text.fmt_f64_fixed(v.fps,3) } else { "" } }
 }
 
 priv struct ProbedVideo { key: str, details: VideoFacts }
@@ -52,7 +20,7 @@ priv struct VideoCache {
     active: i64 = 0
 }
 
-priv fn jelly_probe(r: net.Request, cfg: Config, track: db.Row) -> VideoFacts needs { net.Http,std.sys.Clock,std.sys.Fs,std.sys.Process } fails { wire.Error } {
+priv fn jelly_probe(r: net.Request, cfg: Config, track: db.Row) -> VideoFacts needs { net.Http,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let _ = verify_file(track)?
     let key = "${track.get("source_id")}:${revision_of(track)}"
     let hit = shared(r,|mut state| {
@@ -67,8 +35,15 @@ priv fn jelly_probe(r: net.Request, cfg: Config, track: db.Row) -> VideoFacts ne
     })
     if hit is .Some(details) { return details }
     defer { shared(r,|mut state| { state.videos.active -= 1 }) }
-    let data = capture(cfg.ffprobe,["-v","error","-select_streams","V:0","-show_streams","-of","json","-protocol_whitelist","file",track.get("absolute_path")],10000,262144,"",cfg.shutdown) ?? { return VideoFacts {} }
-    let details = video_details(data.into_str() ?? "") ?? { return VideoFacts {} }
+    let end = std.sys.Clock.now()+std.num.min(cfg.probe_timeout,10000i64).to_u64()*1000000
+    let report = probe_source(track.get("absolute_path"),|| {
+        let now = std.sys.Clock.now()
+        now >= end || cfg.shutdown.expired(now) || cancelled(r)
+    },cfg.probe_limit.to_u64()) ?? { return VideoFacts {} }
+    let details = VideoFacts {}
+    for stream in report.streams {
+        if stream.kind == .Video { details = video_details(stream.video); break }
+    }
     let _ = verify_file(track)?
     shared(r,|mut state| {
         if state.videos.entries.len() >= 1000 { state.videos.entries.drop_front(1) }

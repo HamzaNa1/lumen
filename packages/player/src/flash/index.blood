@@ -88,7 +88,16 @@ priv fn flash_tag(mut m: Movie, data: [u8], at: u64) fails { Error } {
     match data[0] {
         8 => flash_audio(mut m,data[11..n],at+11,stamp)?
         9 => flash_video(mut m,data[11..n],at+11,stamp)?
-        18 => flash_metadata(mut m.flash,data[11..n])
+        18 => {
+            flash_metadata(mut m.flash,data[11..n])
+            if m.headers && n >= 30 {
+                let i = std.bytes.find(data,11,n,b"\x00\x08duration\x00")
+                if i < n && i+19 <= n {
+                    let seconds = std.f64.from_bits(std.bytes.load_u64_be(data,i+11))
+                    if seconds > 0.0 && seconds <= 31536000.0 { m.duration = seconds }
+                }
+            }
+        }
         _ => {}
     }
 }
@@ -129,7 +138,10 @@ priv fn flash_file(mut m: Movie, input: [u8]) -> bool fails { Error } {
     if m.offset == m.size {
         if m.sample_count == 0 { fail .Malformed }
         m.more = false
-        m.duration = 0.0
+        if !m.headers { m.duration = 0.0 }
+        else if m.duration == 0.0 {
+            for t in m.tracks { if !t.samples.is_empty() { m.duration = std.num.max(m.duration,t.samples[t.samples.len()-1].pts) } }
+        }
         return true
     }
     if last || m.size-m.offset < 15 { fail .Truncated }

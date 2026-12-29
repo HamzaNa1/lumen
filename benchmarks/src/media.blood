@@ -53,22 +53,11 @@ priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std
     host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality")
 }
 
-priv fn media() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     host.ensure_dir(MEDIA_DIR)?
-    let files: Vec<str> = []
-    let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
-    for entry in entries {
-        if entry.kind == .File && !entry.name.ends_with(".json") { files.push("tests/fixtures/${entry.name}") }
-    }
-    files.sort()
-    let start = std.sys.Clock.now()
-    let rejected: Vec<str> = []
-    for path in files {
-        let cmd = std.sys.argv_command(["ffprobe","-v","error","-show_format","-show_streams","-show_chapters","-of","json",path.clone()])
-        let probe = std.sys.Process.run_status(cmd) ?? { fail wire.internal("Cannot start ffprobe") }
-        if probe.status != .Code(0) { rejected.push(path.clone()) }
-    }
-    host.output("ffprobe\t${files.len()} files\t${(std.sys.Clock.now()-start)/1000000} ms\trejected: ${std.text.join(rejected,",")}")
+    if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; return }
+    probes(if args.len() > 2 { args[2..] } else { args[..0] })?
+    if args.len() >= 2 && args[1] == "--probes" { return }
     let clip = "$MEDIA_DIR/source.mp4"
     if !host.file(clip) {
         host.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","testsrc2=size=1920x1080:rate=24:duration=4",

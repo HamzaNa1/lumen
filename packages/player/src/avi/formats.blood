@@ -30,6 +30,7 @@ priv fn bitmap_header(data: [u8]) -> Track fails { Error } {
         } else { "unknown" }
     }
     let t = Track { kind: .Video, id: 1, codec, width, height: height.abs().to_u64(), depth }
+    t.metadata.video.tag = key.clone()
     if data.len() > 1048616 { fail .Limit }
     if data.len() > 40 { t.config = data[40..].to_vec() }
     move t
@@ -86,8 +87,12 @@ priv fn avi_strl(mut m: Movie, data: [u8]) fails { Error } {
         t.start = start.to_f64()*dt
         t.frame_duration = dt
         if t.kind == .Video && dt < 0.0001 { fail .Malformed }
-        if count != 0xffffffff { m.duration = std.num.max(m.duration,(start+count).to_f64()*dt) }
+        if count != 0xffffffff && (!m.headers || t.kind == .Video || m.duration == 0.0) {
+            let span = (start+count).to_f64()*dt
+            m.duration = if m.headers && t.kind == .Video { span } else { std.num.max(m.duration,span) }
+        }
     }
+    t.metadata.title = label(riff_child(data,"strn")?)
     let lane = m.tracks.len()
     t.id = lane+1
     m.avi.lanes.push(AviLane { stride })

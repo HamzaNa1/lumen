@@ -1,6 +1,7 @@
 namespace player
 
 priv struct Elementary {
+    start: u64 = 0
     samples: u64 = 0
     skip: u64 = 0
     total: u64 = 0
@@ -21,6 +22,10 @@ priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
     }
     count += if data[3] == 4 && data[5]&16 != 0 { 20u64 } else { 10u64 }
     if count > m.size-m.offset { fail .Truncated }
+    if m.headers && count <= 4194304 {
+        if data.len() < count { m.needed = count; return false }
+        let _ = try id3_chapters(mut m,data[..count])
+    }
     m.offset += count
     m.needed = 8
     m.format = .Unknown
@@ -110,6 +115,7 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
         if h.size > end-m.offset-pos || (h.samples > 0 && h.size > packet.len() && !extended) { fail .Truncated }
         if h.samples > 0 {
             if m.tracks.is_empty() {
+                m.elementary.start = m.offset+pos
                 m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels, config: h.config.clone() })
             }
             if h.codec != m.tracks[0].codec || h.rate != m.tracks[0].rate || h.channels != m.tracks[0].channels { fail .Unsupported }
@@ -130,6 +136,12 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
     m.offset += pos
     m.more = m.offset < end
     m.needed = std.num.min(end-m.offset,AUDIO_WINDOW)
+    if m.headers && m.more && m.offset > m.elementary.start && m.sample_count >= 16 {
+        if m.duration == 0.0 {
+            m.duration = m.buffered*(end-m.elementary.start).to_f64()/(m.offset-m.elementary.start).to_f64()
+        }
+        return true
+    }
     if m.more { return m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+4.0 }
     if m.elementary.samples < m.elementary.total+m.elementary.skip { fail .Truncated }
     true

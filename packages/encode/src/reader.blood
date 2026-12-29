@@ -1,0 +1,84 @@
+namespace encode
+
+pub const PROBE_BYTES: u64 = 48*1024*1024
+
+pub struct Reader {
+    size: u64
+    read: u64 = 0
+    limit: u64 = PROBE_BYTES
+    priv start: u64 = 0
+    priv page: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Reader.fetch(mut reader: Reader, at: u64, need: u64, ahead: u64,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> [u8] fails { player.Error } {
+    if at > reader.size || need > reader.size-at || reader.size > 9007199254740991 { fail .Truncated }
+    if need == 0 || need > 33554432 || cancelled() { fail .Limit }
+    if at < reader.start || at+need > reader.start+reader.page.len() {
+        let n = std.num.min(reader.size-at,std.num.max(need,ahead))
+        if reader.read > reader.limit || n > reader.limit-reader.read { fail .Limit }
+        reader.start = at
+        reader.page = load(at,n)
+        if reader.page.len() != n { fail .Truncated }
+        reader.read += n
+    }
+    reader.page.view_range(at-reader.start,reader.page.len())
+}
+
+pub fn Reader.index(mut reader: Reader, mut movie: player.Movie,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
+    loop {
+        let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { 4096 },load,cancelled)?
+        if movie.feed(data)? { break }
+    }
+}
+
+pub fn probe(size: u64, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool,
+    limit: u64 = PROBE_BYTES) -> player.Probe fails { player.Error } {
+    let reader = Reader { size,limit }
+    let first = reader.fetch(0,8,8,load,cancelled)?
+    if first[..4] == b"\x89PNG" || first[..3] == b"\xff\xd8\xff" || first[..4] == b"RIFF" {
+        if first[..4] != b"RIFF" || reader.fetch(0,12,12,load,cancelled)?[8..12] == b"WEBP" {
+            if size > MAX_ARTWORK { fail .Limit }
+            let input = reader.fetch(0,size,0,load,cancelled)?
+            let info = image.inspect(input,image.Caps { max_pixels:33554432, max_chunks:65536 }) ?? { fail .Malformed }
+            let codec = match info.format { .Png => "png",.Jpeg => "mjpeg",.Webp => "webp",_ => fail .Unsupported }
+            return player.Probe { duration:-1,read:reader.read,streams:[player.StreamInfo { kind:.Video,ordinal:0,codec,
+                width:info.w.to_u64(),height:info.h.to_u64(),selected:true }] }
+        }
+    }
+    let movie = player.Movie.headers(size)
+    reader.index(mut movie,load,cancelled)?
+    for i in 0u64..movie.tracks.len() {
+        if movie.chapter_samples(i) {
+            for j in 0u64..movie.tracks[i].samples.len() {
+                let sample = movie.tracks[i].samples[j]
+                let n = std.num.min(4098u64,sample.size.to_u64())
+                if n == 0 { continue }
+                let data = reader.fetch(sample.offset,n,4096,load,cancelled)?
+                movie.add_chapter(sample,data[..n])?
+            }
+        } else if movie.tracks[i].needs_preview() && !movie.tracks[i].samples.is_empty() {
+            let sample = movie.tracks[i].samples[0]
+            let n = std.num.min(65536u64,sample.size.to_u64())
+            if n == 0 { continue }
+            let data = reader.fetch(sample.offset,n,0,load,cancelled)?
+            let _ = try movie.tracks[i].preview(data[..n])
+        }
+    }
+    if cancelled() { fail .Limit }
+    movie.describe(reader.read)?
+}
+
+test "header probe enforces a read budget and skips media data" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let info = probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)?
+        assert info.duration == 20010 && info.read < 22000
+        assert info.streams.len() == 2 && info.streams[0].codec == "h264" && info.streams[1].codec == "aac"
+        assert info.streams[0].video.profile == "High" && info.streams[0].video.fps == 24.0
+        assert info.streams[1].rate == 48000 && info.streams[1].selected
+        assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
+        assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false,128)) is .Err(.Limit)
+    }
+}

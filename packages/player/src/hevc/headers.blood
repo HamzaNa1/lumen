@@ -8,6 +8,9 @@ priv struct HRef {
 }
 
 priv struct HSequence {
+    profile: i64 = 0
+    level: i64 = 0
+    interlaced: bool = false
     id: i64 = -1
     max_layer: u64 = 0
     width: i64 = 0
@@ -190,7 +193,7 @@ priv fn h_sequence_id(mut b: Bits) -> (i64,u64) fails { Error } {
 priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
     let b = Bits { data }
     let (id,layers) = h_sequence_id(mut b)?
-    let s = HSequence { id, max_layer: layers }
+    let s = HSequence { id, max_layer: layers, profile: (data[1]&31).to_i64(), level: data[12].to_i64(), interlaced: data[6]&64 != 0 }
     s.format = ue(mut b)?
     if s.format > 3 || (s.format == 3 && flag(mut b)?) { fail .Unsupported }
     s.width = ue(mut b)?
