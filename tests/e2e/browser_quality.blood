@@ -41,25 +41,26 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     // WebKit can reset the selected track when it discovers the in-band MP4 subtitles.
     let _ = d.evaluate(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
     actual_cues(mut d,p,"Original")?
-    if lab.config.project == "webkit" { return }
     show_options(mut d,p)?
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,ORIGINAL_QUALITY,"Default")?
     d.exact_count(p,"internal:role=menuitemradio[name=/^1080p/]",0)?
     d.visible(p,"internal:role=menuitemradio[name=/^720p/]")?
-    d.routes(p,[pw.Rule {contains:"/master.m3u8",count:1,key:"auto"}])?
+    d.routes(p,[pw.Rule {contains:"/master.m3u8",count:1,key:"auto"},
+        pw.Rule {contains:"p/",suffix:".ts",skip:1,count:1,key:"prefetch"}])?
     d.click(p,"internal:role=menuitemradio[name=/^Auto/]")?
     let playlist = d.hold_request(p,"auto")?
     d.key(p,"ArrowRight")?
     d.release(playlist)?
-    d.routes(p,[])?
     video_blob(mut d,p,true)?
     playing(mut d,p)?
     check(playback_seconds(mut d,p)? >= 10.0,"A seek during the quality change was lost.")?
+    let _ = d.hold_request(p,"prefetch")?
     d.key(p,"ArrowRight")?
     let end = pw.deadline(pw.TIMEOUT)
     while playback_seconds(mut d,p)? < 20.0 { pending(end,"seek on Auto")? }
     playing(mut d,p)?
+    d.routes(p,[])?
     video_blob(mut d,p,true)?
     actual_cues(mut d,p,"After the seek")?
     show_options(mut d,p)?

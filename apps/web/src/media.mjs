@@ -667,12 +667,13 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
 
       const fetchAndAppendVideo = async (segIdx, rend) => {
-        const resp = await fetch(`${baseAdaptive}/${rend.id}/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
-        if (!resp.ok || st.stopped) throw new Error(`Segment HTTP ${resp.status}`)
+        const { signal } = st.abort
+        const resp = await fetch(`${baseAdaptive}/${rend.id}/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal })
+        if (!resp.ok || signal.aborted) throw new Error(`Segment HTTP ${resp.status}`)
         // The server can spend seconds encoding before the first byte. Only measure the transfer.
         const t0 = performance.now()
         const buf = await resp.arrayBuffer()
-        if (st.stopped) return
+        if (signal.aborted) return
         if (buf.byteLength >= 16000) {
           const sample = buf.byteLength * 8000 / Math.max(1, performance.now() - t0)
           const blend = (previous, halfLife) => {
@@ -692,8 +693,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
           audio: false,
           initialize: needInit,
         })
-        if (st.stopped) return
+        if (signal.aborted) return
         await appendBuf(st.vSb, frag)
+        if (signal.aborted) return
         st.lastVideoRenditionId = rend.id
         st.videoSegQuality.set(segIdx, rend.height)
         st.currentRendition = rend
@@ -703,10 +705,11 @@ export function createWebMediaController(videoHost, deliverEvent) {
 
       const fetchAndAppendAudio = async (segIdx) => {
         if (!st.aSb) return
-        const resp = await fetch(`${baseAdaptive}/audio/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
-        if (!resp.ok || st.stopped) throw new Error(`Audio segment HTTP ${resp.status}`)
+        const { signal } = st.abort
+        const resp = await fetch(`${baseAdaptive}/audio/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal })
+        if (!resp.ok || signal.aborted) throw new Error(`Audio segment HTTP ${resp.status}`)
         const buf = await resp.arrayBuffer()
-        if (st.stopped) return
+        if (signal.aborted) return
         const frag = await transmux(buf, {
           index: segIdx,
           duration: 4000,
@@ -715,9 +718,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
           audio: true,
           initialize: !st.audioInitialized,
         })
-        if (st.stopped) return
+        if (signal.aborted) return
         await appendBuf(st.aSb, frag)
-        st.audioInitialized = true
+        if (!signal.aborted) st.audioInitialized = true
       }
 
       // Honor seeks made while the playlist and worker were loading. Prime video before audio.
@@ -732,17 +735,16 @@ export function createWebMediaController(videoHost, deliverEvent) {
         st.nextAudioSeg++
       }
       if (st.stopped) return
-      let seekEpoch = 0
       const pump = async () => {
         if (st.stopped || st.pumping) return
         st.pumping = true
-        const epoch = seekEpoch
+        const { signal } = st.abort
         try {
           // Finish the buffered video's audio before spending a request on a quality upgrade.
           if (st.hasAudio && st.nextAudioSeg < st.nextVideoSeg) {
             const idx = st.nextAudioSeg
             await fetchAndAppendAudio(idx)
-            if (epoch === seekEpoch) st.nextAudioSeg = idx + 1
+            if (!signal.aborted) st.nextAudioSeg = idx + 1
             return
           }
           const curTime = v.currentTime || 0
@@ -759,7 +761,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
           if (st.nextVideoSeg < wantAhead) {
             const idx = st.nextVideoSeg
             await fetchAndAppendVideo(idx, targetRend)
-            if (epoch === seekEpoch) st.nextVideoSeg = idx + 1
+            if (!signal.aborted) st.nextVideoSeg = idx + 1
           } else if (st.nextVideoSeg >= st.totalSegs && (!st.hasAudio || st.nextAudioSeg >= st.totalSegs)) {
             if (ms.readyState === 'open') { try { ms.endOfStream() } catch {} }
           }
@@ -767,7 +769,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
           // Aborted or transient error
         } finally {
           st.pumping = false
-          if (!st.stopped && epoch !== seekEpoch) pump()
+          if (!st.stopped && signal.aborted) pump()
         }
       }
 
@@ -779,7 +781,8 @@ export function createWebMediaController(videoHost, deliverEvent) {
         }
         try { v.currentTime = sec } catch {}
         if (!alreadyBuffered) {
-          seekEpoch++
+          st.abort.abort()
+          st.abort = new AbortController()
           st.nextVideoSeg = seg
           st.nextAudioSeg = seg
           st.lastVideoRenditionId = ''
