@@ -5,6 +5,9 @@
 #include <unistd.h>
 #include <va/va.h>
 #include <va/drm/va_drm.h>
+#if defined(__x86_64__)
+#include <smmintrin.h>
+#endif
 
 #define VA_API(X) \
     X(vaInitialize) X(vaTerminate) X(vaQueryVendorString) X(vaGetConfigAttributes) X(vaCreateConfig) \
@@ -74,9 +77,16 @@ static int upload(Va *v, const uint8_t *src) {
     if (v->vaMapBuffer(v->dpy, img->buf, &addr)) return 0;
     if (addr) {
         // Some drivers copy the complete macroblock-aligned surface even for a cropped image.
-        if (img->height != c->height || img->width != c->width) {
-            memset((uint8_t *)addr + img->offsets[0], 16, (size_t)img->pitches[0] * img->height);
-            memset((uint8_t *)addr + img->offsets[1], 128, (size_t)img->pitches[1] * (img->height / 2));
+        for (unsigned plane = 0; plane < 2; ++plane) {
+            uint8_t *base = (uint8_t *)addr + img->offsets[plane];
+            size_t pitch = img->pitches[plane], rows = c->height >> plane;
+            int fill = plane ? 128 : 16;
+            if (img->width > c->width) {
+                for (unsigned row = 0; row < rows; ++row)
+                    memset(base + row * pitch + c->width, fill, img->width - c->width);
+            }
+            if (img->height > c->height)
+                memset(base + rows * pitch, fill, ((img->height - c->height) >> plane) * pitch);
         }
         upload_nv12(c, src, (uint8_t *)addr + img->offsets[0], img->pitches[0],
                     (uint8_t *)addr + img->offsets[1], img->pitches[1]);
@@ -148,6 +158,28 @@ static int sequence(Picture *p, const uint8_t *sps, size_t len) {
            add(p, VAEncMiscParameterBufferType, sizeof(hrd), &hrd);
 }
 
+#if defined(__x86_64__)
+// Coded buffers can be write-combined. Ordinary reads can issue one bus transaction per byte.
+__attribute__((target("sse4.1")))
+static void stream_copy(uint8_t *dst, const uint8_t *src, size_t size) {
+    _mm_mfence();
+    for (; size >= 16; src += 16, dst += 16, size -= 16)
+        _mm_storeu_si128((__m128i *)dst, _mm_stream_load_si128((__m128i *)src));
+    memcpy(dst, src, size);
+}
+#endif
+
+static void copy_coded(uint8_t *dst, const uint8_t *src, size_t size) {
+#if defined(__x86_64__)
+    if (!((uintptr_t)src & 15) && __builtin_cpu_supports("sse4.1")) {
+        stream_copy(dst, src, size);
+        return;
+    }
+#endif
+    for (; size >= 64; src += 64, dst += 64, size -= 64) memcpy(dst, src, 64);
+    memcpy(dst, src, size);
+}
+
 static int download(Va *v, uint8_t *out, size_t cap) {
     VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded, 2000000000ULL)
                                  : VA_STATUS_ERROR_UNIMPLEMENTED;
@@ -163,7 +195,7 @@ static int download(Va *v, uint8_t *out, size_t cap) {
             written = 0;
             break;
         }
-        memcpy(out + written, s->buf, s->size);
+        copy_coded(out + written, s->buf, s->size);
         written += s->size;
     }
     if (v->vaUnmapBuffer(v->dpy, v->coded) || !written) return -1;

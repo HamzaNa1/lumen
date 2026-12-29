@@ -21,12 +21,17 @@ struct VideoDevice {
 VideoDevice *va_open(const VideoConfig *, const char *);
 VideoDevice *nv_open(const VideoConfig *, int);
 
-static inline void upload_nv12(const VideoConfig *c, const uint8_t *src, uint8_t *y,
-                               size_t y_pitch, uint8_t *uv, size_t uv_pitch) {
-    for (unsigned row = 0; row < c->height; ++row) {
-        memcpy(y, src, c->width);
-        src += c->width;
-        y += y_pitch;
+static inline void upload_nv12(const VideoConfig *c, const uint8_t *restrict src, uint8_t *restrict y,
+                               size_t y_pitch, uint8_t *restrict uv, size_t uv_pitch) {
+    if (y_pitch == c->width) {
+        memcpy(y, src, c->width * c->height);
+        src += c->width * c->height;
+    } else {
+        for (unsigned row = 0; row < c->height; ++row) {
+            memcpy(y, src, c->width);
+            src += c->width;
+            y += y_pitch;
+        }
     }
     const uint8_t *v = src + c->width * c->height / 4;
     for (unsigned row = 0; row < c->height / 2; ++row) {
