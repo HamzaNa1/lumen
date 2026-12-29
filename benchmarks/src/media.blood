@@ -53,7 +53,7 @@ priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std
     host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality")
 }
 
-priv fn media() needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+priv fn media() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
     host.ensure_dir(MEDIA_DIR)?
     let files: Vec<str> = []
     let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
@@ -79,11 +79,17 @@ priv fn media() needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio }
     for ext in ["jpg","png","webp"] {
         let file = "$MEDIA_DIR/source.$ext"
         if !host.file(file) { host.run(["ffmpeg","-nostdin","-v","error","-i",clip.clone(),"-frames:v","1",file.clone()])? }
+        let input = std.sys.Fs.read(file) ?? { fail wire.internal("Missing artwork") }
+        let mime = if ext == "jpg" { "image/jpeg" } else { "image/$ext" }
         let codec = if ext == "jpg" { "mjpeg" } else { "png" }
         for width in [320i64,640,960] {
             let result = reference(["-i",file.clone(),"-frames:v","1","-vf","scale=$width:-2:flags=lanczos","-threads","1",
                 "-c:v",codec.clone(),"-q:v","3","-f","image2pipe"])?
             record("ref-$ext-$width.$codec",file,result,true)?
+            let begin = std.sys.Clock.now()
+            let scaled = encode.artwork(input,mime,width.to_u64(),|| false) ?? { fail wire.internal("Failed to resize $file") }
+            let elapsed = std.sys.Clock.now()-begin
+            record("blood-$ext-$width.$codec",file,Measurement { bytes:move scaled,first_ns:elapsed,total_ns:elapsed },true)?
         }
     }
     let levels = wire.qualities(1080,0,true)

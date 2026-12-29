@@ -25,25 +25,23 @@ priv fn image_response(move bytes: std.bytes.Bytes, mime: str, tag: str) -> net.
     res
 }
 
-priv fn scale(ffmpeg: str, input: [u8], mime: str, width: i64, stop:Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.sys.Process } fails { wire.Error } {
-    let format = match mime {
-        "image/jpeg" => "jpeg_pipe", "image/png" => "png_pipe", "image/webp" => "webp_pipe", _ => { fail wire.missing() }
-    }
-    let codec = if mime == "image/jpeg" { "mjpeg" } else { "png" }
-    let args: Vec<str> = ["-v","error","-protocol_whitelist","pipe","-f",format,"-i","pipe:0","-frames:v","1",
-        "-vf","scale=$width:-2:flags=lanczos","-threads","1","-c:v",codec,"-q:v","3","-f","image2pipe","pipe:1"]
-    let bytes = capture(ffmpeg,move args,30000,MAX_ART,input,stop)?
+priv fn scale(input: [u8], mime: str, width: i64, stop: Shutdown) -> std.bytes.Bytes needs { net.Http,std.sys.Clock,std.tasks.Tasks } fails { wire.Error } {
+    let deadline = std.sys.Clock.now()+30000000000
+    let bytes = encode.artwork(input,mime,width.to_u64()) {
+        let now = std.sys.Clock.now()
+        now >= deadline || stop.expired(now)
+    } ?? { fail wire.internal("Cannot scale artwork") }
     if image_info(bytes.view_of()).width.to_i64() != width { fail wire.internal("Invalid artwork variant") }
     bytes
 }
 
-priv fn variant(conn: db.Connection, cfg: Config, file: str, mime: str, revision: str, width: i64) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+priv fn variant(conn: db.Connection, cfg: Config, file: str, mime: str, revision: str, width: i64) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.tasks.Tasks } fails { wire.Error } {
     let dir = cache_directory(conn,cfg,"artwork-variants",true) ?? ""
     let ext = if mime == "image/jpeg" { "jpg" } else { "png" }
     let output = if ext == "jpg" { "image/jpeg" } else { "image/png" }
     let tag = "$revision-$width"
     let path = native_path(dir,"$tag.$ext")
-    // Two lanes cap FFmpeg processes and serialize requests for the same variant.
+    // Two lanes cap concurrent resizes and serialize requests for the same variant.
     let lane = revision.byte(0)%2
     let fd = std.sys.Fs.open(native_path(cfg.directory,".scale-$lane"),.ReadWriteCreateNoFollow) ?? { fail wire.internal("No scale lock") }
     defer std.sys.Fs.close_quiet(move fd)
@@ -53,12 +51,12 @@ priv fn variant(conn: db.Connection, cfg: Config, file: str, mime: str, revision
     if image_info(stored.view_of()).width.to_i64() == width { return image_response(move stored,output,tag) }
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(file,MAX_ART) ?? { fail wire.missing() }
     if db.digest(bytes.view_of())? != revision { return image_response(move bytes,mime,"") }
-    let scaled = scale(transcoding(conn)?.ffmpeg,bytes.view_of(),mime,width,cfg.shutdown)?
+    let scaled = scale(bytes.view_of(),mime,width,cfg.shutdown)?
     if !dir.is_empty() && canonical_dir(dir) { std.sys.Fs.write_atomic(path,scaled.view_of()) ?? () }
     image_response(move scaled,output,tag)
 }
 
-priv fn serve_artwork(r: net.Request, cfg: Config, conn: db.Connection, row: db.Row, query_width: str, revision: str) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+priv fn serve_artwork(r: net.Request, cfg: Config, conn: db.Connection, row: db.Row, query_width: str, revision: str) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.tasks.Tasks } fails { wire.Error } {
     let root = if row.has("root") { row.get("root") } else { cfg.directory.clone() }
     let file = asset_path(root,row.get("relative_path"))?
     let mime = row.get("mime_type")
@@ -85,7 +83,7 @@ priv fn artwork_row(conn: db.Connection, id: str) -> db.Row needs { db.Native } 
     """,[id.clone()])?
 }
 
-priv fn asset_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.sys.Process, std.sys.Fs } fails { wire.Error } {
+priv fn asset_route(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.tasks.Tasks, std.sys.Fs } fails { wire.Error } {
     if r.parts.len() != 4 || (r.method != "GET" && r.method != "HEAD") { fail wire.missing() }
     if r.at(2) == "artwork" {
         let row = artwork_row(conn,r.at(3))?

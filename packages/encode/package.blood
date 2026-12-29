@@ -3,5 +3,5 @@ Package {
     src: "src"
     caps: []
     test_caps: [.Fs, .Scheduler]
-    deps: [Dep { name: "player" }]
+    deps: [Dep { name: "player" }, Dep { name: "image", source: .Blood }]
 }

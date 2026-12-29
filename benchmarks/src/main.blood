@@ -1,7 +1,7 @@
 namespace bench
 
 pub fn main() -> u8 {
-    provide { net.Http,db.Native,std.sys.Host } {
+    provide { std.tasks.PoolTasks,net.Http,db.Native,std.sys.Host } {
         try {
             let args = std.os.args()
             if args.len() == 1 && args[0] == "scan" { server.scan_timings()? }
