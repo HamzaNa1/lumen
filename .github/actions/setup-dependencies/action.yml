@@ -27,7 +27,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/lumen-apt"
         sudo apt-get -o Acquire::Retries=3 update
         sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/lumen-apt" install -y --no-install-recommends \
-          clang-19 lld-19 wabt patchelf build-essential ffmpeg libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
+          clang-19 lld-19 wabt patchelf build-essential libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
         echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
     - name: Install Apple Silicon build dependencies
       if: runner.os == 'macOS'

@@ -10,21 +10,6 @@ priv const DEFAULTS:str = """
     # LUMEN_ALLOWED_ORIGINS=https://media.example
 """
 
-priv fn ffmpeg() needs { std.sys.Process,std.sys.Stdio } fails { wire.Error } {
-    if !has("ffmpeg") || !has("ffprobe") {
-        host.output("Installing FFmpeg")
-        if has("apt-get") {
-            host.run(["apt-get","update"])?
-            host.run(["env","DEBIAN_FRONTEND=noninteractive","apt-get","install","-y","ffmpeg"])?
-        } else if has("dnf") { host.run(["dnf","install","-y","ffmpeg"])? }
-        else if has("pacman") { host.run(["pacman","-S","--needed","--noconfirm","ffmpeg"])? }
-        else if has("zypper") { host.run(["zypper","--non-interactive","install","ffmpeg"])? }
-    }
-    if !has("ffmpeg") || !has("ffprobe") { fail wire.bad("Install FFmpeg and ffprobe before installing Lumen.") }
-    let status = encoders()
-    if status != "ok" { std.sys.Stdio.eprintln("FFmpeg $status. Some media conversions may be unavailable.") }
-}
-
 priv fn system_user() needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {
     if (try host.capture(["id","-u","lumen"])).is_err() {
         let shell = "/bin/false"
@@ -79,7 +64,6 @@ priv fn activate(release:str, source:str, auto_update:bool) needs { std.sys.Rand
         if wire.newer_release(old,version) { fail wire.bad("Lumen $old is installed and $version is older. It may be unable to open the database.") }
     }
     if host.capture(["$release/bin/lumen-server","--version"])? != version { fail wire.bad("The server does not match the release.") }
-    ffmpeg()?
     system_user()?
     host.ensure_dir("/etc/lumen")?
     host.ensure_dir("/usr/local/bin")?

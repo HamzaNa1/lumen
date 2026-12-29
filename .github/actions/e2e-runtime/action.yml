@@ -7,6 +7,9 @@ inputs:
   legacy:
     description: Run against a released counterpart.
     default: 'false'
+  tooling:
+    description: Only install independent media tools for codec checks.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -24,7 +27,7 @@ runs:
     - name: Install Linux media tools
       if: runner.os == 'Linux'
       shell: bash
-      run: sudo apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils
+      run: sudo apt-get install -y --no-install-recommends ffmpeg ${{ inputs.tooling != 'true' && 'pulseaudio pulseaudio-utils' || '' }}
     - name: Start a virtual sound device
       if: runner.os == 'Linux' && inputs.browsers != ''
       shell: bash
@@ -39,6 +42,7 @@ runs:
       shell: bash
       run: out/lumen-build ci windows-media
     - name: Install the test driver and browser engines
+      if: inputs.tooling != 'true'
       shell: bash
       env:
         BROWSERS: ${{ inputs.browsers }}

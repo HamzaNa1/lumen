@@ -48,7 +48,7 @@ ENV LUMEN_HOST=0.0.0.0 \
     LUMEN_WEB_APP=required \
     NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl libssl3 libsqlite3-0 libargon2-1 libcurl4 libuv1 ffmpeg mesa-va-drivers \
+    ca-certificates curl libssl3 libsqlite3-0 libargon2-1 libcurl4 libuv1 libva2 libva-drm2 mesa-va-drivers \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver; fi \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 lumen \

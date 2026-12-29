@@ -32,7 +32,7 @@ priv fn product_log(name:str, range:str) -> Vec<str> needs { std.sys.Process } f
         "workspace.blood","package.lock","scripts",".github/workflows/release-$name.yml",".github/workflows/release-preflight.yml",
         ".github/workflows/release-verify.yml","apps/$name"]
     if name == "server" {
-        args.append_move(["packages/stream","packages/net","packages/database",":(exclude)packages/contracts/src/desktop_version.blood"])
+        args.append_move(["packages/stream","packages/player","packages/encode","packages/net","packages/database",":(exclude)packages/contracts/src/desktop_version.blood"])
     } else {
         args.append_move(["packages/player",":(exclude)apps/web/worker",":(exclude)packages/contracts/src/server_version.blood"])
     }

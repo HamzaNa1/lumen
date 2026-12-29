@@ -34,7 +34,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-dependencies
+      - uses: ./.github/actions/e2e-runtime
+        with:
+          tooling: 'true'
       - run: out/lumen-build ci quality
       - run: out/lumen-build server
       - run: out/lumen-build desktop
