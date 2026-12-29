@@ -1,6 +1,6 @@
 namespace server
 
-priv fn media_range(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+pub fn media_range(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
     let bytes = std.bytes.Bytes.with_capacity(n)
     while bytes.len() < n {
         let read = std.sys.Fs.read_at(fd,at+bytes.len(),n-bytes.len(),mut bytes) ?? 0

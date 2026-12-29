@@ -1,5 +1,25 @@
 namespace bench
 
+priv fn measure_seek(path: str, index: u64)
+    needs { std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let info = server.probe_source(path,|| false) ?? { fail wire.bad("Cannot probe video") }
+    if info.duration <= 0 || index > (info.duration.to_u64()-1)/4000 { fail wire.bad("Segment lies outside video") }
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail wire.bad("Cannot open video") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let file = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("Cannot read video size") }
+    let bytes = 0u64
+    let requests = 0u64
+    let started = std.sys.Clock.now()
+    let part = encode.VideoSegment.open(file.len,index*4000,info.duration.to_u64(),360,900000,2,|at,n| {
+        bytes += n
+        requests += 1
+        server.media_range(fd,at,n)
+    },|| false) ?? { fail wire.internal("Cannot decode segment $index") }
+    let elapsed = std.sys.Clock.now()-started
+    let checksum = std.hash.crc32(part.pixels())
+    host.output("segment $index\t${elapsed/1000} us\t$bytes bytes\t$requests reads\tPTS ${part.pts}\tCRC $checksum")
+}
+
 priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
     let source = std.sys.Fs.read(clip) ?? { fail wire.internal("Cannot read the benchmark video") }

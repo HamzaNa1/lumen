@@ -8,6 +8,7 @@ priv const BENCH_HELP:str = """
       media --probes [FILES...]    compare bounded headers against ffprobe
       media --fuzz [FILES...]       mutate the fixture corpus and additional media files
       media --audio                 check the adaptive audio join
+      media --seek FILE INDEX      measure file reads and first picture for a 4s segment
       media --compare FILE [N]     compare 4s of 1080p24 AVC/AAC using N threads (0 uses all)
       media --hls [LEVEL [N [FILE]]]    time a rendition (e.g. 720p) with N worker threads
       media --progressive [FILE [copy|h264|vp8 [N]]]    measure a progressive conversion
