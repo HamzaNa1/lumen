@@ -75,8 +75,15 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
         let dec = Avc.new(track.config)?
         let queued: Vec<QueuedFrame> = []
         let sums: Vec<u32> = []
-        for s in track.samples {
-            let pic = access_unit(mut dec,mut queued,data[s.offset..s.offset+s.size.to_u64()])?
+        let packets: Vec<VideoPacket> = []
+        for s in track.samples { packets.push(VideoPacket { data: data[s.offset..s.offset+s.size.to_u64()].to_vec() }) }
+        for i in 0u64..packets.len() {
+            if i%12 == 1 {
+                avc_plan_packets(dec,mut packets[i..i+AVC_AHEAD])
+                for j in i..i+AVC_AHEAD { assert packets[j].plan is .Avc { .. } }
+            }
+            let plan = std.mem.replace(mut packets[i].plan,.None)
+            let pic = access_unit(mut dec,mut queued,packets[i].data,move plan)?
             let plane: Vec<u8> = []
             for v in pic.yuv { plane.push(v.to_u8()) }
             sums.push(std.hash.crc32(plane))

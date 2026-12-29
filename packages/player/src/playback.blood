@@ -777,7 +777,6 @@ priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.t
 priv enum VideoPlan {
     None
     Avc { work: AvcWork }
-    Predicted { work: AvcWork }
     Scratch { scratch: AvcScratch }
     Visual { work: M4Work }
     Theora { picture: ThFrame }
@@ -904,8 +903,6 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
             return
         }
         if p.collecting > 0 {
-            if p.v is .H264 { decoder } && decoder.config.sps.refs > 1 &&
-                !disposable(packet,decoder.config.length_size)? { p.collecting = 1 }
             let bytes = if !payload.is_empty() { move payload } else if !owned.is_empty() { move owned } else { input.to_vec() }
             p.packets.push(VideoPacket { data: move bytes })
             p.collecting -= 1

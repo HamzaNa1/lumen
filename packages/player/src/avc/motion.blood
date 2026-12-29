@@ -248,7 +248,7 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
 }
 
 @overflow(wrap)
-priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, code: i64, skipped: bool) -> bool fails { Error } {
+priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, code: i64, skipped: bool, late: bool = false) -> bool fails { Error } {
     if sh.kind == 0 && code == 0 && !pos.adaptive {
         let mx = pos.addr%pos.width
         let a = if mx > 0 && pos.addr > pos.first { avc_motion(pic.mv,(pos.addr-1)*16+3)[0] } else { Motion {} }
@@ -279,12 +279,18 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
         for _ in 0u64..16 { pic.mv.pairs.push([Motion {};2]) }
     }
     let parts = partitions(mut c,sh.kind,code,avc.config.sps.direct8)?
+    if late { pic.mv.pending.push(parts.count.to_u8()) }
     let selections = [[0i8;2];4]
     for list in 0u64..2 {
         for i in 0u64..parts.count {
             let part = parts.zones[i]
             if part.lists == 0 {
-                if list == 0 { direct_vectors(mut pic,pos,part,avc,lists,sh)? }
+                if list == 0 {
+                    if late {
+                        pic.mv.pending.push(avc_region(part))
+                        for k in 0u64..2 { set_zone(mut pic.mv,pos,part,k,Motion { direct:true }) }
+                    } else { direct_vectors(mut pic,pos,part,avc,lists,sh)? }
+                }
                 continue
             }
             if (part.lists>>list.to_u8())&1 == 0 || (part.sub && (part.x%2 != 0 || part.y%2 != 0)) { continue }
@@ -303,20 +309,21 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
         for i in 0u64..parts.count {
             let part = parts.zones[i]
             if part.lists == 0 { continue }
+            if late && list == 0 { pic.mv.pending.push(avc_region(part)) }
             if (part.lists>>list.to_u8())&1 == 0 {
-                set_zone(mut pic.mv,pos,part,list,Motion { ready: true })
+                set_zone(mut pic.mv,pos,part,list,Motion { ready: !late })
                 continue
             }
             let group = if part.sub { part.y/2*2+part.x/2 } else { i }
             let index = selections[group][list]
             let n = candidates(pic,pos,part,list)
-            let pred = predictor(n,part,index,skipped)
+            let pred = if late { Motion {} } else { predictor(n,part,index,skipped) }
             let dx = if skipped { 0i64 } else { mv_diff(mut c,40,n[0].dx.to_i64()+n[1].dx.to_i64())? }
             let dy = if skipped { 0i64 } else { mv_diff(mut c,47,n[0].dy.to_i64()+n[1].dy.to_i64())? }
             let mv = Motion {
                 x: to_mv(pred.x.to_i64()+dx), y: to_mv(pred.y.to_i64()+dy),
                 dx: std.num.min(33i64,dx.abs()).to_u8(), dy: std.num.min(66i64,dy.abs()).to_u8(),
-                index, ready: true, bottom: reference_field(pos,index),
+                index, ready: !late, bottom: reference_field(pos,index),
                 poc: avc.refs[lists.frames[list][index.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
             set_zone(mut pic.mv,pos,part,list,mv)
@@ -330,6 +337,52 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
 priv struct AvcMotionField {
     offsets: Vec<u32> = []
     pairs: Vec<[Motion;2]> = []
+    pending: Vec<u8> = []
+}
+
+priv fn avc_region(part: Part) -> u8 {
+    ((part.y*4+part.x)*16+(part.w-1)*4+part.h-1).to_u8()
+}
+
+// CABAC needs neighboring reference indices and coded differences. B-picture predictors
+// also need the co-located picture, which may still be decoding on a different worker.
+priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLists, sh: Slice) fails { Error } {
+    if sh.kind == 0 {
+        for i in 0u64..pic.mv.pairs.len() {
+            let index = pic.mv.pairs[i][0].index
+            if index >= 0 { pic.mv.pairs[i][0].poc = avc.refs[lists.frames[0][index.to_u64()]].poc.to_i32() }
+        }
+        return
+    }
+    let pending = std.mem.replace(mut pic.mv.pending,[])
+    let start = 0u64
+    for addr in 0u64..jobs.len() {
+        if jobs[addr].intra { continue }
+        let pos = MbPos { addr,width:avc.config.sps.mbw.to_u64(),first:0 }
+        let n = pending[start].to_u64()
+        start += 1
+        for code in pending[start..start+n] {
+            let v = code.to_u64()
+            let part = Part { x:(v>>4)&3,y:v>>6,w:1+((v>>2)&3),h:1+(v&3) }
+            let pair = avc_motion(pic.mv,addr*16+(v>>4))
+            if pair[0].direct {
+                direct_vectors(mut pic,pos,part,avc,lists,sh)?
+                continue
+            }
+            for list in 0u64..2 {
+                let mv = pair[list]
+                if mv.index >= 0 {
+                    let pred = predictor(candidates(pic,pos,part,list),part,mv.index,false)
+                    mv.x = to_mv(pred.x.to_i64()+mv.x.to_i64())
+                    mv.y = to_mv(pred.y.to_i64()+mv.y.to_i64())
+                    mv.poc = avc.refs[lists.frames[list][mv.index.to_u64()]].poc.to_i32()
+                }
+                mv.ready = true
+                set_zone(mut pic.mv,pos,part,list,mv)
+            }
+        }
+        start += n
+    }
 }
 
 @inline(always)
