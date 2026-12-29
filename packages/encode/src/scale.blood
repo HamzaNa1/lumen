@@ -82,7 +82,8 @@ priv fn vertical16(src: player.Yuv, at: u64) -> simd<i16,16> {
     let raw = std.simd.i16x16.load_slice(src.wide,at)
     if src.depth == 8 { return raw }
     let round = std.simd.i16x16.splat((1i64<<(src.depth-9)).to_i16())
-    (raw+round)>>std.simd.i16x16.splat((src.depth-8).to_i16())
+    let value = std.simd.i16x16.sat_add(raw,round)>>std.simd.i16x16.splat((src.depth-8).to_i16())
+    std.simd.i16x16.min(std.simd.i16x16.splat(255),std.simd.i16x16.max(std.simd.i16x16.splat(0),value))
 }
 
 @overflow(wrap)
@@ -238,10 +239,10 @@ pub fn Scaler.pixels(s: Scaler) -> [u8] { s.output.view_of() }
 test "bicubic rows match scalar taps at both edges, on short rows and across vector tails" {
     let data = [0u8;1056]
     for i in 0u64..data.len() { data[i] = ((i*113+i*i*31)%256).to_u8() }
-    for width in [1u64,13,64,83] {
+    for width in [1u64,13,64,82,83] {
         let p = player.YuvPlane { width,height:11,stride:96,offset:3 }
         let src = player.Yuv { bytes:data,wide:[],planes:[p;3],depth:8,full:false,matrix:1,transfer:1 }
-        for w in [3u64,17,42,99] {
+        for w in [3u64,17,32,41,42,99] {
             let t = Planes {}
             prepare_axes(mut t,p,w,7)
             let out = Vec.filled(w*7,0u8)
@@ -261,5 +262,13 @@ test "bicubic rows match scalar taps at both edges, on short rows and across vec
                 }
             }
         }
+    }
+    let p = player.YuvPlane { width:83,height:1,stride:83,offset:0 }
+    for depth in [9i64,10,12,14,15] {
+        let samples = [((1i64<<depth)-1).to_i16();83]
+        let src = player.Yuv { bytes:[],wide:samples,planes:[p;3],depth,full:true,matrix:1,transfer:1 }
+        let line = [0i16;83]
+        vertical_filter(mut line,src,p,axis(1,1,64)[0])
+        assert line == [16320i16;83]
     }
 }
