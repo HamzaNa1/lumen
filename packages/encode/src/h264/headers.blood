@@ -20,7 +20,7 @@ pub fn Video.valid(v: Video) -> bool {
 
 pub fn Video.level(v: Video) -> u64 {
     let mbs = ((v.width+15)/16)*((v.height+15)/16)
-    if mbs <= 8192 && mbs*v.rate <= 245760*v.divisor { 40 }
+    if mbs <= 8192 && mbs*v.rate <= 245760*v.divisor { if v.bitrate <= 20000000 { 40 } else { 41 } }
     else if mbs <= 8704 && mbs*v.rate <= 522240*v.divisor { 42 }
     else if mbs <= 36864 && mbs*v.rate <= 983040*v.divisor { 51 }
     else { 52 }

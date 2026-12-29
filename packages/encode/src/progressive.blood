@@ -104,9 +104,10 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
         if p.settings.video == .Vp8 { p.vp8 = .Some(Vp8.new(p.format,p.settings.threads)?) }
         else {
             let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
-            p.format.bitrate = std.num.clamp(density/6,500000u64,50000000u64)
+            p.format.bitrate = std.num.clamp(if p.settings.video == .Device { density/6 } else { density },
+                500000u64,50000000u64)
         }
-        if p.settings.video == .Avc { p.encoder = .Some(H264.new(p.format,p.settings.threads)?) }
+        if p.settings.video == .Avc { p.encoder = .Some(H264.new(p.format,p.settings.threads,.Some(23))?) }
     }
     // VP8 decoders can enforce the bitstream's BT.601 matrix even when WebM says otherwise.
     let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?

@@ -12,18 +12,21 @@ pub struct H264 {
     priv rows: u64
     priv frame: u64 = 0
     priv qp: i64 = 23
+    priv crf: Option<i64> = .None
     priv buffer: u64 = 0
     priv average: u64 = 0
 }
 
-pub fn H264.new(video: Video, threads: u64 = 0) -> H264 needs { std.tasks.Tasks } fails { player.Error } {
+pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
+    -> H264 needs { std.tasks.Tasks } fails { player.Error } {
     let v = video
     if !v.valid() || v.bitrate < 8000 || v.rate > 240*v.divisor || v.rate*16 < v.divisor { fail .Video }
     let cols = (v.width+15)/16
     let rows = (v.height+15)/16
     let size = cols*rows*384
     let headers = avc_headers(v,v.main)?
-    let e = H264 { video:v,headers,cols,rows,reference:Vec.filled(size,0i16) }
+    if crf is .Some(q) && (q < 12 || q > 51) { fail .Video }
+    let e = H264 { video:v,headers,cols,rows,crf,reference:Vec.filled(size,0i16) }
     let count = std.num.min(parallelism(threads),std.num.max(1u64,rows/2))
     for k in 0u64..count {
         let start = k*rows/count
@@ -31,8 +34,28 @@ pub fn H264.new(video: Video, threads: u64 = 0) -> H264 needs { std.tasks.Tasks 
         e.bands.push(AvcBand { start,cols,rows:n,blocks:Vec.filled(n*cols,Coded {}),recon:Vec.filled(n*cols*384,0i16) })
     }
     let density = v.bitrate.to_f64()*v.divisor.to_f64()/(v.width*v.height*v.rate).to_f64()
-    e.qp = std.num.clamp((24.0-3.0*(density/0.14).log2()).round().to_i64(),19i64,38i64)
+    e.qp = if crf is .Some(_) { 12i64 }
+        else { std.num.clamp((24.0-3.0*(density/0.14).log2()).round().to_i64(),19i64,38i64) }
     e
+}
+
+priv fn quality_factor(v: Video, pixels: [u8], crf: i64) -> i64 {
+    let contrast = 0u64
+    let count = 0u64
+    let row = 0u64
+    while row < v.height {
+        let at = row*v.width
+        let x = 1u64
+        while x < v.width {
+            contrast += (pixels[at+x].to_i64()-pixels[at+x-1].to_i64()).unsigned_abs()
+            count += 1
+            x += 4
+        }
+        row += 4
+    }
+    let activity = 1.0+contrast.to_f64()/count.to_f64()
+    let correction = std.num.clamp(2.4*(activity/5.0).log2(),-2.0,6.0)
+    std.num.clamp(crf+correction.round().to_i64()+3,12i64,51i64)
 }
 
 priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: u64, qp: i64, budget: u64,
@@ -84,13 +107,16 @@ pub fn H264.picture(mut e: H264, pixels: [u8], cancelled: () -> bool)
     let w = 16*e.cols
     let h = 16*e.rows
     let drain = v.bitrate*v.divisor/v.rate
-    let average = std.num.max(256u64,drain*7/10)
+    let average = std.num.max(256u64,if e.crf is .Some(_) { drain*9/10 } else { drain*7/10 })
     let target = if key { average*5 } else { average }
     let available = 2*v.bitrate-e.buffer
-    let qp = if key { std.num.max(17i64,e.qp-2) } else { e.qp }
+    let factor = if e.crf is .Some(crf) { quality_factor(v,pixels,crf) } else { 18i64 }
+    let qp = std.num.max(e.qp,factor)
+    if key { qp = std.num.max(12i64,qp-2) }
     let out = std.bytes.Bytes.new()
     loop {
-        let src = AvcInput { video:v,pixels,key,ref:Reference { width:w,height:h,data:e.reference.view_of() } }
+        let src = AvcInput { video:v,pixels,key,minimum:if e.crf is .Some(_) { factor-2 } else { 12i64 },
+            ref:Reference { width:w,height:h,data:e.reference.view_of() } }
         let bytes = encode_bands(mut e.bands,src,e.tables,e.frame,qp,target,cancelled)?
         if bytes <= SEGMENT_BYTES && bytes*8 <= available && (bytes*8 < target*3 || qp == MAX_AVC_TARGET) {
             out = std.bytes.Bytes.with_capacity(bytes+64)
@@ -116,7 +142,7 @@ pub fn H264.picture(mut e: H264, pixels: [u8], cancelled: () -> bool)
     if !key {
         e.average = if e.average == 0 { bits } else { (e.average*3+bits)/4 }
         if e.buffer > v.bitrate || e.average*5 > average*6 { e.qp = std.num.min(MAX_AVC_TARGET,qp+1) }
-        else if e.average*5 < average*4 { e.qp = std.num.max(18i64,qp-1) }
+        else if e.average*5 < average*4 { e.qp = std.num.max(12i64,qp-1) }
         else { e.qp = qp }
     }
     e.frame += 1
@@ -143,7 +169,7 @@ test "AVC decoder references agree after multiple slices, inter partitions, filt
             let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
                 std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
             },|| false)?
-            let encoder = H264.new(video,2)?
+            let encoder = H264.new(video,2,if main { .None } else { .Some(23) })?
             let scaler = Scaler {}
             let mux = Transport { audio:false }
             let expected: Vec<Vec<u8>> = []

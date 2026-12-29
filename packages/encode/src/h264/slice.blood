@@ -63,6 +63,7 @@ priv struct AvcInput {
     pixels: [u8]
     ref: Reference
     key: bool
+    minimum: i64
 }
 
 priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u64,
@@ -129,7 +130,7 @@ priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
     let used = bit_count(s.writer)*s.rows
     let budget = s.budget*s.row
     if used > budget*5/4 { s.target = std.num.min(MAX_AVC_TARGET,std.num.min(s.initial+6,s.target+1)) }
-    else if used < budget*3/4 { s.target = std.num.max(s.initial-2,s.target-1) }
+    else if used < budget*3/4 { s.target = std.num.max(src.minimum,std.num.max(s.initial-2,s.target-1)) }
     if s.row == s.rows {
         if src.video.main { cabac_end(mut s.writer,mut s.cabac,true) }
         if s.run > 0 { ue(mut s.writer,s.run) }
