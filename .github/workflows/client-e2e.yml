@@ -49,9 +49,7 @@ jobs:
         with:
           browsers: ${{ inputs.project == 'native' && 'chromium' || inputs.project }}
           legacy: ${{ inputs.product != 'source' }}
-      - name: Install runtime for the released Electron desktop
-        if: runner.os == 'Linux' && inputs.project == 'native' && inputs.product == 'server'
-        run: sudo apt-get install -y --no-install-recommends mpv libmpv2 xvfb xauth
+          runtime: ${{ inputs.project == 'native' && inputs.product == 'server' && 'electron' || 'playback' }}
       - name: Run client scenarios
         shell: bash
         env:
