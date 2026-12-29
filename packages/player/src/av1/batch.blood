@@ -1,7 +1,11 @@
 namespace player
 
+priv fn a1_large(h: A1Header) -> bool {
+    !h.s.mono && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288
+}
+
 priv fn a1_can_plan(h: A1Header) -> bool {
-    !h.intra && !h.s.mono && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288
+    !h.intra && a1_large(h)
 }
 
 priv fn a1_prepare_rows(mut f: A1Frame) {

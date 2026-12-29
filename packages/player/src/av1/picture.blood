@@ -419,7 +419,7 @@ priv fn a1_parse(mut d: Av1, packet: [u8], mut pos: u64, mut visible: u64, ahead
     let pending: Option<A1Frame> = .None
     while pos < packet.len() {
         let (kind,layer,data) = a1_obu(packet,mut pos)?
-        if ahead && kind != 2 && (kind != 6 || pos != packet.len()) { return .None }
+        if ahead && kind != 2 && kind != 6 { return .None }
         if kind == 1 { d.s = a1_sequence(data)? }
         else if kind == 3 || kind == 6 {
             if pending is .Some(_) { fail .Truncated }
@@ -482,16 +482,19 @@ priv fn a1_packet(mut d: Av1, mut queue: Vec<QueuedFrame>, packet: [u8], ahead: 
     let visible = 9u64
     while pos < packet.len() {
         let f = if (try d.ready.pop()) is .Ok(plan) {
+            if plan.consumed > packet.len()-pos { fail .Truncated }
             d.slots = plan.slots
-            pos = packet.len()
+            pos += plan.consumed
             move plan.frame
         } else {
             let frame = a1_parse(mut d,packet,mut pos,mut visible,false)? ?? { break }
             move frame
         }
         let pool = std.mem.replace(mut d.pool_yuv,[])
-        if !ahead.is_empty() && pos == packet.len() && !f.predictions.is_empty() {
-            a1_decode_ahead(mut d,mut f,mut pool,ahead)?
+        // A temporal unit may pack several hidden references before its displayed frame.
+        let next = if pos < packet.len() { packet[pos..] } else { ahead }
+        if !next.is_empty() && a1_large(f.pic.h) && std.tasks.Tasks.width() > 1 {
+            a1_decode_ahead(mut d,mut f,mut pool,next)?
         } else { a1_finish(d,mut f,mut pool)? }
         d.pool_yuv = move pool
         let shown = a1_commit(mut d,mut queue,move f)?

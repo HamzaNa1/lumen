@@ -2,6 +2,7 @@ namespace player
 
 priv struct A1Plan {
     slots: [u64;8]
+    consumed: u64
     frame: A1Frame
 }
 
@@ -39,7 +40,7 @@ priv fn a1_decode_ahead(mut d: Av1, mut f: A1Frame, mut pool: Vec<VideoBuffer>, 
             let pos = 0u64
             let visible = 9u64
             if (try a1_parse(mut state,packet,mut pos,mut visible,true)) is .Ok(.Some(frame)) {
-                state.ready.push(A1Plan { slots: state.slots, frame: move frame })
+                state.ready.push(A1Plan { slots: state.slots, consumed: pos, frame: move frame })
             }
             state
         }

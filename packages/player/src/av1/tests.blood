@@ -94,6 +94,11 @@ test "parallel AV1 tiles join before filtering the shared edges and updating ref
                     data[next.offset..next.offset+next.size.to_u64()]
                 } else { [] }
                 let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()],ahead)?
+                if name == "av1-rows" && i == 0 && std.tasks.Tasks.width() > 1 {
+                    // The next sample begins with a hidden reference and ends with a displayed frame.
+                    assert d.ready.len() == 1 && d.ready[0].consumed < ahead.len()
+                    assert !d.ready[0].frame.pic.h.show
+                }
                 let picture = d.pictures[slot]
                 assert picture.h.nx*picture.h.ny == (if four { 4u64 } else { 2u64 })
                 assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
