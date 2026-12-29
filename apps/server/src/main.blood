@@ -87,6 +87,7 @@ priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response need
         caps.insert("browserSessions", true)
         caps.insert("builtInTranscoding",true)
         caps.insert("hardwareEncoding",std.os.target() == std.os.Os.Linux)
+        caps.insert("encoderTest",std.os.target() == std.os.Os.Linux)
         caps.insert(wire.PLAYBACK_FINISH.clone(),true)
         for key in ["libraryFolders","libraryBrowsing","mediaAvailability","adjacentEpisodes","continueWatchingVisibility","artworkWidths","preload","trackMemory","qualityMemory","downloads","transcoding","directPlayOnly","textSubtitles","adaptiveStreaming","watchGroups","serverHealth","serverRoutes"] { caps.insert(key.clone(),true) }
         return net.json(std.json.encode(wire.ServerInfo {
@@ -114,7 +115,7 @@ priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response need
     res
 }
 
-priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
     if r.path == "/diagnostics" && r.method == "GET" {
         s.require_admin()?
         let started = shared(r,|mut state| state.started)
@@ -127,6 +128,7 @@ priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i
     if r.at(2) == "admin" { s.require_admin()? }
     if r.path == "/api/v1/admin/health" && r.method == "GET" { return server_health(conn,cfg,now,shared(r,|mut state| online(state.hub,now)))? }
     if r.path == "/api/v1/admin/transcoding-settings" { return conversion_admin(r,cfg,conn)? }
+    if r.path == "/api/v1/admin/transcoding-settings/test" && r.method == "POST" { return test_encoder(r,conn)? }
     if r.path == "/api/v1/admin/metadata-settings" { return provider_admin(r,cfg,conn,now)? }
     if r.path == "/api/v1/events" && r.method == "GET" { return event_stream(r,conn,cfg,s)? }
     if r.path == "/api/v1/items" && r.method == "GET" { return list_items(r,conn,s,now)? }

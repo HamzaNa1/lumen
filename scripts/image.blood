@@ -56,6 +56,11 @@ priv fn image_media(origin:str, settings:wire.Transcoding) needs { std.sys.Proce
     """)?
     let token = wire.text(user,"accessToken")
     if settings.encoder != "cpu" {
+        let candidate = wire.EncoderTest { encoder:settings.encoder.clone(),gpus:settings.gpus.clone() }
+        let tested = web_result(api,"/admin/transcoding-settings/test",200,token,std.json.encode(candidate))?
+        if wire.encoder_test(tested)? != candidate { fail wire.bad("The encoder test checked the wrong GPU.") }
+        let current = web_result(api,"/admin/transcoding-settings",200,token)?
+        if wire.conversion_settings(current)?.encoder != "cpu" { fail wire.bad("Testing an encoder changed the server settings.") }
         let saved = web_result(api,"/admin/transcoding-settings",200,token,std.json.encode(settings),"PUT")?
         if wire.conversion_settings(saved)? != settings { fail wire.bad("The image did not select the requested GPU.") }
     }

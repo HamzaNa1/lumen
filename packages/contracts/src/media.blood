@@ -46,6 +46,12 @@ pub struct Transcoding {
     encoder: str = "cpu"
 }
 
+@derive(std.Json,Eq)
+pub struct EncoderTest {
+    encoder: str
+    gpus: Vec<str>
+}
+
 pub const MEDIA_UNAVAILABLE: str = "This media is unavailable on the server. Try again later or ask an administrator to check the library folder."
 
 pub fn revision(size: i64, modified: i64) -> str {
@@ -159,14 +165,26 @@ pub fn conversion_settings(body: str) -> Transcoding fails { Error } {
     }
     if v.ffmpeg.trim().is_empty() || v.ffmpeg.contains("\u{0}") || v.ffmpeg.len() > 1024 ||
         v.threads < 1 || v.threads > 256 || v.maxJobs < 1 || v.maxJobs > 128 || v.gpuJobs < 1 || v.gpuJobs > 32 ||
-        !one_of(v.encoder,["cpu","nvenc","vaapi"]) || v.gpus.is_empty() || v.gpus.len() > 32 { fail bad("Invalid conversion settings") }
+        !one_of(v.encoder,["cpu","nvenc","vaapi"]) { fail bad("Invalid conversion settings") }
+    validate_gpus(v.encoder,v.gpus)?
+    v
+}
+
+pub fn encoder_test(body: str) -> EncoderTest fails { Error } {
+    let v = std.json.decode<EncoderTest>(body) ?? { fail bad("Invalid encoder test") }
+    if !one_of(v.encoder,["nvenc","vaapi"]) { fail bad("Choose a hardware video encoder.") }
+    validate_gpus(v.encoder,v.gpus)?
+    v
+}
+
+priv fn validate_gpus(encoder: str, gpus: [str]) fails { Error } {
+    if gpus.is_empty() || gpus.len() > 32 { fail bad("Enter between 1 and 32 GPU devices.") }
     let devices: Vec<str> = []
-    for device in v.gpus {
+    for device in gpus {
         if devices.contains(device) { fail bad("Duplicate GPU") }
-        let digits = if v.encoder == "vaapi" { device.strip_prefix("/dev/dri/renderD") ?? "" } else { device.clone() }
+        let digits = if encoder == "vaapi" { device.strip_prefix("/dev/dri/renderD") ?? "" } else { device.clone() }
         let index = std.num.parse_u64(digits) ?? { fail bad("Invalid GPU") }
         if index > 65535 || digits != "$index" { fail bad("Invalid GPU") }
         devices.push(device.clone())
     }
-    v
 }

@@ -2,6 +2,7 @@ namespace qa
 
 priv const CLIP:str = "tests/fixtures/playback.mp4"
 priv const ENCODING:str = "/admin/transcoding-settings"
+priv const TEST_ENCODER:str = "/admin/transcoding-settings/test"
 
 priv fn ffmpeg(args:Vec<str>, destination:str) needs { std.sys.Process } fails { wire.Error } {
     let argv:Vec<str> = ["ffmpeg","-v","error","-nostdin","-y"]
@@ -174,6 +175,20 @@ priv fn no_conversion(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.s
     let viewer = login(mut d,lab,"viewer")?
     let _ = status(mut d,lab,viewer,"GET",ENCODING,"",403)?
     let _ = status(mut d,lab,viewer,"PUT",ENCODING,settings,403)?
+    let _ = status(mut d,lab,viewer,"POST",TEST_ENCODER,r#"{"encoder":"nvenc","gpus":["0"]}"#,403)?
+    for candidate in [r#"{"encoder":"cpu","gpus":["0"]}"#,r#"{"encoder":"vaapi","gpus":["/dev/null"]}"#,
+        r#"{"encoder":"nvenc","gpus":[]}"#,r#"{"encoder":"nvenc","gpus":["1","1"]}"#] {
+        let _ = status(mut d,lab,token,"POST",TEST_ENCODER,candidate,400)?
+    }
+    check(wire.flag(caps,"encoderTest") == host.linux(),"Wrong hardware test capability.")?
+    if host.linux() {
+        for (engine,device) in [("nvenc","65535"),("vaapi","/dev/dri/renderD65535")] {
+            let request = "{\"encoder\":\"$engine\",\"gpus\":[\"$device\"]}"
+            let response = status(mut d,lab,token,"POST",TEST_ENCODER,request,503)?
+            check(wire.text(response,"message").contains(device),"The failed test did not identify the device.")?
+        }
+        expect_json(get(mut d,lab,token,ENCODING)?,wire.overlay(settings,r#"{"enabled":false}"#))?
+    }
     for patch in [r#"{"threads":0}"#,r#"{"maxJobs":129}"#,r#"{"encoder":"unknown"}"#,r#"{"gpus":["0","0"]}"#,r#"{"encoder":"vaapi","gpus":["0"]}"#,
         r#"{"encoder":"nvenc","gpus":["0","00"]}"#,r#"{"encoder":"vaapi","gpus":["/dev/dri/renderD65536"]}"#,r#"{"ffmpeg":" "}"#] {
         let _ = status(mut d,lab,token,"PUT",ENCODING,wire.overlay(settings,patch),400)?
@@ -250,6 +265,10 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
         let stream = socket(lab)?
         defer disconnect(move stream)
         check(open_conversion(mut stream,lab,first)? == 200,"No first encoder.")?
+        if host.linux() {
+            let response = status(mut d,lab,admin,"POST",TEST_ENCODER,r#"{"encoder":"nvenc","gpus":["65535"]}"#,503)?
+            check(wire.text(response,"message").contains("busy"),"The test bypassed the running conversion's slot.")?
+        }
         {
             let competing = socket(lab)?
             defer disconnect(move competing)

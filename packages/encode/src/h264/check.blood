@@ -1,0 +1,56 @@
+namespace encode
+
+// Invert the two bands between the keyframe and the predicted frame to catch stale surfaces.
+pub fn encoder_sample(main: bool, picture: (Video,[u8]) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> std.bytes.Bytes fails { player.Error } {
+    let v = Video { width:640,height:360,main,gop:if main { 100000 } else { 48 },bitrate:900000 }
+    let area = v.width*v.height
+    let pixels = Vec.filled(area*3/2,128u8)
+    let mux = Transport.video()
+    for i in 0u64..2 {
+        if cancelled() { fail .Limit }
+        std.slice.fill(mut pixels.slice_mut(0,area/2),if i == 0 { 48u8 } else { 208u8 })
+        std.slice.fill(mut pixels.slice_mut(area/2,area),if i == 0 { 208u8 } else { 48u8 })
+        let packet = picture(v,pixels.view_of())
+        if packet.is_empty() { fail .Video }
+        mux.write(packet.view_of(),i*3750,i == 0)?
+    }
+    Transport.finish(move mux)?
+}
+
+pub fn check_sample(data: std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    let source = Source.open(data.len(),player.Selection { audio:0 },
+        |at,n| { std.bytes.Bytes.from_vec(data.view_range(at,at+n).to_vec()) },cancelled)?
+    let count = 0u64
+    while source.next(|at,n| { std.bytes.Bytes.from_vec(data.view_range(at,at+n).to_vec()) },cancelled)? is .Some(chunk) {
+        let .Some(image) = chunk.frame.yuv() else { return false }
+        let y = image.planes[0]
+        if y.width != 640 || y.height != 360 { return false }
+        for half in 0u64..2 {
+            let at = y.offset+(1+half*2)*(y.height/4)*y.stride+y.width/2
+            let expected = if half == count { 48i16 } else { 208i16 }
+            if (sample8(image,at)-expected).abs() > 24 { return false }
+        }
+        count += 1
+    }
+    count == 2
+}
+
+test "encoder checks require two distinct decodable pictures for both playback profiles" {
+    provide { std.tasks.PoolTasks } {
+        for main in [false,true] {
+            for stale in [false,true] {
+                let encoder: Option<H264> = .None
+                let first: Vec<u8> = []
+                let sample = encoder_sample(main,|v,pixels| {
+                    let state = std.mem.replace(mut encoder,.None) ?? (H264.new(v,1) ?? { return std.bytes.Bytes.new() })
+                    if stale && first.is_empty() { first = pixels.to_vec() }
+                    let data = state.picture(if stale { first.view_of() } else { pixels },|| false) ?? std.bytes.Bytes.new()
+                    encoder = .Some(move state)
+                    data
+                },|| false)?
+                assert check_sample(sample,|| false)? != stale
+            }
+        }
+    }
+}

@@ -75,3 +75,42 @@ priv fn device_packet(mut device: Option<DeviceEncoder>, format: encode.Video, b
     device = .Some(move encoder)
     packet
 }
+
+priv fn test_device(r: net.Request, settings: wire.Transcoding, gpu: str, mut work: MediaWork)
+    needs { net.Http,VideoDevices,std.tasks.Tasks,std.sys.Clock } fails { wire.Error } {
+    let claim = shared(r,|mut state| {
+        let job = Encoder { connection:r.conn,session:"test-encoder",user:"" }
+        claim_encoder(mut state,move job,settings,"h264")
+    })
+    if claim.error == "waiting" { fail service_unavailable("Another encoder test is in progress.") }
+    if !claim.error.is_empty() { fail service_unavailable(claim.error) }
+    defer finish_encoder(r)
+    for main in [true,false] {
+        let device: Option<DeviceEncoder> = .None
+        defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
+        let sample = encode.encoder_sample(main,|v,pixels| {
+            device_packet(mut device,v,settings.encoder,gpu,pixels) ?? std.bytes.Bytes.new()
+        },|| poll_media(mut work,r)) ?? std.bytes.Bytes.new()
+        let ok = !sample.is_empty() && (encode.check_sample(sample,|| poll_media(mut work,r)) ?? false)
+        if poll_media(mut work,r) { fail service_unavailable("Encoder test interrupted. Try again.") }
+        if !ok {
+            let name = if settings.encoder == "vaapi" { "VAAPI failed on $gpu" } else { "NVENC failed on GPU $gpu" }
+            fail service_unavailable("$name. Check the device, driver and server permissions.")
+        }
+    }
+}
+
+priv fn test_encoder(r: net.Request, conn: db.Connection) -> net.Response
+    needs { net.Http,db.Native,VideoDevices,std.tasks.Tasks,std.sys.Clock } fails { wire.Error } {
+    let candidate = wire.encoder_test(r.json(4096)?)?
+    if std.os.target() != std.os.Os.Linux { fail wire.bad("Hardware encoding requires a Linux server") }
+    let settings = transcoding(conn)?
+    settings.enabled = true
+    settings.encoder = candidate.encoder.clone()
+    let work = media_work(10)
+    for gpu in candidate.gpus {
+        settings.gpus = [gpu.clone()]
+        test_device(r,settings,gpu,mut work)?
+    }
+    net.json(std.json.encode(candidate))
+}
