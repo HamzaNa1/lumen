@@ -5,9 +5,21 @@ priv fn convert_fixture(data: [u8], settings: Conversion, ahead: bool = true) ->
     let mux = Progressive.open(data.len(),settings,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
     let out = std.bytes.Bytes.new()
     let device: Option<H264> = .None
+    let chunks = 0u64
     loop {
         match mux.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? {
-            .Chunk { bytes } => out.push_bytes(bytes.view_of()),
+            .Chunk { bytes } => {
+                out.push_bytes(bytes.view_of())
+                chunks += 1
+                if chunks == 2 && settings.video != .None && settings.video != .Copy {
+                    let start = player.index(out.view_of())?
+                    let .Some(v) = start.track_index(.Video,1) else { fail player.Error.Malformed }
+                    let .Some(a) = start.track_index(.Audio,1) else { fail player.Error.Malformed }
+                    let frames = start.tracks[v].samples
+                    assert !frames.is_empty() && frames[0].key && !start.tracks[a].samples.is_empty()
+                    assert frames[frames.len()-1].pts-frames[0].pts < 0.25
+                }
+            }
             .More => continue,
             .End => break,
             .Device => {
@@ -23,6 +35,7 @@ priv fn convert_fixture(data: [u8], settings: Conversion, ahead: bool = true) ->
             }
         }
     }
+    assert chunks >= 2
     move out
 }
 

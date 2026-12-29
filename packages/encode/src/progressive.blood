@@ -152,12 +152,10 @@ priv fn initialization(mut p: Progressive) -> Output fails { player.Error } {
     .Chunk { bytes:move bytes }
 }
 
-priv fn flush_progressive(mut p: Progressive) -> Output fails { player.Error } {
-    let bytes = if p.settings.audio == .Opus { webm_piece(p.src.video,p.video,p.audio)? }
-        else { stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,p.audio) ?? { fail .Malformed } }
+priv fn flush_progressive(mut p: Progressive, audio: stream.SampleRun) -> Output fails { player.Error } {
+    let bytes = if p.settings.audio == .Opus { webm_piece(p.src.video,p.video,audio)? }
+        else { stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,audio) ?? { fail .Malformed } }
     p.video.clear()
-    p.audio.clear()
-    p.last_flush = p.time
     p.sequence += 1
     .Chunk { bytes:move bytes }
 }
@@ -170,7 +168,16 @@ priv fn fragment_ready(p: Progressive, pending: u64) -> bool {
     let key = if p.pass_video.active {
         p.src.playback.sample(p.pass_video.lane,p.pass_video.index) is .Some(s) && s.key
     } else { count > 0 && count%48 == 0 && video }
-    p.done || p.time >= p.last_flush+0.99999 || key || p.video.data.len()+p.audio.data.len() >= 16777216
+    // Send short fragments after a start or seek while the client builds its playback buffer.
+    let interval = if !p.src.video || p.last_flush >= 4.0 { 1.0 } else if p.last_flush < 2.0 { 0.125 } else { 0.25 }
+    p.done || p.time >= p.last_flush+interval-0.00001 || key || p.video.data.len()+p.audio.data.len() >= 16777216
+}
+
+// Keep audio with the pictures being encoded while we read ahead into the next fragment.
+priv fn close_fragment(mut p: Progressive, pending: u64) -> Option<stream.SampleRun> {
+    if !fragment_ready(p,pending) { return .None }
+    p.last_flush = p.time
+    .Some(std.mem.replace(mut p.audio,stream.SampleRun {}))
 }
 
 priv fn progressive_input(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
@@ -212,15 +219,17 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
     if !p.pictures.ready.is_empty() {
         let group = std.mem.replace(mut p.pictures.ready,[])
         let encoder = std.mem.replace(mut p.encoder,.Empty)
+        let closed = close_fragment(mut p,group.len())
         let (cpu,packets,_) = encode_ahead<()>(move encoder,group,
             || try read_progressive_group(mut p,group.len(),load,cancelled))?
         p.encoder = move cpu
         if cancelled() { fail .Limit }
         for i in 0u64..group.len() { write_picture(mut p,packets[i].view_of(),group[i].pts)? }
         recycle_pictures(mut p.pictures,move group)
+        if move closed is .Some(audio) { return flush_progressive(mut p,audio)? }
         return .More
     }
-    if fragment_ready(p,0) { return flush_progressive(mut p)? }
+    if close_fragment(mut p,0) is .Some(audio) { return flush_progressive(mut p,audio)? }
     if p.done {
         if p.sequence < 2 { fail .Malformed }
         return .End
