@@ -49,6 +49,7 @@ priv fn transport_labels(mut m: Movie, data: [u8]) fails { Error } {
             let bytes = pmt[at+2..next]
             for t in mut m.tracks {
                 if t.id&8191 != stream { continue }
+                if code == 5 && bytes.len() >= 4 && t.kind == .Video { t.metadata.video.tag = label(bytes[..4]) }
                 if code == 0x0a && bytes.len() >= 4 {
                     t.metadata.language = label(bytes[..3])
                     t.metadata.hearing = bytes[3] == 2

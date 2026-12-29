@@ -25,6 +25,7 @@ priv struct MuxLane {
     gaps: Vec<PayloadGap> = []
     sequence: V2Timeline = V2Timeline {}
     sound: Elementary = Elementary {}
+    aac_bytes: u64 = 0
     next: f64 = 0.0
     origin: f64 = 0.0
     last: f64 = 0.0

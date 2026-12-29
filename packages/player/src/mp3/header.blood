@@ -65,7 +65,14 @@ priv fn layer3_tag(mut f: Elementary, data: [u8], h: MpegAudio) -> bool fails { 
     let count = std.bytes.load_u32_be(data,pos).to_u64()
     if count > MAX_SAMPLES { fail .Limit }
     pos += 4
-    if flags&2 != 0 { pos += 4 }
+    if flags&2 != 0 {
+        if pos+4 > data.len() { fail .Truncated }
+        let bytes = std.bytes.load_u32_be(data,pos).to_u64()
+        if name == tag("Xing") && count != 0 {
+            f.bitrate = (bytes.to_f64()*8.0*h.rate.to_f64()/(count*h.samples).to_f64()).round().to_u64()
+        }
+        pos += 4
+    }
     if flags&4 != 0 { pos += 100 }
     if flags&8 != 0 { pos += 4 }
     f.total = count*h.samples

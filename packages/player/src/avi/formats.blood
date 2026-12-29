@@ -52,6 +52,7 @@ priv fn avi_audio(data: [u8]) -> Track fails { Error } {
         _ => "unknown"
     }
     let t = Track { kind: .Audio, id: 1, codec, channels, rate }
+    t.metadata.bitrate = std.bytes.load_u32_le(data,8).to_u64()*8
     if t.codec == "mp4a" && data.len() >= 18 {
         let n = std.bytes.load_u16_le(data,16).to_u64()
         if n > data.len()-18 { fail .Truncated }

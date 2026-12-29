@@ -78,8 +78,16 @@ test "header probe enforces a read budget and skips media data" {
         assert info.duration == 20010 && info.read < 22000
         assert info.streams.len() == 2 && info.streams[0].codec == "h264" && info.streams[1].codec == "aac"
         assert info.streams[0].video.profile == "High" && info.streams[0].video.fps == 24.0
+        assert info.streams[0].video.refs == 4 && info.streams[0].bitrate > 0
         assert info.streams[1].rate == 48000 && info.streams[1].selected
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false,128)) is .Err(.Limit)
+        for (name,stream,bitrate) in [("sweep.mp3",0u64,128124u64),("playback-dts.mkv",1,768000),
+            ("playback-ac3.mkv",1,384000),("playback-eac3.mkv",1,192000),("reservoir.mka",0,128000),
+            ("packed.wma",0,48000),("motion.ogv",1,112000),("motion.mpg",1,96000)] {
+            let input = std.sys.Fs.read("tests/fixtures/$name")?
+            let details = probe(input.len(),|at,n| { std.bytes.Bytes.from_vec(input[at..at+n].to_vec()) },|| false)?
+            assert details.streams[stream].bitrate == bitrate
+        }
     }
 }

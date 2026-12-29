@@ -68,6 +68,7 @@ priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, f
         t.rate = h.rate
         t.channels = h.channels
         t.config = h.config.clone()
+        t.metadata.bitrate = h.bitrate
     }
     if h.codec != t.codec || h.rate != t.rate || h.channels != t.channels { fail .Unsupported }
     let (offset,size) = mux_range(l.spans,at+h.header,at+h.size)?
@@ -78,6 +79,10 @@ priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, f
     append_sound(mut t,Sample { offset, size: size.to_u32(), pts: time, duration: dt, key },.None)
     l.next = time+dt
     l.sound.samples += h.samples
+    if h.codec == "mp4a" {
+        l.aac_bytes += h.size
+        t.metadata.bitrate = (l.aac_bytes.to_f64()*8.0*t.rate.to_f64()/l.sound.samples.to_f64()).round().to_u64()
+    }
     h.size
 }
 

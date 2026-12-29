@@ -5,6 +5,24 @@ priv fn probe_number(entry: str, name: str) -> i64 {
     std.num.parse_i64(if v.starts_with("\"") { wire.text(entry,name) } else { v.clone() }) ?? 0
 }
 
+priv fn probe_ratio(value: str, separator: str) -> f64 {
+    let parts = value.split_once(separator) ?? { return 0.0 }
+    let num = std.num.parse_f64(parts.before) ?? 0.0
+    let den = std.num.parse_f64(parts.after) ?? 0.0
+    if den > 0.0 { num/den } else { 0.0 }
+}
+
+priv fn default_stream(streams: [str], kind: str) -> i64 {
+    let first = -1i64
+    for s in streams {
+        let flags = wire.field(s,"disposition")
+        if wire.text(s,"codec_type") != kind || wire.integer(flags,"attached_pic") == 1 { continue }
+        if wire.integer(flags,"default") == 1 { return wire.integer(s,"index") }
+        if first < 0 && kind != "subtitle" { first = wire.integer(s,"index") }
+    }
+    first
+}
+
 priv fn differences(info: player.Probe, json: str) -> str {
     let errors: Vec<str> = []
     let duration = std.num.parse_f64(wire.text(wire.field(json,"format"),"duration")) ?? 0.0
@@ -19,6 +37,10 @@ priv fn differences(info: player.Probe, json: str) -> str {
         if count > info.streams.len() { continue }
         let t = info.streams[count-1]
         if t.ordinal.to_i64() != wire.integer(s,"index") { errors.push("index") }
+        let kind = wire.text(s,"codec_type")
+        if t.selected != (default_stream(streams,kind) == t.ordinal.to_i64()) { errors.push("default $kind") }
+        let bitrate = probe_number(s,"bit_rate")
+        if bitrate > 0 && (t.bitrate.to_f64()/bitrate.to_f64()-1.0).abs() > 0.01 { errors.push("bitrate ${t.bitrate}/$bitrate") }
         let name = wire.text(s,"codec_name")
         if t.codec != name { errors.push("${t.codec}/$name") }
         for key in ["sample_rate","channels","width","height"] {
@@ -43,6 +65,15 @@ priv fn differences(info: player.Probe, json: str) -> str {
         if depth > 0 && t.video.bits != depth { errors.push("depth ${t.video.bits}/$depth") }
         let field = wire.text(s,"field_order")
         if !wire.one_of(field,["","unknown"]) && (field != "progressive") != t.video.interlaced { errors.push("interlaced") }
+        let sar = probe_ratio(wire.text(s,"sample_aspect_ratio"),":")
+        if sar > 0.0 && (t.video.aspect != 1.0 && t.video.aspect > 0.0) != (sar != 1.0) { errors.push("SAR ${t.video.aspect}/$sar") }
+        let fps = probe_ratio(wire.text(s,"avg_frame_rate"),"/")
+        if fps == 0.0 { fps = probe_ratio(wire.text(s,"r_frame_rate"),"/") }
+        if fps > 0.0 && (fps*1000.0).round() != (t.video.fps*1000.0).round() { errors.push("fps ${t.video.fps}/$fps") }
+        let tag = wire.text(s,"codec_tag_string")
+        if !tag.starts_with("[") && tag != t.video.tag { errors.push("tag ${t.video.tag}/$tag") }
+        let refs = probe_number(s,"refs")
+        if refs > 0 && t.video.refs != refs { errors.push("refs ${t.video.refs}/$refs") }
         let transfer = wire.text(s,"color_transfer")
         if (t.video.transfer == 16) != (transfer == "smpte2084") || (t.video.transfer == 18) != (transfer == "arib-std-b67") { errors.push("transfer") }
     }

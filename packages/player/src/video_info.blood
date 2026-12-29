@@ -19,10 +19,18 @@ priv fn av1_info(mut v: VideoInfo, packet: [u8]) fails { Error } {
 }
 
 pub fn Track.needs_preview(t: Track) -> bool {
+    if t.metadata.bitrate == 0 && (t.codec == "ac-3" || t.codec == "ec-3" || t.codec == "dtsc" || t.codec == ".mp3") { return true }
     (t.codec == "mp4a" && t.rate <= 24000) || t.codec == "vp09" || t.codec == "av01" || (t.codec == "mp4v" && t.config.is_empty())
 }
 
 pub fn Track.preview(mut t: Track, packet: [u8]) fails { Error } {
+    if t.kind == .Audio && t.codec != "mp4a" {
+        if packet.len() < 7 { fail .Truncated }
+        let state = Elementary { tagged:true }
+        let sound = sound_header(mut state,packet)?
+        if sound.codec == t.codec { t.metadata.bitrate = sound.bitrate }
+        return
+    }
     if t.codec == "mp4a" { aac_output(mut t,packet)? }
     else if t.codec == "vp09" {
         let b = Bits { data: packet }
@@ -62,6 +70,7 @@ priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
             }
             v.level = s.level
             v.refs = s.refs
+            if s.fps > 0.0 && (v.fps == 0.0 || (v.fps-s.fps).abs() < 0.01) { v.fps = s.fps }
             v.interlaced = v.interlaced || !s.frame_only
             v.bits = s.depth
             v.aspect = s.aspect

@@ -36,7 +36,7 @@ priv fn dts_info(data: [u8]) -> SoundFrame fails { Error } {
     let f = dts_prefix(mut bits)?
     let size = if dts_packed(sync) { 2*((f.size*4+6)/7) } else if sync == 0xfe7f0180 { ((f.size+1)/2)*2 } else { f.size }
     SoundFrame {
-        codec: "dtsc", samples: f.samples, size, rate: f.rate,
+        codec: "dtsc", samples: f.samples, size, rate: f.rate, bitrate:f.bitrate,
         channels: DTS_LAYOUT[f.mode]+if f.lfe == 0 { 0u64 } else { 1u64 }
     }
 }
@@ -52,6 +52,7 @@ priv fn dts_packet(mut known: DtsAsset, data: [u8]) -> SoundFrame fails { Error 
     }
     if known.rate != 0 {
         h.codec = "dtsl"
+        h.bitrate = 0
         h.channels = known.channels
         h.samples = h.samples*known.rate/h.rate
         h.rate = known.rate

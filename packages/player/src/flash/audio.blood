@@ -64,6 +64,7 @@ priv fn flash_sound(mut t: Track, data: [u8], flags: u8) -> (u64,f64) fails { Er
             t.rate = rate
             t.depth = width*8
             t.channels = channels
+            t.metadata.bitrate = rate*channels*(if t.codec == "adps" { 4u64 } else { t.depth })
             if t.codec == "adps" { count = swf_count(data,channels)? }
             else {
                 if size%(width*channels) != 0 { fail .Malformed }

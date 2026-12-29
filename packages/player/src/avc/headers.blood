@@ -6,6 +6,7 @@ priv struct Sps {
     constraints: i64 = 0
     level: i64 = 0
     vui_bit: u64 = 0
+    fps: f64 = 0.0
     depth: i64 = 8
     chroma: i64 = 1
     scaling: AvcScaling = AvcScaling {}
@@ -165,6 +166,11 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
         if flag(mut b)? {
             s.location = ue(mut b)?
             let _ = ue(mut b)?
+        }
+        if flag(mut b)? {
+            let tick = bits(mut b,32)?
+            let scale = bits(mut b,32)?
+            if tick > 0 { s.fps = scale.to_f64()/(tick.to_f64()*2.0) }
         }
     }
     s

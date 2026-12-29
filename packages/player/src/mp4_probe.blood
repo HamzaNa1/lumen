@@ -74,14 +74,12 @@ priv fn mp4_summary(mut t: Track, stbl: [u8], duration: f64, total: u64) fails {
     t.metadata.attached = count == 1 && (t.codec == "jpeg" || t.codec == "png ")
     if duration > 0.0 && duration <= 31536000.0 {
         t.frame_duration = duration/count.to_f64()
-        if t.metadata.bitrate == 0 {
-            let bytes = fixed.to_u64()*count
-            if fixed == 0 {
-                for i in 0u64..count { bytes += std.bytes.load_u32_be(sizes,12+4*i).to_u64() }
-            }
-            if bytes > total { fail .Truncated }
-            t.metadata.bitrate = std.num.min(9007199254740991.0,bytes.to_f64()*8.0/duration).to_u64()
+        let bytes = fixed.to_u64()*count
+        if fixed == 0 {
+            for i in 0u64..count { bytes += std.bytes.load_u32_be(sizes,12+4*i).to_u64() }
         }
+        if bytes > total { fail .Truncated }
+        if bytes > 0 { t.metadata.bitrate = std.num.min(9007199254740991.0,bytes.to_f64()*8.0/duration).to_u64() }
     }
     if !t.needs_preview() { return }
     let narrow = table(stbl,"stco",4)?
