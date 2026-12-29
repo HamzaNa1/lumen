@@ -73,7 +73,9 @@ Replace `source` with `server` or `desktop` to exercise a product against its re
 
 For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.
 
-Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments and progressive conversion against FFmpeg. Use `--probes` for fixture comparisons, `--audio` to check the join between independent audio segments or `--fuzz` for malformed inputs.
+Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments and progressive conversion against FFmpeg. Use `--probes` for fixture comparisons, `--audio` to check the join between independent audio segments, `--fuzz` for malformed headers, artwork and captions, or `--fuzz-decode` to carry mutations through decoding and encoding.
+
+Run `out/lumen-build image <tag>` to verify the server image with a read-only fixture and validate both adaptive tracks. On a Linux GPU host, append `vaapi /dev/dri/renderD128` or `nvenc 0` to select a device. These checks disable software video and use FFmpeg on the host to decode the hardware-generated HLS and progressive MP4.
 
 Run `out/lumen-build bench decoders` to benchmark every native video decoder without starting the desktop or server. Pass one or more names to select a subset. FFmpeg generates moving 3840×2160 clips at 30 FPS on first use and caches them in `out/decoder-fixtures`. H.263 uses 1920×1080 because its dimensions cannot represent 4K.
 

@@ -5,7 +5,7 @@ priv const HELP: str = """
       server [--dev]         native server and Blood UI web app
       desktop [--dev]        native Blood UI desktop client
       web                    Blood UI web client and media worker
-      image <name>           check the container with read-only filesystems
+      image <name> [vaapi|nvenc <device>]  check a read-only container and media playback
       service                package the current server and systemd control tool
       media audio|colors [dir]  generate and validate playback fixtures
       fixture                isolated test server with an adjustable clock
@@ -124,7 +124,11 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
         return
     }
     if cmd == "setup" { setup(args)?; return }
-    if cmd == "image" && args.len() == 2 { smoke_image(args[1])?; return }
+    if cmd == "image" && (args.len() == 2 || args.len() == 4) {
+        let settings = if args.len() == 2 { wire.Transcoding {} } else { image_device(args[2],args[3])? }
+        smoke_image(args[1],move settings)?
+        return
+    }
     if cmd == "version" { versions(args)?; return }
     if cmd == "ci" { ci(args)?; return }
     if cmd == "changes" && args.len() == 1 { changes()?; return }
