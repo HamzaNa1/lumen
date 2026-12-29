@@ -197,6 +197,30 @@ test "AVC vertical prediction reads the correct column within and across worker 
     }
 }
 
+test "AVC plane prediction matches the wide path for gradients, clipping and chroma subsampling" {
+    let wide = [0i64;256]
+    let narrow = [0i16;256]
+    for i in 0u64..256 {
+        narrow[i] = [-32768i16,32767,0,-12,7][i%5]
+        wide[i] = narrow[i].to_i64()
+    }
+    for (w,h) in [(16u64,16u64),(8,16),(8,8)] {
+        for mask in 0u64..32 {
+            let e = Edges { has_top:true,has_left:true,corner:true }
+            for i in 0u64..=16 {
+                e.top[i] = if (i <= w/2) == (mask&1 != 0) { 0 } else { 255 }
+                e.left[i] = if (i <= h/2) == (mask&2 != 0) { 255 } else { 0 }
+                if mask >= 4 { e.top[i] = ((i*137+mask*19)&255).to_i64(); e.left[i] = ((i*71+mask*59)&255).to_i64() }
+            }
+            let scalar = [0i16;256]
+            let lanes = [0i16;256]
+            predict_intra(mut scalar,0,16,e,w,h,3,w == 8,true,wide,0,16,false)?
+            predict_intra(mut lanes,0,16,e,w,h,3,w == 8,true,[],0,16,false,narrow)?
+            assert lanes == scalar
+        }
+    }
+}
+
 test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
     let data: [u8;1] = [0]
     let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }

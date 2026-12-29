@@ -13,13 +13,23 @@ pub fn avc_inter_block(src: [i16], stride: u64, height: u64, x: u64, y: u64, w: 
     for j in 0u64..h { copy_samples(mut out,j*w,src,offset-1+j*stride,w) }
 }
 
-pub fn avc_intra_block(src: [i16], stride: u64, x: u64, y: u64, size: u64, right: bool,
-    chroma: bool, mode: u8, mut out: [i16]) -> bool {
-    if (size != 16 && size != 8 && size != 4) || out.len() < size*size || stride < size ||
-        x > stride-size || src.len()/stride < size || y > src.len()/stride-size { return false }
-    let e = edges(src,y*stride+x,stride,size,size,x != 0,y != 0,x != 0 && y != 0,
+pub struct AvcIntra {
+    priv size: u64
+    priv samples: Edges
+}
+
+pub fn avc_intra(src: [i16], stride: u64, x: u64, y: u64, size: u64, right: bool = false) -> Option<AvcIntra> {
+    if (size != 16 && size != 8 && size != 4) || stride < size ||
+        x > stride-size || src.len()/stride < size || y > src.len()/stride-size { return .None }
+    let samples = edges(src,y*stride+x,stride,size,size,x != 0,y != 0,x != 0 && y != 0,
         right && x+2*size <= stride,false,8)
-    (try predict_intra(mut out,0,size,e,size,size,mode,chroma,size > 4,[],0,size,false,AVC_EMPTY_RES)).is_ok()
+    .Some(AvcIntra { size,samples })
+}
+
+pub fn AvcIntra.predict(i: AvcIntra, mode: u8, mut out: [i16]) -> bool {
+    let n = i.size
+    if out.len() < n*n || mode > (if n == 4 { 8u8 } else { 3u8 }) { return false }
+    (try predict_intra(mut out,0,n,i.samples,n,n,mode,n == 8,n > 4,[],0,n,false,AVC_EMPTY_RES)).is_ok()
 }
 
 pub fn avc_loop_edge(mut pixels: [i16], x: u64, y: u64, stride: u64, vertical: bool, strength: [u8;4], chroma: bool, qp: i64) {

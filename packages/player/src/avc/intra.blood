@@ -203,6 +203,24 @@ priv fn predict_intra(mut pixels: [i16], at: u64, stride: u64, e: Edges, n: u64,
     let b = if plane { gradient(e.top,n) } else { 0i64 }
     let c = if plane { gradient(e.left,h) } else { 0i64 }
     let mid = n.to_i64()/2 - 1
+    if plane && e.depth == 8 && !narrow.is_empty() {
+        let zero = std.simd.i16x8.splat(0)
+        let peak = std.simd.i16x8.splat(255)
+        let dx = std.simd.i16x8.from_array([0i16,1,2,3,4,5,6,7])*std.simd.i16x8.splat(b.to_i16())
+        let dy = std.simd.i16x8.splat(c.to_i16())
+        for col in 0u64..n/8 {
+            let x = col*8
+            let start = a+b*(x.to_i64()-mid)+c*(1-h.to_i64()/2)+16
+            let row = std.simd.i16x8.splat(start.to_i16())+dx
+            for y in 0u64..h {
+                let pred = std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,row>>std.simd.i16x8.splat(5)))
+                let result = std.simd.i16x8.sat_add(pred,std.simd.i16x8.load_slice(narrow,from+y*pitch+x))
+                std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,result)),mut pixels,at+y*stride+x)
+                row += dy
+            }
+        }
+        return
+    }
     for y in 0u64..h {
         for x in 0u64..n {
             let pred = match mode {
