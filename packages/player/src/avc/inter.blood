@@ -315,30 +315,26 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
     }
 }
 
-@inline(always)
-priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool) {
-    let base = avc_motion_index(field,addr*16)
+priv fn avc_regions(field: AvcMotionField, addr: u64, whole: bool, emit: (Part,[Motion;2]) -> ()) {
+    let grid = avc_grid(field,addr)
+    let base = grid.base
     let vectors = field.pairs.view_of()
     let first = vectors[base]
-    let same = whole
-    if !same {
-        same = true
-        for i in 1u64..16 {
-            if !same_prediction(first,vectors[base+i]) { same = false; break }
-        }
-    }
-    if same {
-        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,Part {},first,r,empty)
-        return
-    }
-    let solid = [false;4]
+    let quads = grid.shift == 1
+    if whole || grid.shift == 2 { emit(Part {},first); return }
+    let solid = [true;4]
     let used = [false;4]
-    let index = [base,base+2,base+8,base+10]
+    let index = if quads { [base,base+1,base+2,base+3] } else { [base,base+2,base+8,base+10] }
+    let same = true
     for g in 0u64..4 {
         let k = index[g]
         let mv = vectors[k]
-        solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
+        if !quads {
+            solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
+        }
+        if !solid[g] || !same_prediction(mv,first) { same = false }
     }
+    if same { emit(Part {},first); return }
     for g in 0u64..4 {
         if used[g] { continue }
         let x = g%2*2
@@ -353,61 +349,26 @@ priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: A
                 part.h = 4
                 used[g+2] = true
             }
-            avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty)
+            emit(part,mv)
         } else {
             for j in 0u64..4 {
                 let pair = vectors[index[g]+j/2*4+j%2]
                 let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
-                avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,pair,r,empty)
+                emit(part,pair)
             }
         }
     }
 }
 
+@inline(always)
+priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool) {
+    avc_regions(field,addr,whole,|part,mv| {
+        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty)
+    })
+}
+
 priv fn inter_picture(mut pixels: [i16], field: AvcMotionField, current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
-    let base = avc_motion_index(field,pos.addr*16)
-    let vectors = field.pairs.view_of()
-    let first = vectors[base]
-    let same = whole
-    if !same {
-        same = true
-        for i in 1u64..16 {
-            if !same_prediction(first,vectors[base+i]) { same = false; break }
-        }
-    }
-    if same {
-        avc_partition(mut pixels,current,packed,pos,avc,sh,lists,Part {},first,r,empty)
-        return
-    }
-    let solid = [false;4]
-    let used = [false;4]
-    let index = [base,base+2,base+8,base+10]
-    for g in 0u64..4 {
-        let k = index[g]
-        let mv = vectors[k]
-        solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
-    }
-    for g in 0u64..4 {
-        if used[g] { continue }
-        let x = g%2*2
-        let y = g/2*2
-        let mv = vectors[index[g]]
-        if solid[g] {
-            let part = Part { x,y,w: 2,h: 2 }
-            if g%2 == 0 && !used[g+1] && solid[g+1] && same_prediction(mv,vectors[index[g+1]]) {
-                part.w = 4
-                used[g+1] = true
-            } else if g < 2 && solid[g+2] && same_prediction(mv,vectors[index[g+2]]) {
-                part.h = 4
-                used[g+2] = true
-            }
-            avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,mv,r,empty)
-        } else {
-            for j in 0u64..4 {
-                let pair = vectors[index[g]+j/2*4+j%2]
-                let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
-                avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,pair,r,empty)
-            }
-        }
-    }
+    avc_regions(field,pos.addr,whole,|part,mv| {
+        avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,mv,r,empty)
+    })
 }

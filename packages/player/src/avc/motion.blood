@@ -143,13 +143,12 @@ priv fn predictor(n: [Motion;3], zone: Part, index: i8, skipped: bool) -> Motion
 }
 
 priv fn set_zone(mut mv: AvcMotionField, pos: MbPos, zone: Part, list: u64, value: Motion) {
-    let base = avc_motion_index(mv,pos.addr*16)
-    if !pos.adaptive && mv.offsets[pos.addr]&1 != 0 {
-        mv.pairs[base][list] = value
-        return
-    }
-    for y in zone.y..zone.y+zone.h {
-        for x in zone.x..zone.x+zone.w { mv.pairs[base+y*4+x][list] = value }
+    let grid = avc_grid(mv,pos.addr)
+    if grid.shift == 2 { mv.pairs[grid.base][list] = value; return }
+    for y in (zone.y>>grid.shift)..((zone.y+zone.h)>>grid.shift) {
+        for x in (zone.x>>grid.shift)..((zone.x+zone.w)>>grid.shift) {
+            mv.pairs[grid.base+(y<<(2-grid.shift))+x][list] = value
+        }
     }
 }
 
@@ -178,6 +177,7 @@ priv fn colocated(pic: Picture, future: Picture, pos: MbPos, block: u64) -> u64 
 
 priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists: RefLists, sh: Slice) fails { Error } {
     let future = avc.refs[lists.frames[1][0]]
+    let grid = avc_grid(pic.mv,pos.addr)
     let pair = [Motion { direct: true, ready: true };2]
     if sh.spatial {
         for list in 0u64..2 {
@@ -200,15 +200,17 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                 pair[list].bottom = reference_field(pos,idx)
                 pair[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
-            for y in zone.y..zone.y+zone.h {
-                for x in zone.x..zone.x+zone.w { pic.mv.pairs[avc_motion_index(pic.mv,pos.addr*16+y*4+x)] = pair }
-            }
+            for list in 0u64..2 { set_zone(mut pic.mv,pos,zone,list,pair[list]) }
             return
         }
     }
-    for y in zone.y..zone.y+zone.h {
-        for x in zone.x..zone.x+zone.w {
-            let block = if avc.config.sps.direct8 { (y/2)*12+(x/2)*3 } else { y*4+x }
+    // Direct 8×8 inference shares one co-located vector even in a mixed 4×4 grid.
+    let step = if avc.config.sps.direct8 { 2u64 } else { 1u64 }
+    for j in 0u64..zone.h/step {
+        let y = zone.y+j*step
+        for i in 0u64..zone.w/step {
+            let x = zone.x+i*step
+            let block = if step == 2 { (y/2)*12+(x/2)*3 } else { y*4+x }
             let co = avc_motion(future.mv,colocated(pic,future,pos,block))
             let col = if co[0].index >= 0 { co[0] } else { co[1] }
             let result = pair
@@ -246,7 +248,13 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                 result[list].bottom = reference_field(pos,idx)
                 result[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
             }
-            pic.mv.pairs[avc_motion_index(pic.mv,pos.addr*16+y*4+x)] = result
+            let at = grid.cell(y*4+x)
+            pic.mv.pairs[at] = result
+            if grid.shift == 0 && step == 2 {
+                pic.mv.pairs[at+1] = result
+                pic.mv.pairs[at+4] = result
+                pic.mv.pairs[at+5] = result
+            }
         }
     }
 }
@@ -279,18 +287,16 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
         return true
     }
     if late && code == 0 {
-        pic.mv.offsets.push(pic.mv.pairs.len().to_u32()<<1)
-        for _ in 0u64..16 { pic.mv.pairs.push([Motion { direct:true };2]) }
+        avc_append_grid(mut pic.mv,avc.config.sps.direct8,Motion { direct:true })
         pic.mv.pending.push(0)
         return avc.config.sps.direct8
     }
+    let parts = partitions(mut c,sh.kind,code,avc.config.sps.direct8)?
     if !pos.adaptive && sh.kind == 1 && code > 0 && code < 4 {
         avc_append_uniform(mut pic.mv,[Motion {};2])
     } else if !pos.adaptive {
-        pic.mv.offsets.push(pic.mv.pairs.len().to_u32()<<1)
-        for _ in 0u64..16 { pic.mv.pairs.push([Motion {};2]) }
+        avc_append_grid(mut pic.mv,parts.allow8,Motion {})
     }
-    let parts = partitions(mut c,sh.kind,code,avc.config.sps.direct8)?
     if late { pic.mv.pending.push(parts.count.to_u8()) }
     let selections = [[0i8;2];4]
     for list in 0u64..2 {
@@ -344,8 +350,8 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
     parts.allow8
 }
 
-// Progressive pictures usually have one motion pair for the entire 16x16 macroblock.
-// The low bit marks that case. Field-coded pictures keep their fixed, directly indexed grid.
+// The low two bits give the log2 size of a stored motion cell in 4x4 blocks.
+// A progressive macroblock needs one, four or sixteen pairs. Adaptive fields keep the full grid.
 priv struct AvcMotionField {
     offsets: Vec<u32> = []
     pairs: Vec<[Motion;2]> = []
@@ -401,21 +407,40 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
     }
 }
 
+priv fn avc_append_grid(mut field: AvcMotionField, quads: bool, v: Motion) {
+    field.offsets.push((field.pairs.len().to_u32()<<2)|if quads { 1u32 } else { 0u32 })
+    for _ in 0u64..(if quads { 4u64 } else { 16u64 }) { field.pairs.push([v;2]) }
+}
+
 @inline(always)
 priv fn avc_append_uniform(mut field: AvcMotionField, pair: [Motion;2]) {
-    field.offsets.push((field.pairs.len().to_u32()<<1)|1)
+    field.offsets.push((field.pairs.len().to_u32()<<2)|2)
     field.pairs.push(pair)
+}
+
+@derive(Copy)
+priv struct MotionGrid {
+    base: u64
+    shift: u64
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn avc_motion_index(field: AvcMotionField, index: u64) -> u64 {
-    if field.offsets.is_empty() { return index }
-    let entry = field.offsets[index>>4]
-    (entry>>1).to_u64()+if entry&1 == 0 { index&15 } else { 0u64 }
+priv fn avc_grid(field: AvcMotionField, addr: u64) -> MotionGrid {
+    if field.offsets.is_empty() { return MotionGrid { base:addr*16,shift:0 } }
+    let entry = field.offsets[addr]
+    MotionGrid { base:(entry>>2).to_u64(),shift:(entry&3).to_u64() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn MotionGrid.cell(grid: MotionGrid, block: u64) -> u64 {
+    if grid.shift == 2 { return grid.base }
+    if grid.shift == 1 { return grid.base+(block/8)*2+(block%4)/2 }
+    grid.base+block
 }
 
 @inline(always)
 priv fn avc_motion(field: AvcMotionField, index: u64) -> [Motion;2] {
-    field.pairs[avc_motion_index(field,index)]
+    field.pairs[avc_grid(field,index/16).cell(index%16)]
 }

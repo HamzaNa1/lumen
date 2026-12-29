@@ -61,7 +61,7 @@ priv fn avc_slice_rows(avc: Avc, slices: [AvcSlice], start: u64, limit: u64) -> 
 priv fn merge_slice_rows(mut dst: SliceRows, move part: SliceRows, color: AvcColor, size: u64) {
     let first = dst.meta.ids.len()-1
     let count = part.meta.ids.len()-1
-    let base = dst.pic.mv.pairs.len().to_u32()<<1
+    let base = dst.pic.mv.pairs.len().to_u32()<<2
     for entry in part.pic.mv.offsets { dst.pic.mv.offsets.push(base+entry) }
     dst.pic.mv.pairs.append_move(move part.pic.mv.pairs)
     dst.pic.fields.append_move(move part.pic.fields)

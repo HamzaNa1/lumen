@@ -96,6 +96,39 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
     }
 }
 
+test "AVC motion neighbors and prediction regions agree across changing partition sizes" {
+    let field = AvcMotionField {}
+    let sizes = [4u64,2,1,2,4]
+    for addr in 0u64..sizes.len() {
+        let n = sizes[addr]
+        let pos = MbPos { addr,width:sizes.len(),first:0 }
+        if n == 4 { avc_append_uniform(mut field,[Motion {};2]) }
+        else { avc_append_grid(mut field,n == 2,Motion {}) }
+        for y in 0u64..4/n {
+            for x in 0u64..4/n {
+                let part = Part { x:x*n,y:y*n,w:n,h:n }
+                set_zone(mut field,pos,part,0,Motion { index:0,x:addr.to_i16(),y:y.to_i16() })
+                set_zone(mut field,pos,part,1,Motion { index:1,x:x.to_i16() })
+            }
+        }
+    }
+    for addr in 0u64..sizes.len() {
+        let seen = [0u8;16]
+        avc_regions(field,addr,sizes[addr] == 4,|part,mv| {
+            for y in part.y..part.y+part.h {
+                for x in part.x..part.x+part.w {
+                    let i = y*4+x
+                    seen[i] += 1
+                    assert same_prediction(mv,avc_motion(field,addr*16+i))
+                    assert mv[0].x == addr.to_i16() && mv[0].y == (y/sizes[addr]).to_i16()
+                    assert mv[1].x == (x/sizes[addr]).to_i16()
+                }
+            }
+        })
+        assert seen == [1u8;16]
+    }
+}
+
 test "AVC chroma planes and deblocking match the visible samples in presentation order" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         // MPV's raw planar output uses neutral 4:2:0 chroma for monochrome input.
