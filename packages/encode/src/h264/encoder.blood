@@ -73,7 +73,7 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
         start_slice(mut s.writer,s.start*s.cols,frame,src.video.gop,s.qp,src.video.main)
     }
     // Pipelined frames share a stop flag. Independent slices only need to agree on the byte cap.
-    if bands.len() > 2 && stop.shared {
+    if bands.len() > 1 && stop.shared {
         let used = std.sync.Atomic.new(bands.len()*5)
         std.tasks.par_for_chunks_mut<AvcBand>(mut bands,1,|_,mut part| {
             let last = 0u64
