@@ -501,25 +501,44 @@ priv fn vp_chroma(m: VpMode, index: u64, full: bool) -> VpMotion {
     v
 }
 
+@inline
 @overflow(wrap)
-priv fn vp_inter_plane(mut dst: [u8], origin: u64, src: [u8], pos: VpPos, plane: u64, m: VpMode, residual: [i16], nz_mask: u32, version: u8) {
+priv fn vp_inter_single(mut dst: [u8], origin: u64, src: [u8], pos: VpPos, plane: u64,
+    motion: VpMotion, residual: [i16], nz_mask: u32, version: u8) {
     let (offset,stride,n,start) = vp_plane(pos,plane)
     let base = if plane == 0 { 0u64 } else { 12+4*plane }
     let src_h = (pos.h*n).to_i64()
     let linear = version != 0
     let dst_start = start-origin
+    let mv = motion
+    if plane != 0 {
+        // Four equal luma vectors reduce to a single halving with ties rounded away from zero.
+        mv.x = (mv.x+if mv.x < 0 { -1i32 } else { 1i32 })/2
+        mv.y = (mv.y+if mv.y < 0 { -1i32 } else { 1i32 })/2
+        if version == 3 { mv.x &= -8; mv.y &= -8 }
+    }
+    vp_mc_block(mut dst,dst_start,stride,src,offset,stride,src_h,(pos.x*n).to_i64(),(pos.y*n).to_i64(),n,n,mv,linear)
+    if nz_mask != 0 { vp_add_residual_plane(mut dst,dst_start,stride,n,base,residual,nz_mask) }
+}
+
+@overflow(wrap)
+priv fn vp_inter_plane(mut dst: [u8], origin: u64, src: [u8], pos: VpPos, plane: u64, m: VpMode, residual: [i16], nz_mask: u32, version: u8) {
     if m.mode != 4 {
-        let mv = if plane == 0 { m.mv[0] } else { vp_chroma(m,0,version==3) }
-        vp_mc_block(mut dst,dst_start,stride,src,offset,stride,src_h,(pos.x*n).to_i64(),(pos.y*n).to_i64(),n,n,mv,linear)
-    } else {
-        let cols = n/4
-        for block in 0u64..(n*n)/16 {
-            let mv = if plane == 0 { m.mv[block] } else { vp_chroma(m,block,version==3) }
-            let col = 4*(block%cols)
-            let row = 4*(block/cols)
-            vp_mc_block(mut dst,dst_start+row*stride+col,stride,src,offset,stride,src_h,
-                (pos.x*n+col).to_i64(),(pos.y*n+row).to_i64(),4,4,mv,linear)
-        }
+        vp_inter_single(mut dst,origin,src,pos,plane,m.mv[0],residual,nz_mask,version)
+        return
+    }
+    let (offset,stride,n,start) = vp_plane(pos,plane)
+    let base = if plane == 0 { 0u64 } else { 12+4*plane }
+    let src_h = (pos.h*n).to_i64()
+    let linear = version != 0
+    let dst_start = start-origin
+    let cols = n/4
+    for block in 0u64..(n*n)/16 {
+        let mv = if plane == 0 { m.mv[block] } else { vp_chroma(m,block,version==3) }
+        let col = 4*(block%cols)
+        let row = 4*(block/cols)
+        vp_mc_block(mut dst,dst_start+row*stride+col,stride,src,offset,stride,src_h,
+            (pos.x*n+col).to_i64(),(pos.y*n+row).to_i64(),4,4,mv,linear)
     }
     if nz_mask != 0 { vp_add_residual_plane(mut dst,dst_start,stride,n,base,residual,nz_mask) }
 }

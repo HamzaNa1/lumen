@@ -278,11 +278,6 @@ priv fn vp_filter_row(mut pix: [u8], mut top: [u8], row_off: u64, h: VpHeader, f
     }
 }
 
-priv struct VpBoundary {
-    raw: Vec<u8>
-    pixels: Vec<u8>
-}
-
 priv struct VpStrip {
     offset: u64
     top: Vec<u8>
@@ -292,10 +287,21 @@ priv struct VpStrip {
 
 priv const VP_STEP: u64 = 12
 
+// Each message packs the unfiltered bottom row, one color per block, then four filter rows.
+// The filter trails prediction by three blocks. Its range is in pixels.
+@inline(always)
+priv fn vp_boundary(g: u64, row: u64, w: u64, n: u64) -> (u64,u64,u64,u64) {
+    let first = wave_front(VP_STEP,g,row-1,w)
+    let count = wave_front(VP_STEP,g+1,row-1,w)-first
+    let x = wave_front(VP_STEP,g,row+2,w)*n
+    let span = wave_front(VP_STEP,g+1,row+2,w)*n-x
+    (first,count,x,span)
+}
+
 @inline(always)
 @overflow(wrap)
 priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, plane: u64, n: u64,
-    y: u64, at: u64, i: u64, edges: [std.sync.Channel<VpBoundary>], complete: std.sync.Channel<VpStrip>, cache: [u8]) {
+    y: u64, at: u64, i: u64, edges: [std.sync.Channel<Vec<u8>>], complete: std.sync.Channel<VpStrip>, cache: [u8]) {
     let stride = w*n
     let height = band.len()/(n*stride)
     let top = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride*4,0u8) }
@@ -311,13 +317,11 @@ priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, pl
     for g in initial..(w+below+2+VP_STEP-1)/VP_STEP {
         if y != 0 && g*VP_STEP < w+y+2 {
             if (try edges[i-1].recv()) is .Ok(edge) {
-                let x = wave_front(VP_STEP,g,y-1,w)*n
-                let size = edge.raw.len()/(n+1)
-                copy_motion_span(mut first,x,edge.raw,0,size*n)
-                colors.copy_from_slice(x/n,edge.raw,size*n,size)
-                let off = wave_front(VP_STEP,g,y+2,w)*n
-                let span = edge.pixels.len()/4
-                for k in 0u64..4 { copy_motion_span(mut top,k*stride+off,edge.pixels,k*span,span) }
+                let (begin,size,x,span) = vp_boundary(g,y,w,n)
+                let split = size*(n+1)
+                first.copy_from_slice(begin*n,edge,0,size*n)
+                colors.copy_from_slice(begin,edge,size*n,size)
+                for k in 0u64..4 { top.copy_from_slice(k*stride+x,edge,split+k*span,span) }
             }
         }
         for r in 0u64..height {
@@ -327,27 +331,25 @@ priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, pl
             vp_predict_row(mut band,work,w,rows,plane,n,y+r,r,r*n*stride,lo,hi,mut filters,mut colors,reuse,first)
         }
         let send = below < rows && g >= (below-1)/VP_STEP
-        let raw: Vec<u8> = []
+        let data: Vec<u8> = []
+        let (begin,size,x,span) = vp_boundary(g,below,w,n)
+        let split = size*(n+1)
         if send {
-            let left = band.len()-stride
-            let begin = wave_front(VP_STEP,g,below-1,w)
-            let size = wave_front(VP_STEP,g+1,below-1,w)-begin
-            raw = Vec.filled(size*(n+1),0u8)
-            raw.copy_from_slice(0,band,left+begin*n,size*n)
-            raw.copy_from_slice(size*n,colors,height*w+begin,size)
+            data = Vec.filled(split+4*span,0u8)
+            data.copy_from_slice(0,band,band.len()-stride+begin*n,size*n)
+            data.copy_from_slice(size*n,colors,height*w+begin,size)
         }
         // Leave the bottom and upper-left predictors untouched until the next column has read them.
         if active {
             for r in 0u64..height {
-                vp_filter_row(mut band,mut top,r*stride*n,h,filters[r*w..],w,n,y+r,wave_front(VP_STEP,g,y+r+2,w),wave_front(VP_STEP,g+1,y+r+2,w))
+                let lo = wave_front(VP_STEP,g,y+r+2,w)
+                let hi = wave_front(VP_STEP,g+1,y+r+2,w)
+                if lo != hi { vp_filter_row(mut band,mut top,r*stride*n,h,filters[r*w..],w,n,y+r,lo,hi) }
             }
         }
         if send {
-            let x = wave_front(VP_STEP,g,below+2,w)*n
-            let span = wave_front(VP_STEP,g+1,below+2,w)*n-x
-            let data = Vec.filled(4*span,0u8)
-            for k in 0u64..4 { copy_motion_span(mut data,k*span,band,band.len()-(4-k)*stride+x,span) }
-            let _ = edges[i].send(VpBoundary { raw: move raw, pixels: move data })
+            for k in 0u64..4 { data.copy_from_slice(split+k*span,band,band.len()-(4-k)*stride+x,span) }
+            let _ = edges[i].send(move data)
         }
     }
     if active {

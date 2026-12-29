@@ -48,6 +48,18 @@ test "VP8 motion interpolation matches scalar blocks at every fractional offset"
             }
             assert actual == expected
         }
+        // Splitting a block with identical vectors must preserve chroma rounding in both directions.
+        let repeated = VpMotion { x: mv.x-4, y: mv.y-4 }
+        let pos = VpPos { x: 0, y: 0, w: 1, h: 1 }
+        for version in [0u8,3] {
+            let whole = [0u8;384]
+            let split = whole
+            let prediction = VpMode { reference: 1, mode: 3, mv: [repeated;16] }
+            vp_inter(mut whole,source[..384],pos,prediction,[],0,version)?
+            prediction.mode = 4
+            vp_inter(mut split,source[..384],pos,prediction,[],0,version)?
+            assert whole == split
+        }
     }
 }
 
@@ -75,24 +87,37 @@ test "VP8 vector filters match scalar rounding on both sides of a block edge" {
 
 test "VP8 reuses solid blocks across strips without keeping pixels changed by the next row" {
     provide { std.tasks.PoolTasks } {
-        let d = Vp8 { pictures: [[]] }
-        let h = VpHeader { key: false, visible: true, version: 0, level: 12 }
-        let work = VpWork {
-            jobs: Vec.filled(6,VpJob { bits: 0, extra: 0, res_idx: 0 }),
-            filters: Vec.filled(6,VpFilter {}),
-            residuals: [[4i16;384]]
+        for w in [3u64,VP_STEP+2,66,67,256] {
+            let h = VpHeader { key: false, visible: true, version: 0 }
+            let count = w*2
+            let d = Vp8 { pictures: [Vec.filled(count*384,132u8)] }
+            let work = VpWork {
+                motion: [VpMotion {}],
+                inter: Vec.filled(2,[0u64;4]),
+                jobs: Vec.filled(count,VpJob { bits: 0, extra: 0, res_idx: 0 }),
+                filters: Vec.filled(count,VpFilter {}),
+                residuals: [[4i16;384]]
+            }
+            let pixels = Vec.filled(count*384,0u8)
+            let flat: Vec<u8> = []
+            // These widths exercise the strip boundary and both sides of the first 64-bit motion word.
+            let x = w-3
+            let at = 15*w*16+x*16+8
+            work.inter[1][x>>6] = 1u64<<(x&63)
+            work.jobs[w+x].bits = 1u32<<30
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            assert pixels[at] == 128 && pixels[at+w*16] == 132 && flat[x] == 128
+            work.inter[1] = [0u64;4]
+            work.jobs[w+x].bits = 65535
+            h.level = 12
+            work.filters[w+x].level = 12
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            assert pixels[at] == 130 && flat[x] == 0
+            assert pixels[at+16] == 128 && flat[x+1] == 128
+            work.jobs[w+x].bits = 0
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            for pixel in pixels { assert pixel == 128 }
         }
-        let pixels = Vec.filled(6*384,0u8)
-        let flat: Vec<u8> = []
-        // Only the bottom left block filters the solid row above it.
-        work.jobs[3].bits = 65535
-        work.filters[3].level = 12
-        vp_reconstruct(d,mut pixels,h,work,3,2,mut flat)?
-        assert pixels[15*48] == 130 && flat[0] == 0
-        assert pixels[15*48+16] == 128 && flat[1] == 128
-        work.jobs[3].bits = 0
-        vp_reconstruct(d,mut pixels,h,work,3,2,mut flat)?
-        for pixel in pixels { assert pixel == 128 }
     }
 }
 

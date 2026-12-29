@@ -43,6 +43,8 @@ priv fn vp_job_chroma(job: VpJob) -> u32 { (job.bits>>27)&3 }
 priv fn vp_job_mask(job: VpJob) -> u32 { job.bits&0xffffff }
 
 priv struct VpWork {
+    // The width cap leaves at most 256 macroblocks per row. All three planes visit the same motion blocks.
+    inter: Vec<[u64;4]> = []
     jobs: Vec<VpJob> = []
     modes: Vec<VpMode> = []
     motion: Vec<VpMotion> = []
@@ -112,6 +114,8 @@ priv fn vp_parse_rows(mut r: BoolReader, mut parts: [BoolReader], h: VpHeader, m
         if work.filters.len() != w*rows { work.filters = Vec.filled(w*rows,VpFilter {}) }
         if work.contexts.len() != w { work.contexts = Vec.filled(w,[0u8;9]) }
         else { for x in 0u64..w { work.contexts[x] = [0u8;9] } }
+        work.inter.clear()
+        work.inter.reserve(rows)
         work.jobs.reserve(w*rows)
         work.residuals.reserve(w*rows/8)
     }
@@ -122,6 +126,7 @@ priv fn vp_parse_rows(mut r: BoolReader, mut parts: [BoolReader], h: VpHeader, m
     for y in from..rows {
         if steps > 1 && y != from && vp_parse_cost(r,parts,y*w) >= budget { break }
         let side = [0u8;9]
+        let inter = [0u64;4]
         for x in 0u64..w {
             let at = y*w+x
             let pos = VpPos { x, y, w, h: rows }
@@ -143,6 +148,7 @@ priv fn vp_parse_rows(mut r: BoolReader, mut parts: [BoolReader], h: VpHeader, m
             let m = if !boolean(mut r,h.intra_prob)? {
                 vp_intra_modes(mut r,false,p,VpMode {},VpMode {})?
             } else {
+                inter[x>>6] |= 1u64<<(x&63)
                 let top = if y > 0 { vp_expand_mode(work.jobs[at-w],work) } else { VpMode {} }
                 let left = if x > 0 { vp_expand_mode(work.jobs[at-1],work) } else { VpMode {} }
                 let corner = if y > 0 && x > 0 { vp_expand_mode(work.jobs[at-w-1],work) } else { VpMode {} }
@@ -171,6 +177,7 @@ priv fn vp_parse_rows(mut r: BoolReader, mut parts: [BoolReader], h: VpHeader, m
             let bits = mask|(m.mode.to_u32()<<24)|(m.chroma.to_u32()<<27)|(m.reference.to_u32()<<30)
             work.jobs.push(VpJob { bits, extra, res_idx })
         }
+        work.inter.push(inter)
     }
 }
 
@@ -255,8 +262,8 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
     let lanes = std.num.min(22u64,std.tasks.Tasks.width()*2)
     let step = (need+row_span*lanes-1)/(row_span*lanes)*row_span
     let count = (need+step-1)/step
-    let channels = Vec.new_linear<std.sync.Channel<VpBoundary>>()
-    for _ in 1u64..count { channels.push_linear(std.sync.Channel.new<VpBoundary>((w+rows+2+VP_STEP-1)/VP_STEP)) }
+    let channels = Vec.new_linear<std.sync.Channel<Vec<u8>>>()
+    for _ in 1u64..count { channels.push_linear(std.sync.Channel.new<Vec<u8>>((w+rows+2+VP_STEP-1)/VP_STEP)) }
     let edges = channels.view_of()
     let complete = std.sync.Channel.new<VpStrip>(count+2)
     let cache = flat.view_of()
@@ -268,13 +275,24 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
         while off < from+band.len() {
             let plane = if off < luma { 0u64 } else if off < luma+uv_size { 1u64 } else { 2u64 }
             let y = if plane == 0 { off/row_span } else { (off-(plane+3)*uv_size)/(w*64) }
-            for x in 0u64..w {
-                let job = job_view[y*w+x]
-                let reference = vp_job_reference(job)
-                if reference == 0 { continue }
-                let src = if reference == 1 { ref1 } else if reference == 2 { ref2 } else { ref3 }
-                let res = if vp_job_mask(job) != 0 { res_view[job.res_idx.to_u64()][..] } else { [] }
-                vp_inter_plane(mut band,from,src,VpPos { x, y, w, h: rows },plane,vp_expand_mode(job,work),res,vp_job_mask(job),h.version)
+            let bits = work.inter[y]
+            for group in 0u64..(w+63)/64 {
+                let present = bits[group]
+                while present != 0 {
+                    let x = group*64+present.trailing_zeros()
+                    present &= present-1
+                    let job = job_view[y*w+x]
+                    let reference = vp_job_reference(job)
+                    let src = if reference == 1 { ref1 } else if reference == 2 { ref2 } else { ref3 }
+                    let mask = vp_job_mask(job)
+                    let res = if mask != 0 { res_view[job.res_idx.to_u64()][..] } else { [] }
+                    let pos = VpPos { x, y, w, h: rows }
+                    if vp_job_mode(job) == 4 {
+                        vp_inter_plane(mut band,from,src,pos,plane,work.modes[job.extra],res,mask,h.version)
+                    } else {
+                        vp_inter_single(mut band,from,src,pos,plane,work.motion[job.extra],res,mask,h.version)
+                    }
+                }
             }
             off += if plane == 0 { row_span } else { w*64 }
         }
@@ -306,7 +324,8 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
         for x in 0u64..w {
             if strip.colors[x] != 0 { continue }
             flat[strip.start-w+x] = 0
-            for y in 0u64..4 {
+            // Deblocking reads four rows above the edge but changes at most the nearest three.
+            for y in 1u64..4 {
                 let i = (y*w+x)*n
                 copy_motion_row(mut pixels,strip.offset+i,strip.top,i,n)
             }
