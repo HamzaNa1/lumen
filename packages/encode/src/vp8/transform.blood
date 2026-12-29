@@ -114,9 +114,10 @@ priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step:
 }
 
 priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
-    coeff: [i32;16], nonzero: bool) {
+    coeff: [i32;16], last: u8) {
     let residual = [0i16;16]
-    if nonzero { player.vp_idct4_into(coeff,mut residual,0) }
+    if last > 1 { player.vp_idct4_into(coeff,mut residual,0) }
+    else { residual = [((coeff[0]+4)>>3).to_i16();16] }
     for y in 0u64..4 {
         for x in 0u64..4 {
             let v = pred[offset+y*pitch+x].to_i32()+residual[4*y+x].to_i32()
@@ -125,13 +126,33 @@ priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offse
     }
 }
 
+// The DCT amplifies the largest error by at most eight. Each luma DC is the rounded
+// half sum of 16 errors and the second transform halves their signed sums again.
+@overflow(wrap)
+priv fn vp_plane_clear(original: [i16], pred: [i16], luma: bool, steps: VpSteps) -> bool {
+    let limit = if luma { steps.luma.zero_ac } else { std.num.min(steps.uv.zero_dc,steps.uv.zero_ac) }
+    let bound = std.simd.i16x16.splat(((limit-1)/8).to_i16())
+    let zero = std.simd.i16x16.splat(0)
+    let sum = zero
+    for row in 0u64..original.len()/16 {
+        let diff = std.simd.i16x16.load_slice(original,row*16)-std.simd.i16x16.load_slice(pred,row*16)
+        let mag = std.simd.i16x16.max(diff,zero-diff)
+        if std.simd.boolx16.any(mag > bound) { return false }
+        if luma { sum += mag }
+    }
+    if !luma { return true }
+    let total = std.simd.i16x16.reduce_add(sum).to_i32()&65535
+    total == 0 || (total+18)/4 < std.num.min(steps.y2.zero_dc,steps.y2.zero_ac)
+}
+
 priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player.VpPos, plane: u64,
-    steps: VpSteps, mut tokens: VpTokens) {
+    steps: VpSteps, mut tokens: VpTokens, inter: bool = false) {
     let y = plane == 0
     let n = if y { 16u64 } else { 8u64 }
     let stride = pos.w*n
     let base = if y { 0u64 } else { 12+4*plane }
     let start = (pos.y*stride+pos.x)*n + if y { 0u64 } else { (plane+3)*stride*n*pos.h }
+    if inter && vp_plane_clear(original[base*16..base*16+n*n],pred[base*16..base*16+n*n],y,steps) { return }
     let coeff = [[0i32;16];16]
     let dc = [0i32;16]
     for i in 0u64..n*n/16 {
@@ -144,14 +165,15 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
         dc = square4(hadamard(transpose4(hadamard(transpose4(rows4(dc))))))
         for i in 0u64..16 { dc[i] = (dc[i]+1)>>1 }
         vp_quantize(mut dc,mut tokens,24,steps.y2,false)
-        player.vp_walsh(mut dc)
+        if tokens.end[24] != 0 { player.vp_walsh(mut dc) }
     }
     for i in 0u64..n*n/16 {
         if y { coeff[i][0] = dc[i] }
+        if inter && tokens.end[base+i] == 0 && coeff[i][0] == 0 { continue }
         let x = i%(n/4)*4
         let row = i/(n/4)*4
         let offset = base*16+row*n+x
-        vp_store_block(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],tokens.end[base+i] != 0 || coeff[i][0] != 0)
+        vp_store_block(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],tokens.end[base+i])
     }
 }
 
@@ -173,6 +195,6 @@ priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, steps
         let coeff = vp_dct(original,at,16,prediction,16*best,4)
         vp_quantize(mut coeff,mut tokens,block,steps.luma,false)
         let dst = start+block/4*4*stride+block%4*4
-        vp_store_block(mut recon,dst,stride,prediction,16*best,4,coeff,tokens.end[block] != 0)
+        vp_store_block(mut recon,dst,stride,prediction,16*best,4,coeff,tokens.end[block])
     }
 }

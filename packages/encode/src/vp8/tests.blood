@@ -1,5 +1,29 @@
 namespace encode
 
+test "VP8 predicted planes pass the quantizer bound only when every transform vanishes" {
+    let position = player.VpPos { x:0,y:0,w:1,h:1 }
+    let pred = [128i16;384]
+    let pixels = [128i16;384]
+    for q in 0u64..384 {
+        let steps = vp_steps(q)
+        for error in [0i16,1,2,4,8,16,32,64,127] {
+            for i in 0u64..384 {
+                pixels[i] = if (i/4+q)%3 == 0 { 128-error } else { 128+error }
+            }
+            for plane in 0u64..2 {
+                let start = plane*256
+                let end = if plane == 0 { 256u64 } else { 320u64 }
+                if vp_plane_clear(pixels[start..end],pred[start..end],plane == 0,steps) {
+                    let tokens = VpTokens {}
+                    let dst = [0u8;384]
+                    vp_code_plane(pixels,pred,mut dst,position,plane,steps,mut tokens)
+                    assert tokens.mask == 0
+                }
+            }
+        }
+    }
+}
+
 test "VP8 references survive WebM, multiple token partitions, motion, filtering and golden refresh" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?

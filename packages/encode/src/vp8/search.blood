@@ -92,19 +92,18 @@ priv fn vp_search_row(v: Video, data: [u8], last: [u8], golden: [u8], row: u64,
             let seed = if top[col].reference == 1 { top[col].mv[0] } else { player.VpMotion {} }
             let best = vp_match(original,last,golden,pos,lambda,seed)
             let src = if best.reference == 1 { last } else { golden }
-            let encoded = [0u8;384]
             for i in 0u64..3 {
                 let offset = if i == 0 { 0u64 } else { (3+i)*64 }
-                player.vp8_motion(src,pos,i,best.mv,mut encoded[offset..])
+                player.vp8_motion(src,pos,i,best.mv,mut outputs[j].pixels[offset..])
             }
             let pred = [0i16;384]
             for i in 0u64..24 {
-                let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(encoded,i*16))
+                let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(outputs[j].pixels,i*16))
                 std.simd.i16x16.store_slice(vec,mut pred,i*16)
             }
             let tokens = VpTokens {}
             for plane in 0u64..3 {
-                vp_code_plane(original,pred,mut outputs[j].pixels,local,plane,steps,mut tokens)
+                vp_code_plane(original,pred,mut outputs[j].pixels,local,plane,steps,mut tokens,true)
             }
             outputs[j].tokens = move tokens
             outputs[j].best = best
