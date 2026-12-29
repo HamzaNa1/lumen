@@ -1,5 +1,6 @@
 namespace encode
 
+@derive(Copy)
 priv struct CopyLane {
     active: bool = false
     lane: u64 = 0

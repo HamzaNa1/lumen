@@ -1,5 +1,6 @@
 namespace player
 
+@derive(Copy)
 priv struct SubtitleIndex {
     lane: u64 = MAX_TRACKS
     end: u64 = 0

@@ -77,7 +77,7 @@ pub fn probe(size: u64, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> boo
             let n = std.num.min(65536u64,sample.size.to_u64())
             if n == 0 { continue }
             let data = reader.fetch(sample.offset,n,0,load,cancelled)?
-            let _ = try movie.tracks[i].preview(data[..n])
+            movie.tracks[i].preview(data[..n]) ?? ()
         }
     }
     if cancelled() { fail .Limit }

@@ -55,7 +55,7 @@ priv fn flac_metadata(mut m: Movie, data: [u8]) -> bool fails { Error } {
             channels: d.channels, depth: d.depth.to_u64(), rate: d.rate })
     } else if kind == 4 && m.headers && size <= 1048576 {
         if data.len() < end { m.needed = end; return false }
-        let _ = try vorbis_comments(mut m.tracks[0],data[at+4..end])
+        vorbis_comments(mut m.tracks[0],data[at+4..end]) ?? ()
     } else if kind == 3 && m.target > 0.0 {
         if size%18 != 0 { fail .Malformed }
         if data.len() < end { m.needed = end; return false }

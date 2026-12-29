@@ -4,6 +4,7 @@ namespace encode
 priv fn limited(x: i64, white: i64) -> u8 { std.num.clamp(x,16,white).to_u8() }
 
 @inline(always)
+@overflow(trap)
 priv fn color8(data: [u8], at: u64) -> simd<i32,8> {
     let v = data[at..at+8]
     std.simd.i32x8.from_array([v[0].to_i32(),v[1].to_i32(),v[2].to_i32(),v[3].to_i32(),

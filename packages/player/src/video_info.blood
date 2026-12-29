@@ -127,7 +127,7 @@ priv fn video_info(t: Track) -> VideoInfo {
         let last = t.samples[t.samples.len()-1]
         if last.pts > first.pts { v.fps = (t.samples.len()-1).to_f64()/(last.pts-first.pts) }
     }
-    let _ = try codec_info(mut v,t)
+    codec_info(mut v,t) ?? ()
     if t.layout.aspect > 0.0 { v.aspect = t.layout.aspect }
     if t.signal.transfer != 2 { v.transfer = t.signal.transfer }
     if !v.fps.is_finite() || v.fps > 1000.0 { v.fps = 0.0 }

@@ -35,7 +35,10 @@ priv fn vorbis_comments(mut t: Track, bytes: [u8]) fails { Error } {
             if end <= 7 { continue }
             let index = std.num.parse_u64(name[7..end]) ?? { continue }
             if index >= MAX_CHAPTERS { continue }
-            while t.metadata.chapters.len() <= index { t.metadata.chapters.push(Chapter { start:-1,title:"" }) }
+            if index >= t.metadata.chapters.len() {
+                t.metadata.chapters.reserve(index+1-t.metadata.chapters.len())
+                for _ in t.metadata.chapters.len()..index+1 { t.metadata.chapters.push(Chapter { start:-1,title:"" }) }
+            }
             if title { t.metadata.chapters[index].title = part.after.trim() }
             else { t.metadata.chapters[index].start = chapter_time(part.after) ?? -1 }
         }

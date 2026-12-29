@@ -38,7 +38,10 @@ priv fn encode_sound(mut writer: SoundWriter, mut run: stream.SampleRun, chunk: 
         let blocks = if opus { (through+312+959)/960 } else { (through+1023)/1024+2 }
         if blocks < writer.packets || blocks-writer.packets > 400 { fail .Limit }
         let length = (blocks-writer.packets)*stride*2
-        while writer.buffer.len() < length { writer.buffer.push(0.0f32) }
+        if length > writer.buffer.len() {
+            writer.buffer.reserve(length-writer.buffer.len())
+            for _ in writer.buffer.len()..length { writer.buffer.push(0.0f32) }
+        }
     }
     let at = 0u64
     while writer.buffer.len() >= at+need {

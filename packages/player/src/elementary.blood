@@ -25,7 +25,7 @@ priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
     if count > m.size-m.offset { fail .Truncated }
     if m.headers && count <= 4194304 {
         if data.len() < count { m.needed = count; return false }
-        let _ = try id3_chapters(mut m,data[..count])
+        id3_chapters(mut m,data[..count]) ?? ()
     }
     m.offset += count
     m.needed = 8

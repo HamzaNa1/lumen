@@ -57,7 +57,6 @@ priv fn surround(blocks: [Coded], i: u64, col: u64, cols: u64) -> Surround {
     }
 }
 
-@derive(Copy)
 priv struct AvcInput {
     video: Video
     pixels: [u8]

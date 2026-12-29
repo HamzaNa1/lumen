@@ -40,7 +40,6 @@ priv struct VpQuantizer {
     reciprocal: i32
 }
 
-@derive(Copy)
 priv struct VpSteps {
     q: u64
     luma: VpQuantizer

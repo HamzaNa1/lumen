@@ -8,7 +8,6 @@ priv struct Reference {
     height: u64
 }
 
-@derive(Copy)
 priv struct Surround {
     left: Coded
     top: Coded
@@ -102,7 +101,6 @@ priv fn block_sad(a: [i16], b: [i16], from: u64, pitch: u64, w: u64, h: u64) -> 
     if w == 16 { sad16(a,16,b,from,pitch,h) } else { sad8(a,16,b,from,pitch,h) }
 }
 
-@derive(Copy)
 priv struct Search {
     src: [i16]
     ref: Reference
