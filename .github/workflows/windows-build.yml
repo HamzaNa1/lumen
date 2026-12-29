@@ -8,6 +8,10 @@ on:
       tests:
         type: boolean
         default: true
+    outputs:
+      artifact:
+        description: Linked Windows executables and their runtime libraries.
+        value: ${{ jobs.link.outputs.artifact }}
 permissions:
   contents: read
 jobs:
@@ -17,7 +21,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-dependencies
-      - run: sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix zstd
+      - name: Reuse the MinGW packages across pull request builds
+        if: github.event_name == 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lumen-mingw/*.deb
+          key: lumen-mingw-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/workflows/windows-build.yml') }}
+      - run: |
+          mkdir -p "$RUNNER_TEMP/lumen-mingw"
+          sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/lumen-mingw" install -y --no-install-recommends gcc-mingw-w64-x86-64-posix zstd
       - run: out/lumen-build windows
       - if: inputs.tests
         run: out/lumen-build windows-test
@@ -36,6 +48,8 @@ jobs:
     needs: cross
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      artifact: ${{ inputs.artifact }}
     steps:
       - uses: actions/download-artifact@v4
         with:

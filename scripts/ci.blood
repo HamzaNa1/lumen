@@ -1,7 +1,7 @@
 namespace build
 
-priv const JOBS:[str;12] = ["changes","quality","server","chromium","firefox","webkit",
-    "desktop-macos","desktop-windows","desktop-linux","release-compatibility","packaging-server","packaging-desktop"]
+priv const JOBS:[str;13] = ["changes","quality","server","chromium","firefox","webkit",
+    "desktop-macos","windows-build","desktop-windows","desktop-linux","release-compatibility","packaging-server","packaging-desktop"]
 
 priv fn flag(fields:str, key:str) -> bool fails { wire.Error } {
     match wire.text(fields,key) {
@@ -21,7 +21,7 @@ priv fn gate(results:str) fails { wire.Error } {
         let needed = match job {
             "changes" | "quality" => true,
             "server" | "desktop-linux" => tests,
-            "desktop-macos" | "desktop-windows" | "packaging-desktop" => desktop,
+            "desktop-macos" | "windows-build" | "desktop-windows" | "packaging-desktop" => desktop,
             "release-compatibility" => server || desktop,
             _ => server
         }
@@ -143,6 +143,9 @@ test "the required gate rejects incomplete, cancelled, failed and unexpectedly s
     }
     assert (try gate(wire.extend(report,r#""other":{"result":"success"}"#))) is .Err(_)
     assert (try gate(wire.overlay(report,r#"{"firefox":null}"#))) is .Err(_)
+    let skipped_windows = wire.overlay(report,r#"{"windows-build":{"result":"skipped"}}"#)
+    gate(skipped_windows.replace(r#""desktop":"true""#,r#""desktop":"false""#))?
+    assert (try gate(skipped_windows.replace(r#""server":"true""#,r#""server":"false""#))) is .Err(_)
     let docs = report.replace("\"true\"","\"false\"")
     for job in JOBS {
         if job != "changes" && job != "quality" { docs = wire.overlay(docs,"{\"$job\":{\"result\":\"skipped\"}}") }

@@ -93,14 +93,21 @@ jobs:
       project: native
       runner: macos-26
       shards: '[1,2,3]'
-  desktop-windows:
-    name: Desktop / Windows
+  windows-build:
+    name: Windows binaries
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      artifact: windows-checked
+  desktop-windows:
+    name: Desktop / Windows
+    needs: windows-build
     uses: ./.github/workflows/client-e2e.yml
     with:
       project: native
       runner: windows-latest
+      windows-artifact: ${{ needs.windows-build.outputs.artifact }}
       shards: '[1,2,3]'
   desktop-linux:
     name: Desktop / Linux
@@ -127,15 +134,15 @@ jobs:
       product: server
   packaging-desktop:
     name: Desktop packaging
-    needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    needs: windows-build
     uses: ./.github/workflows/packaging.yml
     with:
       product: desktop
+      windows-artifact: ${{ needs.windows-build.outputs.artifact }}
   check:
     name: check
     if: ${{ always() }}
-    needs: [changes, quality, server, chromium, firefox, webkit, desktop-macos, desktop-windows, desktop-linux, release-compatibility, packaging-server, packaging-desktop]
+    needs: [changes, quality, server, chromium, firefox, webkit, desktop-macos, windows-build, desktop-windows, desktop-linux, release-compatibility, packaging-server, packaging-desktop]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
