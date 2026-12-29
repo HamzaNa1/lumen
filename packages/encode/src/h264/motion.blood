@@ -116,9 +116,10 @@ priv struct Search {
 }
 
 @inline(always)
-priv fn half_cached(ref: Reference, x: i64, y: i64, w: u64, h: u64) -> bool {
-    !ref.half.is_empty() && x >= 2 && y >= 2 &&
-        x+w.to_i64()+4 <= ref.width.to_i64() && y+h.to_i64()+4 <= ref.height.to_i64()
+priv fn half_cached(ref: Reference, x: i64, y: i64, w: u64, h: u64, v: Vector) -> bool {
+    !ref.half.is_empty() && x >= 0 && y >= 0 &&
+        x+w.to_i64()+set((v.x&3) == 3).to_i64() <= ref.width.to_i64() &&
+        y+h.to_i64()+set((v.y&3) == 3).to_i64() <= ref.height.to_i64()
 }
 
 @inline
@@ -133,7 +134,7 @@ priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     if cost >= s.score { return }
     if (dx|dy)&3 == 0 {
         cost += block_sad(s.src,s.ref.data,y.to_u64()*s.ref.width+x.to_u64(),s.ref.width,s.w,s.h)
-    } else if half_cached(s.ref,x,y,s.w,s.h) {
+    } else if half_cached(s.ref,x,y,s.w,s.h,v) {
         cost += subpel_sad(s,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64())
     } else {
         let pred = [0i16;256]
@@ -241,7 +242,7 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
             let cols = w/factor
             let rows = h/factor
             let pos = start+py/factor*pitch+px/factor
-            if plane == 0 && (v.x|v.y)&3 != 0 && half_cached(ref,sx,sy,w,h) {
+            if plane == 0 && (v.x|v.y)&3 != 0 && half_cached(ref,sx,sy,w,h,v) {
                 let samples = avc_positions(ref,sx.to_u64(),sy.to_u64(),(v.x&3).to_u64(),(v.y&3).to_u64())
                 for j in 0u64..h {
                     for col in 0u64..w/8 {
@@ -344,18 +345,19 @@ test "cached AVC half samples give the decoder's prediction for every quarter-pi
         let ref = Reference { width:w,height:h,data:data.view_of(),half:half.view_of() }
         for width in [8u64,16] {
             for height in [8u64,16] {
-                for (x,y) in [(2u64,2u64),(31,19),(w-width-4,h-height-4)] {
+                for (x,y) in [(0u64,0u64),(1,1),(31,19),(w-width-1,h-height-1),(w-width,h-height)] {
                     let s = Search { src:data[..256],ref,x,y,w:width,h:height,prediction:Vector {},lambda:1 }
                     for pos in 1u64..16 {
                         let fx = pos%4
                         let fy = pos/4
+                        let mv = Vector { x:fx.to_i16(),y:fy.to_i16() }
+                        if !half_cached(ref,x.to_i64(),y.to_i64(),width,height,mv) { continue }
                         let expected = [0i16;256]
                         player.avc_inter_block(data,w,h,x,y,width,height,fx.to_i16(),fy.to_i16(),false,mut expected)
                         assert subpel_sad(s,x,y,fx,fy) == block_sad(s.src,expected,0,width,width,height)
                         if x+16 <= w && y+16 <= h {
                             let kind = if width == 16 { if height == 16 { P16 } else { P16X8 } }
                                 else if height == 16 { P8X16 } else { P8 }
-                            let mv = Vector { x:fx.to_i16(),y:fy.to_i16() }
                             let pixels = [0i16;384]
                             compensate(ref,x,y,Coded { kind,motion:[mv;4] },mut pixels)
                             for j in 0u64..height {
