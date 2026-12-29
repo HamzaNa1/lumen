@@ -25,9 +25,10 @@ priv fn filter_band(mut recon: [i16], blocks: [Coded], cols: u64, rows: u64) {
         for i in 0u64..cols {
             let index = j*cols+i
             let b = blocks[index]
+            let edges = if (b.kind == SKIP || b.kind == P16) && b.pattern&15 == 0 { 1u64 } else { 4u64 }
             for vertical in [true,false] {
                 let first = if (vertical && i == 0) || (!vertical && j == 0) { 1u64 } else { 0u64 }
-                for k in first..4 {
+                for k in first..edges {
                     let a = if k > 0 { b } else if vertical { blocks[index-1] } else { blocks[index-cols] }
                     let strength = edge_strength(a,b,vertical,k)
                     if strength[0]|strength[1]|strength[2]|strength[3] == 0 { continue }

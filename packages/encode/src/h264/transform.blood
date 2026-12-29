@@ -214,12 +214,30 @@ priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [
     }
 }
 
+// The 4x4 transform rows have absolute sums of 4 and 6. The separate DC transforms
+// accumulate another 4 or 16 blocks with their own normalization.
+@overflow(wrap)
+priv fn residual_zero(original: [i16], pred: [i16], q: Quantizer, luma: bool, separate: bool) -> bool {
+    let dc = if !separate { 16i32 } else if luma { 64i32 } else { 32i32 }
+    let gain = std.num.max(q.factors[0]*dc,std.num.max(q.factors[1]*24,q.factors[2]*36))
+    let bound = std.num.min(255i32,((1i32<<q.shift)-1-q.bias)/gain)
+    let limit = std.simd.i16x16.splat(bound.to_i16())
+    let zero = std.simd.i16x16.splat(0)
+    let n = if luma { 16u64 } else { 4u64 }
+    for i in 0u64..n {
+        let diff = std.simd.i16x16.load_slice(original,i*16)-std.simd.i16x16.load_slice(pred,i*16)
+        if std.simd.boolx16.any(std.simd.i16x16.max(diff,zero-diff) > limit) { return false }
+    }
+    true
+}
+
 priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u64, mut mb: Coded, mut r: Residual) {
     let y = plane == 0
     let n = if y { 16u64 } else { 8u64 }
     let blocks = if y { 16u64 } else { 4u64 }
     let base = if y { 0u64 } else { 12+4*plane }
     let separate = !y || mb.kind == INTRA16
+    if residual_zero(original,pred,q,y,separate) { return }
     let dc = [0i32;16]
     for i in 0u64..blocks {
         let at = (i%(n/4))*4+(i/(n/4))*4*n
@@ -259,4 +277,35 @@ test "AVC 4x4 residuals and both DC transforms invert at the decoder scale" {
     let b = Writer {}
     vlc_block(mut b,tables,[0i16;16],0,0)
     assert b.used == 1 && b.word == 1
+}
+
+test "AVC plane rejection leaves no AC or DC symbols at the quantizer boundary" {
+    let mid = [128i16;256]
+    for qp in 12i64..88 {
+        for plane in 0u64..3 {
+            let luma = plane != 2
+            let separate = plane != 0
+            let scale = std.num.min(qp,51i64)
+            let q = quantizer(if luma { scale } else { player.chroma_qp(scale) },plane == 1,qp-scale)
+            for delta in [0i16,1,2,3,5,7,9,13,16,31,63,127] {
+                let original = [128i16;256]
+                for mode in 0u64..4 {
+                    for j in 0u64..256 {
+                        let col = j%4
+                        let row = j/(if luma { 16u64 } else { 8u64 })%4
+                        let flip = (mode&1 != 0 && col > 1) != (mode&2 != 0 && row > 1)
+                        original[j] = if flip { 128-delta } else { 128+delta }
+                    }
+                    if !residual_zero(original,mid,q,luma,separate) { continue }
+                    let dc = [0i32;16]
+                    let ac = [0i16;16]
+                    assert transform4(original,mid,0,if luma { 16u64 } else { 8u64 },q,separate,mut ac,mut dc[0]) == 0
+                    if separate {
+                        for k in 1u64..16 { dc[k] = dc[0] }
+                        assert dc_transform(mut dc,q,luma,mut ac) == 0
+                    }
+                }
+            }
+        }
+    }
 }
