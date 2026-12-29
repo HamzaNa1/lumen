@@ -70,87 +70,147 @@ priv fn dc_chroma(mut coeff: [i64;8], qp: i64, scale: u8, lossless: bool) {
     coeff[3] = ((b-d)*factor)>>5
 }
 
+@overflow(wrap)
 priv fn inverse4(coeff: [i64;16], qp: i64, list: [u8], dc: bool, lossless: bool, mut out: [i64], start: u64, stride: u64) {
-    let m = [0i64;16]
-    let k = (qp%6).to_u64()
-    for i in 0u64..16 {
-        let p = SCAN4[i].to_u64()
-        if lossless { out[start+p/4*stride+p%4] = coeff[i] }
-        else if dc && i == 0 { m[0] = coeff[0] }
-        else { m[p] = (((coeff[i]*Q4[k][(p&1)+((p>>2)&1)]*list[i].to_i64())<<(qp/6))+8)>>4 }
+    if lossless {
+        for i in 0u64..16 {
+            let p = SCAN4[i].to_u64()
+            out[start+(p>>2)*stride+(p&3)] = coeff[i]
+        }
+        return
     }
-    if lossless { return }
+    let m = [0i32;16]
+    let k = (qp%6).to_u64()
+    let shift = (qp/6).to_i32()
+    let any_ac = false
+    for i in 0u64..16 {
+        let v = coeff[i]
+        if v == 0 { continue }
+        let p = SCAN4[i].to_u64()
+        if p != 0 { any_ac = true }
+        m[p] = if dc && i == 0 { v.to_i32() }
+        else { ((((v*Q4[k][(p&1)+((p>>2)&1)]*list[i].to_i64())<<shift.to_i64())+8)>>4).to_i32() }
+    }
+    if !any_ac {
+        let v = ((m[0]+32)>>6).to_i64()
+        if v != 0 {
+            for r in 0u64..4 {
+                let row = start+r*stride
+                out[row] = v; out[row+1] = v; out[row+2] = v; out[row+3] = v
+            }
+        }
+        return
+    }
     for i in 0u64..4 {
         let o = i*4
-        let a = m[o]+m[o+2]
-        let b = m[o]-m[o+2]
-        let c = (m[o+1]>>1)-m[o+3]
-        let d = m[o+1]+(m[o+3]>>1)
+        let m0 = m[o]; let m1 = m[o+1]; let m2 = m[o+2]; let m3 = m[o+3]
+        let a = m0+m2
+        let b = m0-m2
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
         m[o] = a+d
         m[o+1] = b+c
         m[o+2] = b-c
         m[o+3] = a-d
     }
     for i in 0u64..4 {
-        let a = m[i]+m[i+8]+32
-        let b = m[i]-m[i+8]+32
-        let c = (m[i+4]>>1)-m[i+12]
-        let d = m[i+4]+(m[i+12]>>1)
-        out[start+i] = (a+d)>>6
-        out[start+i+stride] = (b+c)>>6
-        out[start+i+2*stride] = (b-c)>>6
-        out[start+i+3*stride] = (a-d)>>6
+        let m0 = m[i]; let m1 = m[i+4]; let m2 = m[i+8]; let m3 = m[i+12]
+        let a = m0+m2+32
+        let b = m0-m2+32
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        out[start+i] = ((a+d)>>6).to_i64()
+        out[start+i+stride] = ((b+c)>>6).to_i64()
+        out[start+i+2*stride] = ((b-c)>>6).to_i64()
+        out[start+i+3*stride] = ((a-d)>>6).to_i64()
     }
 }
 
+priv const Q8_SCALE: [u8;16] = [0,3,4,3,3,1,5,1,4,5,2,5,3,1,5,1]
+
+@overflow(wrap)
 priv fn inverse8(coeff: [i64;64], qp: i64, list: [u8], lossless: bool, mut out: [i64], start: u64) {
-    let m = [0i64;64]
-    let scale: [u8;16] = [0,3,4,3,3,1,5,1,4,5,2,5,3,1,5,1]
+    if lossless {
+        for i in 0u64..64 {
+            let p = SCAN8[i].to_u64()
+            out[start+(p>>3)*16+(p&7)] = coeff[i]
+        }
+        return
+    }
+    let m = [0i32;64]
     let k = (qp%6).to_u64()
+    let shift = qp/6
+    let any_ac = false
     for i in 0u64..64 {
+        let c = coeff[i]
+        if c == 0 { continue }
         let p = SCAN8[i].to_u64()
-        if lossless { out[start+p/8*16+p%8] = coeff[i] }
-        else {
-            let v = Q8[k][scale[(p%4)+((p/8)%4)*4]]
-            m[p] = (((coeff[i]*v*list[i].to_i64())<<(qp/6))+32)>>6
-        }
+        if p != 0 { any_ac = true }
+        let v = Q8[k][Q8_SCALE[(p&3)+(((p>>3)&3)<<2)]]
+        m[p] = ((((c*v*list[i].to_i64())<<shift)+32)>>6).to_i32()
     }
-    if lossless { return }
-    for pass in 0u64..2 {
-        let d = if pass == 0 { 1u64 } else { 8u64 }
-        for i in 0u64..8 {
-            let p = if pass == 0 { i*8 } else { i }
-            let x1 = m[p+d]
-            let x3 = m[p+3*d]
-            let x5 = m[p+5*d]
-            let x7 = m[p+7*d]
-            let e0 = m[p]+m[p+4*d]
-            let e1 = -x3+x5-x7-(x7>>1)
-            let e2 = m[p]-m[p+4*d]
-            let e3 = x1+x7-x3-(x3>>1)
-            let e4 = (m[p+2*d]>>1)-m[p+6*d]
-            let e5 = -x1+x7+x5+(x5>>1)
-            let e6 = m[p+2*d]+(m[p+6*d]>>1)
-            let e7 = x3+x5+x1+(x1>>1)
-            let f0 = e0+e6
-            let f1 = e1+(e7>>2)
-            let f2 = e2+e4
-            let f3 = e3+(e5>>2)
-            let f4 = e2-e4
-            let f5 = (e3>>2)-e5
-            let f6 = e0-e6
-            let f7 = e7-(e1>>2)
-            m[p] = f0+f7
-            m[p+d] = f2+f5
-            m[p+2*d] = f4+f3
-            m[p+3*d] = f6+f1
-            m[p+4*d] = f6-f1
-            m[p+5*d] = f4-f3
-            m[p+6*d] = f2-f5
-            m[p+7*d] = f0-f7
+    if !any_ac {
+        let v = ((m[0]+32)>>6).to_i64()
+        if v != 0 {
+            for r in 0u64..8 {
+                let row = start+r*16
+                for c in 0u64..8 { out[row+c] = v }
+            }
         }
+        return
     }
-    for i in 0u64..64 { out[start+i/8*16+i%8] = (m[i]+32)>>6 }
+    for i in 0u64..8 {
+        let p = i*8
+        let m0 = m[p]; let m1 = m[p+1]; let m2 = m[p+2]; let m3 = m[p+3]
+        let m4 = m[p+4]; let m5 = m[p+5]; let m6 = m[p+6]; let m7 = m[p+7]
+        if (m0|m1|m2|m3|m4|m5|m6|m7) == 0 { continue }
+        let e0 = m0+m4
+        let e1 = -m3+m5-m7-(m7>>1)
+        let e2 = m0-m4
+        let e3 = m1+m7-m3-(m3>>1)
+        let e4 = (m2>>1)-m6
+        let e5 = -m1+m7+m5+(m5>>1)
+        let e6 = m2+(m6>>1)
+        let e7 = m3+m5+m1+(m1>>1)
+        let f0 = e0+e6
+        let f1 = e1+(e7>>2)
+        let f2 = e2+e4
+        let f3 = e3+(e5>>2)
+        let f4 = e2-e4
+        let f5 = (e3>>2)-e5
+        let f6 = e0-e6
+        let f7 = e7-(e1>>2)
+        m[p] = f0+f7; m[p+1] = f2+f5; m[p+2] = f4+f3; m[p+3] = f6+f1
+        m[p+4] = f6-f1; m[p+5] = f4-f3; m[p+6] = f2-f5; m[p+7] = f0-f7
+    }
+    for i in 0u64..8 {
+        let m0 = m[i]; let m1 = m[i+8]; let m2 = m[i+16]; let m3 = m[i+24]
+        let m4 = m[i+32]; let m5 = m[i+40]; let m6 = m[i+48]; let m7 = m[i+56]
+        let e0 = m0+m4
+        let e1 = -m3+m5-m7-(m7>>1)
+        let e2 = m0-m4
+        let e3 = m1+m7-m3-(m3>>1)
+        let e4 = (m2>>1)-m6
+        let e5 = -m1+m7+m5+(m5>>1)
+        let e6 = m2+(m6>>1)
+        let e7 = m3+m5+m1+(m1>>1)
+        let f0 = e0+e6
+        let f1 = e1+(e7>>2)
+        let f2 = e2+e4
+        let f3 = e3+(e5>>2)
+        let f4 = e2-e4
+        let f5 = (e3>>2)-e5
+        let f6 = e0-e6
+        let f7 = e7-(e1>>2)
+        out[start+i] = ((f0+f7+32)>>6).to_i64()
+        out[start+16+i] = ((f2+f5+32)>>6).to_i64()
+        out[start+32+i] = ((f4+f3+32)>>6).to_i64()
+        out[start+48+i] = ((f6+f1+32)>>6).to_i64()
+        out[start+64+i] = ((f6-f1+32)>>6).to_i64()
+        out[start+80+i] = ((f4-f3+32)>>6).to_i64()
+        out[start+96+i] = ((f2-f5+32)>>6).to_i64()
+        out[start+112+i] = ((f0-f7+32)>>6).to_i64()
+    }
 }
 
 // H.264 tables 8-13, 8-14 and 9-43. Convert field order to the scan order of the scaling matrices.
@@ -173,4 +233,132 @@ priv const SIG8_FIELD: [u8;63] = [
 priv fn avc_scan4(mut coeff: [i64;16]) {
     let scanned = coeff
     for i in 0u64..16 { coeff[AVC_FIELD4[i]] = scanned[i] }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc: bool, mut out: [i16], start: u64, stride: u64) {
+    let m = [0i32;16]
+    let k = (qp%6).to_u64()
+    let shift = qp/6
+    let any_ac = false
+    if dc && dc_val != 0 { m[0] = dc_val.to_i32() }
+    for entry in coeffs {
+        let (i,v) = avc_unpack(entry)
+        let p = SCAN4[i].to_u64()
+        if p != 0 { any_ac = true }
+        m[p] = if dc && i == 0 { v.to_i32() }
+        else { ((((v*Q4[k][(p&1)+((p>>2)&1)]*list[i].to_i64())<<shift)+8)>>4).to_i32() }
+    }
+    if !any_ac {
+        let v = std.num.clamp(((m[0]+32)>>6).to_i64(),-16383,16383).to_i16()
+        if v != 0 {
+            for r in 0u64..4 {
+                let row = start+r*stride
+                out[row] = v; out[row+1] = v; out[row+2] = v; out[row+3] = v
+            }
+        }
+        return
+    }
+    for i in 0u64..4 {
+        let o = i*4
+        let m0 = m[o]; let m1 = m[o+1]; let m2 = m[o+2]; let m3 = m[o+3]
+        let a = m0+m2
+        let b = m0-m2
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        m[o] = a+d
+        m[o+1] = b+c
+        m[o+2] = b-c
+        m[o+3] = a-d
+    }
+    for i in 0u64..4 {
+        let m0 = m[i]; let m1 = m[i+4]; let m2 = m[i+8]; let m3 = m[i+12]
+        let a = m0+m2+32
+        let b = m0-m2+32
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        out[start+i] = std.num.clamp(((a+d)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+i+stride] = std.num.clamp(((b+c)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+i+2*stride] = std.num.clamp(((b-c)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+i+3*stride] = std.num.clamp(((a-d)>>6).to_i64(),-16383,16383).to_i16()
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [i16], start: u64) {
+    let m = [0i32;64]
+    let k = (qp%6).to_u64()
+    let shift = qp/6
+    let any_ac = false
+    for entry in coeffs {
+        let (i,c) = avc_unpack(entry)
+        let p = SCAN8[i].to_u64()
+        if p != 0 { any_ac = true }
+        let v = Q8[k][Q8_SCALE[(p&3)+(((p>>3)&3)<<2)]]
+        m[p] = ((((c*v*list[i].to_i64())<<shift)+32)>>6).to_i32()
+    }
+    if !any_ac {
+        let v = std.num.clamp(((m[0]+32)>>6).to_i64(),-16383,16383).to_i16()
+        if v != 0 {
+            for r in 0u64..8 {
+                let row = start+r*16
+                for c in 0u64..8 { out[row+c] = v }
+            }
+        }
+        return
+    }
+    for i in 0u64..8 {
+        let p = i*8
+        let m0 = m[p]; let m1 = m[p+1]; let m2 = m[p+2]; let m3 = m[p+3]
+        let m4 = m[p+4]; let m5 = m[p+5]; let m6 = m[p+6]; let m7 = m[p+7]
+        if (m0|m1|m2|m3|m4|m5|m6|m7) == 0 { continue }
+        let e0 = m0+m4
+        let e1 = -m3+m5-m7-(m7>>1)
+        let e2 = m0-m4
+        let e3 = m1+m7-m3-(m3>>1)
+        let e4 = (m2>>1)-m6
+        let e5 = -m1+m7+m5+(m5>>1)
+        let e6 = m2+(m6>>1)
+        let e7 = m3+m5+m1+(m1>>1)
+        let f0 = e0+e6
+        let f1 = e1+(e7>>2)
+        let f2 = e2+e4
+        let f3 = e3+(e5>>2)
+        let f4 = e2-e4
+        let f5 = (e3>>2)-e5
+        let f6 = e0-e6
+        let f7 = e7-(e1>>2)
+        m[p] = f0+f7; m[p+1] = f2+f5; m[p+2] = f4+f3; m[p+3] = f6+f1
+        m[p+4] = f6-f1; m[p+5] = f4-f3; m[p+6] = f2-f5; m[p+7] = f0-f7
+    }
+    for i in 0u64..8 {
+        let m0 = m[i]; let m1 = m[i+8]; let m2 = m[i+16]; let m3 = m[i+24]
+        let m4 = m[i+32]; let m5 = m[i+40]; let m6 = m[i+48]; let m7 = m[i+56]
+        let e0 = m0+m4
+        let e1 = -m3+m5-m7-(m7>>1)
+        let e2 = m0-m4
+        let e3 = m1+m7-m3-(m3>>1)
+        let e4 = (m2>>1)-m6
+        let e5 = -m1+m7+m5+(m5>>1)
+        let e6 = m2+(m6>>1)
+        let e7 = m3+m5+m1+(m1>>1)
+        let f0 = e0+e6
+        let f1 = e1+(e7>>2)
+        let f2 = e2+e4
+        let f3 = e3+(e5>>2)
+        let f4 = e2-e4
+        let f5 = (e3>>2)-e5
+        let f6 = e0-e6
+        let f7 = e7-(e1>>2)
+        out[start+i] = std.num.clamp(((f0+f7+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+16+i] = std.num.clamp(((f2+f5+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+32+i] = std.num.clamp(((f4+f3+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+48+i] = std.num.clamp(((f6+f1+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+64+i] = std.num.clamp(((f6-f1+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+80+i] = std.num.clamp(((f4-f3+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+96+i] = std.num.clamp(((f2-f5+32)>>6).to_i64(),-16383,16383).to_i16()
+        out[start+112+i] = std.num.clamp(((f0-f7+32)>>6).to_i64(),-16383,16383).to_i16()
+    }
 }

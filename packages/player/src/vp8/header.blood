@@ -1,34 +1,104 @@
 namespace player
 
 priv struct BoolReader {
-    bits: Bits
-    range: i64 = 255
-    value: i64 = 0
+    data: [u8]
+    pos: u64 = 0
+    range: u64 = 255
+    value: u64 = 0
+    count: i64 = -8
+}
+
+@derive(Copy)
+priv struct BoolCursor {
+    range: u64 = 0
+    value: u64 = 0
+    pos: u64 = 0
+    count: i64 = 0
+}
+
+priv fn bool_cursor(r: BoolReader) -> BoolCursor {
+    BoolCursor { range: r.range, value: r.value, pos: r.pos, count: r.count }
+}
+
+priv fn bool_resume(mut r: BoolReader, c: BoolCursor) {
+    r.range = c.range
+    r.value = c.value
+    r.pos = c.pos
+    r.count = c.count
+}
+
+@overflow(wrap)
+priv fn vp_refill(mut r: BoolReader) {
+    if r.count <= 24 && r.pos+4 <= r.data.len() {
+        let w = std.bytes.load_u32_be(r.data,r.pos).to_u64()
+        r.value |= w << (24-r.count).to_u64()
+        r.count += 32
+        r.pos += 4
+        return
+    }
+    while r.count <= 48 && r.pos < r.data.len() {
+        r.value |= r.data[r.pos].to_u64() << (48-r.count).to_u64()
+        r.count += 8
+        r.pos += 1
+    }
 }
 
 priv fn vp_reader(data: [u8]) -> BoolReader fails { Error } {
     if data.is_empty() { fail .Truncated }
-    BoolReader { bits: Bits { data, pos: 8 }, value: data[0].to_i64() }
+    let r = BoolReader { data }
+    vp_refill(mut r)
+    r
 }
 
-@inline
+// The VP8 and VP9 boolean decoders normalize each nonempty subrange to 128..255.
+priv const VP_SHIFT: [u8;256] = [
+    8,7,6,6,5,5,5,5,4,4,4,4,4,4,4,4,
+    3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,3,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+]
+
+@inline(always)
+@overflow(wrap)
 priv fn boolean(mut r: BoolReader, prob: u8) -> bool fails { Error } {
-    let split = 1+(((r.range-1)*prob.to_i64())>>8)
-    let one = r.value >= split
-    if one { r.range -= split; r.value -= split }
-    else { r.range = split }
-    while r.range < 128 {
-        r.range *= 2
-        r.value *= 2
-        if r.bits.pos < r.bits.data.len()*8 { r.value += bit(mut r.bits)? }
-        else {
-            if r.bits.pos >= r.bits.data.len()*8+8 { fail .Truncated }
-            r.bits.pos += 1
-        }
+    let split = 1u64+(((r.range-1u64)*prob.to_u64())>>8)
+    let big = split << 56
+    let one = (r.value>>56) >= split
+    if one {
+        r.range -= split
+        r.value -= big
+    } else {
+        r.range = split
+    }
+    let shift = VP_SHIFT[r.range].to_u64()
+    r.range <<= shift
+    r.value <<= shift
+    r.count -= shift.to_i64()
+    if r.count < 8 {
+        if r.pos+4 <= r.data.len() {
+            r.value |= std.bytes.load_u32_be(r.data,r.pos).to_u64()<<(24-r.count).to_u64()
+            r.count += 32
+            r.pos += 4
+        } else if r.pos < r.data.len() { vp_refill(mut r) }
+        else if r.count < -8 { fail .Truncated }
     }
     one
 }
 
+@inline
+@overflow(wrap)
 priv fn literal(mut r: BoolReader, n: u64) -> u64 fails { Error } {
     let value = 0u64
     for _ in 0u64..n { value = (value<<1)+if boolean(mut r,128)? { 1u64 } else { 0u64 } }
@@ -56,6 +126,7 @@ priv struct VpConfig {
     seg: Vec<u8> = []
 }
 
+@derive(Copy)
 priv struct VpHeader {
     key: bool
     visible: bool
@@ -154,4 +225,89 @@ priv fn vp_partitions(data: [u8], count: u64) -> Vec<BoolReader> fails { Error }
         pos = end
     }
     parts
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_sign(mut r: BoolReader) -> bool fails { Error } {
+    let split = (r.range+1)>>1
+    let negative = r.value >= split<<56
+    let rem = if negative { r.range-split } else { split }
+    let shift = if rem < 128 { 1u64 } else { 0u64 }
+    r.range = rem<<shift
+    r.value = (r.value-(if negative { split<<56 } else { 0u64 }))<<shift
+    vp_consume_sign(mut r,shift)?
+    negative
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_consume_sign(mut r: BoolReader, bits: u64) fails { Error } {
+    r.count -= bits.to_i64()
+    if r.count < 8 {
+        if r.pos < r.data.len() { vp_refill(mut r) }
+        else if r.count < -8 { fail .Truncated }
+    }
+}
+
+priv const VP_LARGE: u64 = 2
+priv const VP_NEG_ONE: u64 = 3
+priv const VP_STOP: u64 = 11
+
+// VP8 and VP9 share the first three decisions and the sign of a unit coefficient.
+// The two codecs use different probability trees for magnitudes above one.
+@inline(always)
+@overflow(wrap)
+priv fn vp_short_token(mut r: BoolReader, probs: [u8], offset: u64, eob: bool) -> u64 fails { Error } {
+    if r.count < 21 && r.pos < r.data.len() { vp_refill(mut r) }
+    let range = r.range
+    let value = r.value
+    let s0 = 0u64
+    if eob {
+        let end = 1+(((range-1)*probs[offset].to_u64())>>8)
+        if (value>>56) < end {
+            let bits = (end.to_u32().leading_zeros()-24).to_u64()
+            r.range = end<<bits
+            r.value = value<<bits
+            r.count -= bits.to_i64()
+            if r.count < -8 { fail .Truncated }
+            return VP_STOP
+        }
+        let tail = range-end
+        s0 = VP_SHIFT[tail].to_u64()
+        range = tail<<s0
+        value = (value-(end<<56))<<s0
+    }
+    let zero = 1+(((range-1)*probs[offset+1].to_u64())>>8)
+    let nz = (value>>56) >= zero
+    let width = if nz { range-zero } else { zero }
+    let s1 = VP_SHIFT[width].to_u64()
+    let range1 = width<<s1
+    let value1 = (value-(if nz { zero<<56 } else { 0u64 }))<<s1
+    r.count -= (s0+s1).to_i64()
+    if nz {
+        let one = 1+(((range1-1)*probs[offset+2].to_u64())>>8)
+        if (value1>>56) < one {
+            let shift = VP_SHIFT[one].to_u64()
+            // The sign bisects the normalized interval. Only an unshifted odd width rounds up.
+            let odd = one&(one>>7)
+            let middle = one+odd
+            let neg = (value1>>55) >= middle
+            r.range = if neg { (one<<shift)-odd } else { (one<<shift)+odd }
+            r.value = (value1-(if neg { middle<<55 } else { 0u64 }))<<(shift+1)
+            vp_consume_sign(mut r,shift+1)?
+            return if neg { VP_NEG_ONE } else { 1u64 }
+        }
+        let size = range1-one
+        let shift = VP_SHIFT[size].to_u64()
+        r.range = size<<shift
+        r.value = (value1-(one<<56))<<shift
+        r.count -= shift.to_i64()
+        if r.count < -8 { fail .Truncated }
+        return VP_LARGE
+    }
+    if r.count < -8 { fail .Truncated }
+    r.range = range1
+    r.value = value1
+    0
 }

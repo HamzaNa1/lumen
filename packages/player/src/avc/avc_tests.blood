@@ -43,8 +43,9 @@ test "intra pictures reconstruct the H.264 image and lossless color bars" {
             let m = index(data)?
             let t = m.tracks[0]
             let c = Avc.new(t.config)?
+            let queued: Vec<QueuedFrame> = []
             let sample = t.samples[0]
-            let pic = access_unit(mut c,data[sample.offset..sample.offset+sample.size.to_u64()])?
+            let pic = access_unit(mut c,mut queued,data[sample.offset..sample.offset+sample.size.to_u64()])?
             if name == "sdr-colors" {
                 assert pic.yuv[0] == 235
                 assert pic.yuv[640*120] == 16
@@ -72,13 +73,14 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
             0x344e243f,0x1cfddf45,0xf09e9a12,0xbca87318,0xf8853644,0x34721850
         ]
         let dec = Avc.new(track.config)?
+        let queued: Vec<QueuedFrame> = []
         let sums: Vec<u32> = []
         for s in track.samples {
-            let pic = access_unit(mut dec,data[s.offset..s.offset+s.size.to_u64()])?
+            let pic = access_unit(mut dec,mut queued,data[s.offset..s.offset+s.size.to_u64()])?
             let plane: Vec<u8> = []
             for v in pic.yuv { plane.push(v.to_u8()) }
             sums.push(std.hash.crc32(plane))
-            store_reference(mut dec,move pic)
+            store_reference(mut dec,mut queued,move pic)
         }
         assert sums.len() == 24
         assert track.decode_index(1) != 1
@@ -98,6 +100,7 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
             let m = index(data)?
             let t = m.tracks[0]
             let d = Avc.new(t.config)?
+            let queued: Vec<QueuedFrame> = []
             let sps = d.config.sps
             let sx = if formats[k] == 444 { 0u64 } else { 1u64 }
             let sy = if formats[k] == 422 || formats[k] == 444 { 0u64 } else { 1u64 }
@@ -117,7 +120,7 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
             for i in 0u64..order.len() { order[t.decode_index(i)] = i }
             for i in 0u64..t.samples.len() {
                 let s = t.samples[i]
-                let pic = access_unit(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let pic = access_unit(mut d,mut queued,data[s.offset..s.offset+s.size.to_u64()])?
                 let pos = order[i]*size
                 for plane in 0u64..3 {
                     let x = if plane == 0 { 0u64 } else { sx }
@@ -132,13 +135,95 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                         }
                     }
                 }
-                store_reference(mut d,move pic)
+                store_reference(mut d,mut queued,move pic)
             }
             assert std.hash.crc32(image) == checksums[k]
+            if names[k] == "avc-batch" {
+                let player = Playback.open_deferred(index(data)?,Selection {})?
+                let renderer = VideoRenderer.new()
+                let rgb = RgbBuffer {}
+                for j in 0u64..t.samples.len() {
+                    let chunk = present(mut player,data)?
+                    let samples = chunk.frame.source.samples.view_of()
+                    assert samples.len() == size
+                    for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    let buffer = std.mem.replace(mut rgb,RgbBuffer {})
+                    let spent = renderer.render_reusing(mut chunk.frame,0,0,move buffer)
+                    player.recycle_samples(move spent)
+                    rgb = chunk.frame.take_rgb()
+                }
+            }
             let decoder = Avc.new(t.config)?
             let first = t.samples[0]
             let frame = decoder.decode(data[first.offset..first.offset+first.size.to_u64()],true)?
             assert frame.width == t.width && frame.height == t.height && frame.chroma == formats[k]
         }
+    }
+}
+
+test "AVC vertical prediction reads the correct column within and across worker strips" {
+    let above = [0i16;32]
+    for x in 0u64..16 { above[16+x] = (700+x).to_i16() }
+    above[16] = 900
+    let p = Pps { depth: 10 }
+    for n in [4u64,8,16] {
+        let meta = AvcMetadata {}
+        avc_save_mb(mut meta,Mb {})
+        avc_save_mb(mut meta,Mb { intra: true, large: n == 16, transform8: n == 8,
+            mode: 0, modes: [0u8;16], neighbors: [false,true,false,false] })
+        let pixels = [0i16;1024]
+        avc_intra_row(mut pixels,meta,[],0,16,32,0,0,1,1,p,above)?
+        avc_intra_row(mut pixels,meta,[],0,16,32,0,512,1,1,p,[])?
+        if n == 8 {
+            assert pixels[16] == 850 && pixels[17] == 751
+        } else {
+            for i in 0u64..pixels.len() { assert pixels[i] == above[i%32] }
+        }
+        meta.items[2].neighbors[1] = false
+        assert (try avc_intra_row(mut pixels,meta,[],0,16,32,0,0,1,1,p,above)) is .Err(.Video)
+        if n == 8 { continue }
+        meta.items[2].neighbors[1] = true
+        meta.items[2].luma_count = 1
+        if n == 16 { meta.items[2].dc[0] = 1 } else { meta.items[2].nz[0] = 1 }
+        avc_intra_row(mut pixels,meta,[avc_coeff(0,32)],0,16,32,0,0,1,1,p,above)?
+        assert pixels[16] == (if n == 16 { 905 } else { 920 })
+    }
+}
+
+test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
+    let data: [u8;1] = [0]
+    let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }
+    for range in 256i64..512 {
+        let scalar = Entropy { b: Bits { data }, cabac: true, range, avail: 16 }
+        scalar.state[11] = 125
+        let initial = scalar.state
+        for _ in 0u64..8 {
+            assert bin(mut scalar,11)? == 1
+            assert !terminate(mut scalar)?
+        }
+        let used = 16-scalar.avail
+        let end = scalar.range<<(48-used.to_i64())
+        for offset in [end-1,end] {
+            for avail in [0u64,used] {
+                let c = Entropy { b: Bits { data }, cabac: true, range, avail, offset, state: initial }
+                if offset < end && avail == used {
+                    assert avc_skip_eight(mut c,meta,1)
+                    assert c.range == scalar.range && c.offset == offset<<used.to_i64()
+                    assert c.avail == 0 && c.state == scalar.state
+                } else {
+                    assert !avc_skip_eight(mut c,meta,1)
+                    assert c.range == range && c.offset == offset && c.avail == avail && c.state == initial
+                }
+            }
+        }
+    }
+    let c = Entropy { b: Bits { data }, cabac: true, avail: 16 }
+    c.state[11] = 123
+    assert !avc_skip_eight(mut c,meta,1)
+    c.state[11] = 125
+    for i in 1u64..9 {
+        meta.ids[i] = 3
+        assert !avc_skip_eight(mut c,meta,1)
+        meta.ids[i] = 2
     }
 }

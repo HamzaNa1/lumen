@@ -17,7 +17,7 @@ priv struct JpegImage {
     count: u64 = 0
     columns: u64 = 0
     rows: u64 = 0
-    pixels: Vec<i16> = []
+    pixels: Vec<u8> = []
     progressive: bool = false
     coefficients: Vec<i16> = []
     restart: u64 = 0
@@ -74,7 +74,7 @@ priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Er
         size += stride*rows
     }
     if size > 50331648 { fail .Limit }
-    p.pixels = Vec.filled(size,0i16)
+    p.pixels = Vec.filled(size,0u8)
     p.count = n
     p.progressive = progressive
     if progressive { p.coefficients = Vec.filled(size,0i16) }
@@ -96,17 +96,22 @@ priv fn jpeg_matrices(mut p: JpegImage, d: [u8]) fails { Error } {
     }
 }
 
-priv fn jpeg_put(mut pixels: [i16], plane: VideoPlane, x: u64, y: u64, mut block: [i64], ac: bool) {
+@overflow(wrap)
+priv fn jpeg_put(mut pixels: [u8], plane: VideoPlane, x: u64, y: u64, mut block: [i64], ac: bool) {
     let start = plane.offset+8*(y*plane.stride+x)
     if ac {
         idct8(mut block)
         for j in 0u64..8 {
-            for i in 0u64..8 { pixels[start+j*plane.stride+i] = clip8(128+block[8*j+i]).to_i16() }
+            let row = start+j*plane.stride
+            let b = 8*j
+            for i in 0u64..8 { pixels[row+i] = clip8(128+block[b+i]) }
         }
     } else {
-        let value = clip8(128+((block[0]+4)>>3)).to_i16()
-        let row = std.simd.i16x8.splat(value)
-        for j in 0u64..8 { std.simd.i16x8.store_slice(row,mut pixels,start+j*plane.stride) }
+        let value = clip8(128+((block[0]+4)>>3))
+        for j in 0u64..8 {
+            let row = start+j*plane.stride
+            for i in 0u64..8 { pixels[row+i] = value }
+        }
     }
 }
 
@@ -129,7 +134,7 @@ priv fn jpeg_reconstruct(mut p: JpegImage) {
     }
 }
 
-priv fn jpeg_frame(mut colors: ColorOutput, p: JpegImage) -> Frame {
+priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
     let signal = video_signal(colors.container,1,13,if p.rgb { 0 } else { 6 },true)
     if p.count == 1 {
         prepare_colors(mut colors,signal)
@@ -147,6 +152,11 @@ priv fn jpeg_frame(mut colors: ColorOutput, p: JpegImage) -> Frame {
             primaries: signal.primaries, transfer: signal.transfer }
     }
     chroma_site(mut signal,1)
-    if p.rgb { return planar_frame(mut colors,signal,p.pixels,[p.planes[1],p.planes[2],p.planes[0]],8,1.0) }
-    planar_frame(mut colors,signal,p.pixels,p.planes,8,1.0)
+    if p.rgb { return scalar_frame(mut colors,signal,p.pixels,[],[p.planes[1],p.planes[2],p.planes[0]],8,1.0,false) }
+    let y = p.planes[0]
+    let u = p.planes[1]
+    if u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset == y.rows*y.stride {
+        return output420_owned_bytes(mut colors,signal,move p.pixels,y.stride,y.rows,0,0,y.width,y.height)
+    }
+    scalar_frame(mut colors,signal,p.pixels,[],p.planes,8,1.0,false)
 }

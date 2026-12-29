@@ -1,5 +1,126 @@
 namespace player
 
+test "VP8 and VP9 normalize both sides of every boolean split" {
+    let source = [0u8;1]
+    for prob in 0u64..256 {
+        let split = 1+((254*prob)>>8)
+        for high in [false,true] {
+            let width = if high { 255-split } else { split }
+            let shift = width.to_u8().leading_zeros().to_u64()
+            let code = if high { split<<56 } else { (split<<56)-1 }
+            let r = BoolReader { data: source, value: code, count: 16 }
+            assert boolean(mut r,prob.to_u8())? == high
+            assert r.range == width<<shift && r.count == 16-shift.to_i64()
+            let rest = if high { 0u64 } else { code }
+            assert r.value == rest<<shift
+        }
+        // Put the arithmetic code immediately below and at the sign threshold for a unit coefficient.
+        let one = 1+((253*prob)>>8)
+        let shift = one.to_u8().leading_zeros().to_u64()
+        let middle = (((one<<shift)+1)>>1)<<(56-shift)
+        for negative in [false,true] {
+            let code = (1u64<<56)+middle-(if negative { 0u64 } else { 1u64 })
+            let plain = BoolReader { data: source, value: code, count: 40 }
+            let packed = BoolReader { data: source, value: code, count: 40 }
+            assert boolean(mut plain,0)?
+            assert !boolean(mut plain,prob.to_u8())?
+            assert vp_sign(mut plain)? == negative
+            let token = vp_short_token(mut packed,[0u8,0,prob.to_u8()],0,false)?
+            assert token == (if negative { VP_NEG_ONE } else { 1u64 })
+            assert packed.range == plain.range && packed.value == plain.value && packed.count == plain.count
+        }
+    }
+}
+
+test "VP8 motion interpolation matches scalar blocks at every fractional offset" {
+    let source = [0u8;1024]
+    for i in 0u64..source.len() { source[i] = ((i*73+i*i/13)&255).to_u8() }
+    for phase in 0u64..64 {
+        let mv = VpMotion { x: (phase&7).to_i32(), y: (phase>>3).to_i32() }
+        for n in [8u64,16] {
+            let actual = [77u8;288]
+            let expected = actual
+            vp_mc_block(mut actual,1,18,source,0,32,32,8,8,n,n,mv,false)
+            for block in 0u64..n*n/16 {
+                let x = 4*(block%(n/4))
+                let y = 4*(block/(n/4))
+                vp_mc_block(mut expected,1+y*18+x,18,source,0,32,32,8+x.to_i64(),8+y.to_i64(),4,4,mv,false)
+            }
+            assert actual == expected
+        }
+        // Splitting a block with identical vectors must preserve chroma rounding in both directions.
+        let repeated = VpMotion { x: mv.x-4, y: mv.y-4 }
+        let pos = VpPos { x: 0, y: 0, w: 1, h: 1 }
+        for version in [0u8,3] {
+            let whole = [0u8;384]
+            let split = whole
+            let prediction = VpMode { reference: 1, mode: 3, mv: [repeated;16] }
+            vp_inter(mut whole,source[..384],pos,prediction,[],0,version)?
+            prediction.mode = 4
+            vp_inter(mut split,source[..384],pos,prediction,[],0,version)?
+            assert whole == split
+        }
+    }
+}
+
+test "VP8 vector filters match scalar rounding on both sides of a block edge" {
+    for step in [1u64,8] {
+        let across = 8/step
+        let samples = [128u8;64]
+        for lane in 0u64..8 {
+            let delta = lane.to_i32()-if lane < 4 { 4i32 } else { 3i32 }
+            for k in 5u64..8 { samples[k*step+lane*across] = (128-delta).to_u8() }
+        }
+        for mb in [false,true] {
+            for threshold in [0i32,3] {
+                let expected = samples
+                let actual = samples
+                for lane in 0u64..8 {
+                    vp_filter_line(mut expected,4*step+lane*across,step,16,8,threshold,mb,false)
+                }
+                vp_filter8(mut actual,4*step,step,across,16,8,threshold,mb)
+                assert actual == expected
+            }
+        }
+    }
+}
+
+test "VP8 reuses solid blocks across strips without keeping pixels changed by the next row" {
+    provide { std.tasks.PoolTasks } {
+        for w in [3u64,VP_STEP+2,66,67,256] {
+            let h = VpHeader { key: false, visible: true, version: 0 }
+            let count = w*2
+            let d = Vp8 { pictures: [Vec.filled(count*384,132u8)] }
+            let work = VpWork {
+                motion: [VpMotion {}],
+                inter: Vec.filled(2,[0u64;4]),
+                jobs: Vec.filled(count,VpJob { bits: 0, extra: 0, res_idx: 0 }),
+                filters: Vec.filled(count,VpFilter {}),
+                residuals: [[4i16;384]]
+            }
+            let pixels = Vec.filled(count*384,0u8)
+            let flat: Vec<u8> = []
+            // These widths exercise the strip boundary and both sides of the first 64-bit motion word.
+            let x = w-3
+            let at = 15*w*16+x*16+8
+            work.inter[1][x>>6] = 1u64<<(x&63)
+            work.jobs[w+x].bits = 1u32<<30
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            assert pixels[at] == 128 && pixels[at+w*16] == 132 && flat[x] == 128
+            work.inter[1] = [0u64;4]
+            work.jobs[w+x].bits = 65535
+            h.level = 12
+            work.filters[w+x].level = 12
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            assert pixels[at] == 130 && flat[x] == 0
+            assert pixels[at+16] == 128 && flat[x+1] == 128
+            work.jobs[w+x].bits = 0
+            vp_reconstruct(d,mut pixels,h,work,w,2,mut flat)?
+            for pixel in pixels { assert pixel == 128 }
+        }
+    }
+}
+
 test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorbis overlap" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.webm")?
@@ -14,7 +135,23 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
         ]
         let d = Vp8 {}
         assert t.samples.len() == expected.len()
+        let packets: Vec<VideoPacket> = []
         for i in 0u64..t.samples.len() {
+            if i == 1 {
+                for sample in t.samples[1..7] {
+                    packets.push(VideoPacket { data: data[sample.offset..sample.offset+sample.size.to_u64()].to_vec() })
+                }
+                vp_plan_packets(d,mut packets)?
+            }
+            if !packets.is_empty() {
+                let packet = packets.remove(0) ?? { fail Error.Video }
+                let .Vp8 { work, spec } = move packet.plan else { fail Error.Video }
+                let pixels = Vec.filled(spec.w*spec.rows*384,0u8)
+                let flat: Vec<u8> = []
+                vp_reconstruct(d,mut pixels,spec.header,work,spec.w,spec.rows,mut flat)?
+                assert std.hash.crc32(pixels) == expected[i]
+                if !packets.is_empty() { vp_fill_packets(mut packets) }
+            }
             let s = t.samples[i]
             let show = vp_picture(mut d,data[s.offset..s.offset+s.size.to_u64()])?
             assert show

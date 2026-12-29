@@ -30,8 +30,46 @@ priv fn n9_add(mut v: [i64], i: u64, j: u64, flip: bool, rounded: bool) {
     v[b] = if rounded { n9_round(y) } else { y }
 }
 
+@inline
+@overflow(wrap)
+priv fn n9_dct4(mut v: [i64]) {
+    let x0 = v[0]; let x1 = v[1]; let x2 = v[2]; let x3 = v[3]
+    let t0 = ((x0+x2)*11585+8192)>>14
+    let t1 = ((x0-x2)*11585+8192)>>14
+    let t2 = (x1*6270-x3*15137+8192)>>14
+    let t3 = (x1*15137+x3*6270+8192)>>14
+    v[0] = t0+t3; v[3] = t0-t3; v[1] = t1+t2; v[2] = t1-t2
+}
+
+@inline
+@overflow(wrap)
+priv fn n9_dct8(mut v: [i64]) {
+    let x0 = v[0]; let x2 = v[2]; let x4 = v[4]; let x6 = v[6]
+    let e0 = ((x0+x4)*11585+8192)>>14
+    let e1 = ((x0-x4)*11585+8192)>>14
+    let e2 = (x2*6270-x6*15137+8192)>>14
+    let e3 = (x2*15137+x6*6270+8192)>>14
+    let a0 = e0+e3; let a3 = e0-e3; let a1 = e1+e2; let a2 = e1-e2
+    let x1 = v[1]; let x3 = v[3]; let x5 = v[5]; let x7 = v[7]
+    let b4 = (x1*3196-x7*16069+8192)>>14
+    let b7 = (x1*16069+x7*3196+8192)>>14
+    let b5 = (x5*13623-x3*9102+8192)>>14
+    let b6 = (x5*9102+x3*13623+8192)>>14
+    let c4 = b4+b5; let c5 = b4-b5
+    let c7 = b7+b6; let c6 = b7-b6
+    let d6 = ((c6+c5)*11585+8192)>>14
+    let d5 = ((c6-c5)*11585+8192)>>14
+    v[0] = a0+c7; v[7] = a0-c7
+    v[1] = a1+d6; v[6] = a1-d6
+    v[2] = a2+d5; v[5] = a2-d5
+    v[3] = a3+c4; v[4] = a3-c4
+}
+
 // The low half of each stage already holds the inverse transform of the even frequencies.
+@overflow(wrap)
 priv fn n9_dct(mut v: [i64], n: u64) {
+    if n == 4 { n9_dct4(mut v); return }
+    if n == 8 { n9_dct8(mut v); return }
     for k in 0u64..n {
         let j = REVERSE_5[k]*n/32
         if k < j { let a = v[j]; v[j] = v[k]; v[k] = a }
@@ -70,6 +108,7 @@ priv fn n9_dct(mut v: [i64], n: u64) {
     }
 }
 
+@overflow(wrap)
 priv fn n9_adst(mut v: [i64], n: u64) {
     if n == 4 {
         let a = 5283*v[0]+15212*v[2]+9929*v[3]
@@ -115,10 +154,11 @@ priv fn n9_adst(mut v: [i64], n: u64) {
     }
 }
 
-priv fn n9_reconstruct(mut pixels: [i16], info: VideoPlane, x: u64, y: u64, mut coeff: [i64], n: u64, kind: u64, count: u64, lossless: bool, depth: i64) {
+@overflow(wrap)
+priv fn n9_reconstruct_at(mut pixels: [i16], info: VideoPlane, origin: u64, x: u64, y: u64, mut coeff: [i64], n: u64, kind: u64, count: u64, lossless: bool, depth: i64) {
     let shift = if n == 4 { 4i64 } else if n == 8 { 5i64 } else { 6i64 }
     let max = (1i64<<depth)-1
-    let at = info.offset+y*info.stride+x
+    let at = info.offset+y*info.stride+x-origin
     let rows = std.num.min(n,info.rows-y)
     let cols = std.num.min(n,info.stride-x)
     if count == 1 && kind == 0 && !lossless {
@@ -131,21 +171,51 @@ priv fn n9_reconstruct(mut pixels: [i16], info: VideoPlane, x: u64, y: u64, mut 
         }
         return
     }
+    let max_row = 0u64
+    let any_row = false
     for i in 0u64..n {
         let pos = i*n
+        let nz = false
+        for k in pos..pos+n { if coeff[k] != 0 { nz = true; break } }
+        if !nz { continue }
+        max_row = i
+        any_row = true
         if lossless { inverse_walsh4(mut coeff[pos..pos+n],2) }
         else if kind&2 != 0 { n9_adst(mut coeff[pos..pos+n],n) }
         else { n9_dct(mut coeff[pos..pos+n],n) }
     }
+    if !any_row { return }
+    if !lossless && max_row == 0 && kind&1 == 0 {
+        let half = 1i64<<(shift-1)
+        for j in 0u64..cols {
+            let v0 = coeff[j]
+            if v0 == 0 { continue }
+            let delta = (n9_round(11585*v0)+half)>>shift
+            if delta == 0 { continue }
+            for i in 0u64..rows {
+                let k = at+i*info.stride+j
+                pixels[k] = std.num.clamp(pixels[k].to_i64()+delta,0,max).to_i16()
+            }
+        }
+        return
+    }
     let column = [0i64;32]
+    let half = 1i64<<(shift-1)
     for j in 0u64..cols {
-        for i in 0u64..n { column[i] = coeff[i*n+j] }
+        let col_nz = false
+        for i in 0u64..max_row+1 {
+            let v = coeff[i*n+j]
+            column[i] = v
+            if v != 0 { col_nz = true }
+        }
+        if !col_nz { continue }
+        for i in max_row+1..n { column[i] = 0 }
         if lossless { inverse_walsh4(mut column,0) }
         else if kind&1 != 0 { n9_adst(mut column,n) }
         else { n9_dct(mut column,n) }
         for i in 0u64..rows {
             let k = at+i*info.stride+j
-            let delta = if lossless { column[i] } else { (column[i]+(1i64<<(shift-1)))>>shift }
+            let delta = if lossless { column[i] } else { (column[i]+half)>>shift }
             pixels[k] = std.num.clamp(pixels[k].to_i64()+delta,0,max).to_i16()
         }
     }

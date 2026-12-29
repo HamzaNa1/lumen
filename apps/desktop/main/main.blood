@@ -579,7 +579,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     }
 }
 
-priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>) -> u8 needs {
+priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
@@ -601,7 +601,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
             pending = pair.after
             if line.is_empty() { continue }
             let cmd = wire.text(line, "cmd")
-            pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes)
+            pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes,free_rgb)
             pump_sound(mut rt.player,mut rt.audio,sounds,timing)
             pump_timers(mut rt, mut scene, mut a)
             poll_watch(mut rt, mut scene, mut a)
@@ -674,7 +674,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                 }
                 "video_probe" => {
                     let rate = if rt.player.head == rt.player.queued.len() { 0u64 } else { rt.player.queued[rt.player.head].audio.rate }
-                    let pixels = rt.player.frame.pixels
+                    let pixels = rt.player.frame.rgba()
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
                     let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
@@ -692,7 +692,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
     0u8
 }
 
-priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>) -> u8 needs {
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -728,7 +728,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
     if opts.automation {
         let win = ui.Window.headless(.Dark)
-        return run_automation(mut rt, mut win, mut scene, mut a,commands,frames,sizes,sounds,timing)
+        return run_automation(mut rt, mut win, mut scene, mut a,commands,frames,sizes,sounds,timing,free_rgb)
     }
 
     let win = if opts.headless {
@@ -822,7 +822,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 pump_timers_async(mut rt, mut scene, mut a, req_ch)
                 poll_watch(mut rt, mut scene, mut a)
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
-                pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes)
+                pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes,free_rgb)
                 pump_sound(mut rt.player,mut rt.audio,sounds,timing)
                 let events = std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64)
                 if x11 { match_wheel(a, mut scene, events) }
@@ -878,15 +878,17 @@ pub fn main() -> u8 {
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)
             let sizes = std.sync.Channel.new<VideoTarget>(1)
+            let free_yuv = std.sync.Channel.new<player.VideoBuffer>(4)
+            let free_rgb = std.sync.Channel.new<player.RgbBuffer>(4)
             let path = pulse_path()
             let sounds = std.sync.Channel.new<Sound>(SOUND_SLOTS+1)
             let timing = std.sync.Channel.new<DeviceTime>(4)
             let result = 0u8
             scope {
-                let worker = fork { decode_worker(commands,raw) }
-                let scaler = fork { texture_worker(raw,frames,sizes) }
+                let worker = fork { decode_worker(commands,raw,free_yuv) }
+                let scaler = fork { texture_worker(raw,frames,sizes,free_yuv,free_rgb) }
                 let audio = fork { sound_worker(path,sounds,timing) }
-                result = run_desktop(commands,frames,sizes,sounds,timing)
+                result = run_desktop(commands,frames,sizes,sounds,timing,free_rgb)
                 std.sync.Channel.close(sounds)
                 std.sync.Channel.close(timing)
                 std.tasks.Task.join_ok(move audio)
@@ -894,6 +896,8 @@ pub fn main() -> u8 {
                 std.sync.Channel.close(sizes)
                 std.sync.Channel.close(raw)
                 std.sync.Channel.close(frames)
+                std.sync.Channel.close(free_yuv)
+                std.sync.Channel.close(free_rgb)
                 std.tasks.Task.join_ok(move scaler)
                 std.tasks.Task.join_ok(move worker)
             }
@@ -903,6 +907,8 @@ pub fn main() -> u8 {
             std.sync.Channel.release(move sizes)
             std.sync.Channel.release(move raw)
             std.sync.Channel.release(move frames)
+            std.sync.Channel.release(move free_yuv)
+            std.sync.Channel.release(move free_rgb)
             result
         }
     }

@@ -1,22 +1,43 @@
 namespace player
 
+priv fn a1_can_plan(h: A1Header) -> bool {
+    !h.intra && !h.s.mono && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288
+}
+
 priv fn a1_prepare_rows(mut f: A1Frame) {
     let h = f.pic.h
-    if h.intra || h.s.mono || h.rows*h.cols < 32768 || h.rows*h.cols > 524288 { return }
-    for _ in 0u64..(h.rows+h.s.sb-1)/h.s.sb { f.predictions.push([]) }
+    if !a1_can_plan(h) {
+        f.predictions.clear()
+        f.pending_tx.clear()
+        return
+    }
+    let need = (h.rows+h.s.sb-1)/h.s.sb
+    if f.predictions.len() < need {
+        f.predictions.reserve(need-f.predictions.len())
+        while f.predictions.len() < need { f.predictions.push([]) }
+    }
+    f.predictions.truncate(need)
+    for i in 0u64..need { f.predictions[i].clear() }
+    if f.pending_tx.len() < need {
+        f.pending_tx.reserve(need-f.pending_tx.len())
+        while f.pending_tx.len() < need { f.pending_tx.push([]) }
+    }
+    f.pending_tx.truncate(need)
+    for i in 0u64..need { f.pending_tx[i].clear() }
+    f.tx_coeffs.clear()
 }
 
 @derive(Copy)
 priv struct A1Pending {
+    copy: u64 = 0xffffffffffffffff
     x: u16
     y: u16
     blend: u8
-    done: bool = false
 }
 
-priv fn a1_schedule(d: Av1, mut f: A1Frame, mut a: A1Block) -> bool {
-    if f.predictions.is_empty() || a.w < 2 || a.h < 2 || a.blend < 2 || a.cell.inter_intra || a.cell.motion != 0 { return false }
-    let h = f.pic.h
+priv fn a1_schedule(d: Av1, mut f: A1Frame, a: A1Block) -> bool {
+    if f.predictions.is_empty() || a.lossless || a.w < 2 || a.h < 2 || a.blend < 2 || a.cell.inter_intra || a.cell.motion != 0 { return false }
+    let h: view A1Header = f.pic.h
     for k in 0u64..1+a1_num(a.cell.refs[1] > 0) {
         let ref = a.cell.refs[k].to_u64()
         if ref == 0 || ((a.cell.y == 16 || a.cell.y == 24) && h.gm[ref].kind > 1) { return false }
@@ -26,7 +47,6 @@ priv fn a1_schedule(d: Av1, mut f: A1Frame, mut a: A1Block) -> bool {
     // Each queued region occupies at least four 4x4 cells in a single superblock row.
     let row = a.y/h.s.sb
     f.predictions[row].push(A1Pending { x: a.x.to_u16(), y: a.y.to_u16(), blend: a.blend.to_u8() })
-    a.cell.pending = f.predictions[row].len().to_u16()
     true
 }
 
@@ -38,64 +58,121 @@ priv fn a1_pending_plane(d: Av1, h: A1Header, info: VideoPlane, p: u64, job: A1P
         w: (4*A1_BW[size])>>info.sx, h: (4*A1_BH[size])>>info.sy
     }
     let blend = job.blend.to_u64()
-    if c.skip && a1_fast_prediction(d,h,info,mut pixels,origin,blend,c,b) { return }
+    if a1_fast_prediction(d,h,info,mut pixels,origin,blend,c,b) { return }
+    let n = 4*h.s.sb
+    if work.first.is_empty() {
+        work.first = Vec.filled(n*n,0i32)
+        work.second = Vec.filled(n*n,0i32)
+    }
     let pair = c.refs[1] != 0
     a1_translate(mut work.first,d.pictures[h.refs[c.refs[0].to_u64()]],h,b,c,0,pair)
     if pair { a1_translate(mut work.second,d.pictures[h.refs[c.refs[1].to_u64()]],h,b,c,1,true) }
-    a1_combine(mut pixels,origin,h,info,work,blend,c,b,!c.skip)
+    a1_combine(mut pixels,origin,h,info,work,blend,c,b)
 }
 
-priv fn a1_needed(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64) {
-    let h = f.pic.h
-    let cell = f.cells[y*h.cols+x]
-    if cell.pending == 0 { return }
-    let row = y/h.s.sb
-    let slot = cell.pending.to_u64()-1
-    let job = f.predictions[row][slot]
-    if job.done { return }
-    f.predictions[row][slot].done = true
-    a1_buffers(mut t.work,h)
-    for p in 0u64..1+2*a1_num(!h.s.mono) {
-        a1_pending_plane(d,h,f.pic.planes[p],p,job,cell,mut f.pic.pixels,0,mut t.work)
+priv fn a1_run_pending_tx(mut pixels: [i16], info: VideoPlane, origin: u64, tx_job: A1PendingTx, coeffs: [TransformCoeff], depth: i64, mut buf: Vec<i64>, lossless: bool = false) {
+    if buf.is_empty() { buf = Vec.filled(4096,0i64) }
+    let tx = tx_job.tx.to_u64()
+    let kind = tx_job.kind.to_u64()
+    let eob = tx_job.eob.to_u64()
+    let start = tx_job.start.to_u64()
+    let count = tx_job.count.to_u64()
+    if (tx == 1 || tx == 2) && kind == 0 && eob > 1 && !lossless {
+        let x = tx_job.x.to_u64()
+        let y = tx_job.y.to_u64()
+        let side = 4u64<<tx
+        if x+side <= info.stride && y+side <= info.rows {
+            let at = info.offset+y*info.stride+x-origin
+            let block = coeffs[start..start+count]
+            if tx == 1 {
+                if inverse_dct8(mut pixels,at,info.stride,block,depth,true) { return }
+            } else if a1_inverse16(mut pixels,at,info.stride,block,depth) { return }
+        }
     }
+    if eob == 1 && kind == 0 && !lossless {
+        buf[0] = if count > 0 { coeff_level(coeffs[start]).to_i64() } else { 0i64 }
+    } else {
+        let adj = A1_ADJUST[tx]
+        let area = A1_TW[adj]*A1_TH[adj]
+        for k in 0u64..area { buf[k] = 0 }
+        for k in 0u64..count {
+            let c = coeffs[start+k]
+            buf[coeff_index(c)] = coeff_level(c).to_i64()
+        }
+    }
+    a1_reconstruct(mut pixels,info,origin,tx_job.x.to_u64(),tx_job.y.to_u64(),tx,kind,mut buf,eob,lossless,depth)
 }
 
-priv fn a1_resolve_edges(d: Av1, mut f: A1Frame, mut t: A1Tile, a: A1Block) {
-    if f.predictions.is_empty() { return }
-    // Chroma shares a prediction for sub-8x8 blocks. Directional modes can extend an edge by another transform.
-    let s = f.pic.h.s
-    let left = (a.x>>s.sx)<<s.sx
-    let top = (a.y>>s.sy)<<s.sy
-    let right = std.num.min(t.right,left+2*std.num.max(a.w,1u64<<s.sx))
-    let bottom = std.num.min(t.bottom,top+2*std.num.max(a.h,1u64<<s.sy))
-    if top > t.top {
-        let x = if left > t.left { left-1 } else { left }
-        for i in x..right { a1_needed(d,mut f,mut t,i,top-1) }
-    }
-    if left > t.left {
-        for j in top..bottom { a1_needed(d,mut f,mut t,left-1,j) }
-    }
+priv struct A1Ordered {
+    block: A1Block
+    first: u64
+    last: u64
 }
 
-priv fn a1_predict_rows(d: Av1, mut f: A1Frame) needs { std.tasks.Tasks } {
+// Intra and overlapping predictions consume earlier neighbors in tile order.
+priv fn a1_predict_ordered(d: Av1, mut f: A1Frame) fails { Error } {
+    let work = A1Buffers {}
+    let buf: Vec<i64> = []
+    let ordered = std.mem.replace(mut f.ordered,[])
+    for job in ordered {
+        let a = job.block
+        if a.cell.inter { a1_inter_prediction(d,mut f,mut work,a)? }
+        for i in job.first..job.last {
+            let q = f.ordered_tx[i]
+            let plane = q.plane.to_u64()
+            let info = f.pic.planes[plane]
+            let x = q.x.to_u64()
+            let y = q.y.to_u64()
+            let tx = q.tx.to_u64()
+            if !a.cell.inter { a1_intra(mut f,a,plane,x,y,tx,q.edges)? }
+            if plane == 0 {
+                f.luma_right = std.num.min(info.stride,x+A1_TW[tx])
+                f.luma_bottom = std.num.min(info.rows,y+A1_TH[tx])
+            }
+            if q.count != 0 {
+                a1_run_pending_tx(mut f.pic.pixels,info,0,q,f.tx_coeffs,f.pic.h.s.depth,mut buf,a.lossless)
+            }
+        }
+    }
+    ordered.clear()
+    f.ordered = move ordered
+}
+
+priv fn a1_predict_rows(d: Av1, mut f: A1Frame) needs { std.tasks.Tasks } fails { Error } {
     if f.predictions.is_empty() { return }
     let h = f.pic.h
     let jobs = std.mem.replace(mut f.predictions,[])
-    let cells = f.cells.view_of()
+    let tx_rows = std.mem.replace(mut f.pending_tx,[])
+    let coeffs = f.tx_coeffs.view_of()
+    let grid = f.grid
     for p in 0u64..1+2*a1_num(!h.s.mono) {
         let info = f.pic.planes[p]
         let end = info.offset+info.stride*info.rows
         let span = (4*h.s.sb>>info.sy)*info.stride
-        std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels[info.offset..end],span,|row, mut pixels| {
+        let group = 2u64
+        std.tasks.par_for_chunks_mut<i16>(mut f.pic.pixels[info.offset..end],span*group,|ci, mut pixels| {
+            let origin = info.offset+ci*span*group
             let work = A1Buffers {}
-            let n = 4*h.s.sb
-            work.first = Vec.filled(n*n,0i32)
-            work.second = Vec.filled(n*n,0i32)
-            for job in jobs[row] {
-                if job.done { continue }
-                let c = cells[job.y.to_u64()*h.cols+job.x.to_u64()]
-                a1_pending_plane(d,h,info,p,job,c,mut pixels,info.offset+row*span,mut work)
+            for row in ci*group..std.num.min((ci+1)*group,jobs.len()) {
+                for job in jobs[row] {
+                    if job.copy == 0 { continue }
+                    let c = a1_cell(grid,job.y.to_u64()*h.cols+job.x.to_u64())
+                    if job.copy != ~0u64 {
+                        let ref = h.refs[c.refs[0].to_u64()]
+                        copy_regions(d.pictures[ref].pixels,mut pixels,info,origin,job.x.to_u64()/4,job.y.to_u64()/4,job.copy)
+                    } else { a1_pending_plane(d,h,info,p,job,c,mut pixels,origin,mut work) }
+                }
+                if row < tx_rows.len() && !tx_rows[row].is_empty() {
+                    let buf: Vec<i64> = []
+                    for tx_job in tx_rows[row] {
+                        if tx_job.plane.to_u64() != p { continue }
+                        a1_run_pending_tx(mut pixels,info,origin,tx_job,coeffs,h.s.depth,mut buf)
+                    }
+                }
             }
         })
     }
+    f.predictions = move jobs
+    f.pending_tx = move tx_rows
+    a1_predict_ordered(d,mut f)?
 }

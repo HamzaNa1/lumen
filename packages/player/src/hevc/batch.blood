@@ -6,30 +6,19 @@ priv struct HMotionBlock {
     w: u8
     h: u8
     motion: u32
+    // H_POSITION keeps the recycled pixels. Otherwise a nonzero tag is a verified 10-bit YUV color.
+    tag: u32 = 0
 }
 
 priv struct HSpatial {
+    start: u32 = 0
     plane: u64
     x: i64
     y: i64
     log: u64
     mode: i64
     coded: bool
-    available: [u64;3] = [0;3]
-}
-
-priv fn h_queue_spatial(mut f: HFrame, s: HSequence, p: HParams, plane: u64, x: i64, y: i64, log: u64,
-    mode: i64, coded: bool) {
-    let area = HSpatial { plane,x,y,log,mode,coded }
-    let corner = 2u64<<log
-    // Save availability before later transform blocks mark their samples ready.
-    for i in 0u64..corner*2+1 {
-        let d = i.to_i64()-corner.to_i64()
-        if h_available(f,s,p,plane,x-1+std.num.max(0i64,d),y-1+std.num.max(0i64,-d)) {
-            area.available[i>>6] |= 1u64<<(i&63)
-        }
-    }
-    f.spatial.push(move area)
+    available: [u64;3]
 }
 
 priv fn h_add_residual(mut pixels: [i16], delta: [i16], start: u64, depth: i64) {
@@ -44,6 +33,24 @@ priv fn h_add_residual(mut pixels: [i16], delta: [i16], start: u64, depth: i64) 
     while i < pixels.len() {
         pixels[i] = clip_pixel(pixels[i].to_i64()+delta[start+i].to_i64(),depth)
         i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn h_add_block(mut pixels: [i16], at: u64, pitch: u64, delta: [i16], start: u64, n: u64, depth: i64) {
+    if n == 4 {
+        let limit = ((1i64<<depth)-1).to_i16()
+        for row in 0u64..4 {
+            for j in 0u64..4 {
+                let i = at+row*pitch+j
+                pixels[i] = std.num.clamp(pixels[i]+delta[start+row*4+j],0i16,limit)
+            }
+        }
+        return
+    }
+    for row in 0u64..n {
+        let pos = at+row*pitch
+        h_add_residual(mut pixels[pos..pos+n],delta,start+row*n,depth)
     }
 }
 
@@ -71,7 +78,7 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
     // Intra predictions can now read completed inter blocks and earlier intra blocks in coding order.
     let spatial = std.mem.replace(mut f.spatial,[])
     for job in spatial {
-        h_predict(mut f,s,decoder.config.p,job.plane,job.x,job.y,job.log,job.mode,job.available)
+        h_predict(mut f,s,job.plane,job.x,job.y,job.log,job.mode,job.available)
         if !job.coded { continue }
         let n = 1u64<<job.log
         let pitch = (s.width/h_sx(s,job.plane)).to_u64()
@@ -81,4 +88,117 @@ priv fn h_finish_predictions(mut f: HFrame, decoder: Hevc, sh: HSlice) needs { s
             h_add_residual(mut f.pic.yuv[at..at+n],delta,at,h_depth(s,job.plane))
         }
     }
+}
+
+@overflow(wrap)
+priv fn h_fill_prediction(mut pixels: [i16], s: HSequence, layout: HOutLayout, part: HPart, first: u64, last: u64, tag: u32) {
+    for plane in first..last {
+        let color = ((tag>>(10*plane.to_u32()))&1023).to_i16()
+        let (out,pitch) = h_out_dest(layout,s,plane,part)
+        let w = (part.w/h_sx(s,plane)).to_u64()
+        let h = (part.h/h_sy(s,plane)).to_u64()
+        for y in 0u64..h {
+            let at = out+y*pitch
+            std.slice.fill(mut pixels[at..at+w],color)
+        }
+    }
+}
+
+// Adjacent prediction units with identical motion or color can write whole scanlines together.
+priv fn h_predict_row(mut pixels: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice, jobs: [HMotionBlock],
+    vectors: [[HVector;2]], plane: u64, origin: u64, alternating: bool = false) {
+    let last = if alternating { 3u64 } else { plane+1 }
+    let i = 0u64
+    while i < jobs.len() {
+        let job = jobs[i]
+        if job.tag == H_POSITION { i += 1; continue }
+        let pair = vectors[job.motion]
+        let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
+        let end = i+1
+        if job.tag != 0 || (pair[0].x|pair[0].y|pair[1].x|pair[1].y)&3 == 0 {
+            while end < jobs.len() {
+                let b = jobs[end]
+                if b.tag != job.tag || b.x.to_i64() != part.x+part.w || b.y != job.y || b.h != job.h { break }
+                if job.tag == 0 && !h_same_pair(pair,vectors[b.motion]) { break }
+                part.w += b.w.to_i64()
+                end += 1
+            }
+        }
+        if job.tag != 0 {
+            h_fill_prediction(mut pixels,decoder.config.s,HOutLayout { origin, alternating },part,plane,last,job.tag)
+            i = end
+            continue
+        }
+        if end > i+1 && h_copy_motion(mut pixels,decoder,sh,part,pair,plane,last,HOutLayout { origin, alternating }) {
+            i = end
+            continue
+        }
+        while i < end {
+            let b = jobs[i]
+            part.x = b.x.to_i64()
+            part.w = b.w.to_i64()
+            h_compensate(mut pixels,mut prediction,decoder,sh,part,pair,plane,last,origin,alternating)
+            i += 1
+        }
+    }
+}
+
+priv fn h_flat_ctu(pixels: [i16], s: HSequence, x: u64, y: u64, alternating: bool) -> u32 {
+    let n = 1u64<<s.ctb.to_u64()
+    let pitch = h_surface_pitch(s,0,alternating)
+    let chroma_pitch = h_surface_pitch(s,1,alternating)
+    if x+n > s.width.to_u64() || y+n > s.height.to_u64() { return 0 }
+    let luma = uniform_samples(pixels,y*pitch+x,pitch,n)
+    if luma == 0 { return 0 }
+    let chroma = y/2*chroma_pitch+x/2
+    let u = uniform_samples(pixels,h_surface_base(s,1,alternating)+chroma,chroma_pitch,n/2)
+    if u == 0 { return 0 }
+    let v = uniform_samples(pixels,h_surface_base(s,2,alternating)+chroma,chroma_pitch,n/2)
+    if v == 0 { return 0 }
+    0x40000000u32|(luma-1)|((u-1)<<10)|((v-1)<<20)
+}
+
+// A frame ID proves equality at the same position only. A packed color can also follow
+// a moving block if every interpolation tap, including the chroma border, has that color.
+priv const H_POSITION: u32 = 0x80000000
+
+priv fn h_prediction_tag(ref: [u32], s: HSequence, mv: HVector, x: i64, y: i64) -> u32 {
+    if ref.len() != (s.rows*s.cols).to_u64() { return 0 }
+    let size = 1i64<<s.ctb
+    if (mv.x|mv.y) == 0 { return ref[h_ctb(s,x,y)] }
+    let dx = x+(mv.x.to_i64()>>2)
+    let dy = y+(mv.y.to_i64()>>2)
+    let px = if mv.x&7 == 0 { 0i64 } else { 4i64 }
+    let py = if mv.y&7 == 0 { 0i64 } else { 4i64 }
+    if dx < px || dy < py || dx+size+px > s.width || dy+size+py > s.height { return 0 }
+    let tag = ref[h_ctb(s,dx,dy)]
+    if tag == 0 || tag&H_POSITION != 0 { return 0 }
+    for j in (dy-py)>>s.ctb..((dy+size-1+py)>>s.ctb)+1 {
+        for i in (dx-px)>>s.ctb..((dx+size-1+px)>>s.ctb)+1 {
+            if ref[(j*s.cols+i).to_u64()] != tag { return 0 }
+        }
+    }
+    tag
+}
+
+priv fn h_row_tags(mut rf: HFrame, s: HSequence, pixels: [i16], filter: bool) {
+    if rf.bh != 1i64<<s.ctb {
+        for col in 0u64..s.cols.to_u64() { rf.pic.tags[col] = 0 }
+        return
+    }
+    for col in 0u64..s.cols.to_u64() {
+        let tag = rf.pic.tags[col]
+        if tag != 0 && (!filter || (rf.clean[col]&1 != 0 && (col+1 == s.cols.to_u64() || rf.clean[col+1]&1 != 0))) { continue }
+        rf.pic.tags[col] = h_flat_ctu(pixels,s,col<<s.ctb.to_u64(),0,true)
+    }
+}
+
+// Horizontal filtering cannot change a constant edge if both sides have the same value or filtering is disabled there.
+priv fn h_stable_tag(rows: [HFrame], row: u64, x: u64, filter: bool) -> u32 {
+    let tag = rows[row].pic.tags[x]
+    if tag == 0 || !filter { return tag }
+    let position = tag&H_POSITION != 0
+    if row > 0 && rows[row].clean[x]&2 == 0 && (position || tag != rows[row-1].pic.tags[x]) { return 0 }
+    if row+1 < rows.len() && rows[row+1].clean[x]&2 == 0 && (position || tag != rows[row+1].pic.tags[x]) { return 0 }
+    tag
 }

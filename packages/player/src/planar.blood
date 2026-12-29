@@ -54,12 +54,43 @@ priv fn interpolate_uv(bytes: [u8], samples: [i16], p: VideoPlane, x: Phase, y: 
 priv fn planar_frame(mut colors: ColorOutput, s: VideoSignal, samples: [i16], planes: [VideoPlane;3], depth: i64, aspect: f64) -> Frame {
     let y = planes[0]
     let u = planes[1]
+    let v = planes[2]
     if u.sx == 1 && u.sy == 1 && y.offset == 0 && u.offset == y.rows*y.stride && s.matrix != 0 {
         let frame = output420(mut colors,s,[],samples,depth,y.stride,y.rows,0,0,y.width,y.height)
         frame.pixel_aspect = aspect
         return move frame
     }
+    if colors.deferred && !samples.is_empty() && u.sx == 1 && u.sy == 0 && y.offset == 0 &&
+        u.stride == v.stride && v.offset >= u.offset && s.matrix != 0 &&
+        y.width >= 4 && y.width&1 == 0 && depth <= 12 && s.transfer != 16 && s.transfer != 18 {
+        let source = PlanarSource {
+            samples: samples.to_vec(), signal: s, stride: y.stride, rows: y.rows,
+            sub_y: 0, u_offset: u.offset, v_offset: v.offset, c_stride: u.stride
+        }
+        return Frame { width: y.width, height: y.height, pixel_aspect: aspect, depth, chroma: 422, source: move source }
+    }
     scalar_frame(mut colors,s,[],samples,planes,depth,aspect,false)
+}
+
+priv fn planar_frame_owned(mut colors: ColorOutput, s: VideoSignal, move samples: Vec<i16>, planes: [VideoPlane;3], depth: i64, aspect: f64) -> Frame {
+    let y = planes[0]
+    let u = planes[1]
+    let v = planes[2]
+    if colors.deferred && !samples.is_empty() && s.matrix != 0 && y.offset == 0 {
+        if u.sx == 1 && u.sy == 1 && u.offset == y.rows*y.stride {
+            let source = PlanarSource { samples: move samples, signal: s, stride: y.stride, rows: y.rows }
+            return Frame { width: y.width, height: y.height, pixel_aspect: aspect, depth, chroma: 420, source: move source }
+        }
+        if u.sx == 1 && u.sy == 0 && u.stride == v.stride && v.offset >= u.offset &&
+            y.width >= 4 && y.width&1 == 0 && depth <= 12 && s.transfer != 16 && s.transfer != 18 {
+            let source = PlanarSource {
+                samples: move samples, signal: s, stride: y.stride, rows: y.rows,
+                sub_y: 0, u_offset: u.offset, v_offset: v.offset, c_stride: u.stride
+            }
+            return Frame { width: y.width, height: y.height, pixel_aspect: aspect, depth, chroma: 422, source: move source }
+        }
+    }
+    planar_frame(mut colors,s,samples,planes,depth,aspect)
 }
 
 priv fn scalar_frame(mut colors: ColorOutput, s: VideoSignal, bytes: [u8], samples: [i16], planes: [VideoPlane;3],

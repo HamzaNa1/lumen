@@ -47,7 +47,8 @@ pub fn Response.require(res:Response, status:i64) fails { wire.Error } {
 }
 
 pub fn Driver.http(mut d:Driver) -> str needs { std.sys.Clock } fails { wire.Error } {
-    let request = d.call("Playwright","newRequest",r#"{"maxRedirects":0}"#)?
+    // Fixture requests can span a UI interaction and race the server's idle close. Browsers use their own connections.
+    let request = d.call("Playwright","newRequest",r#"{"maxRedirects":0,"extraHTTPHeaders":[{"name":"Connection","value":"close"}]}"#)?
     guid(request,"request")
 }
 

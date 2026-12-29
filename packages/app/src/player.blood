@@ -824,9 +824,9 @@ pub fn draw_player(a: App, mut v: ui.View<Msg>) needs { LabelMetrics } {
 
         let popup = SelectPopup {}
         if p.settings_open { draw_player_settings_popover(mut popup, a, mut v) }
-        let drawer = v.spring("episodes_reveal", if p.drawer_open { 1.0 } else { 0.0 }, ui.motion.Token {
-            enter: ui.motion.Spring { duration: 0.18, bounce: 0.0 }
-            exit: ui.motion.Spring { duration: 0.01, bounce: 0.0 }
+        let drawer = v.spring("episodes_reveal", if p.drawer_open { 1.0 } else { 0.0 }, motion.Token {
+            enter: motion.Spring { duration: 0.18, bounce: 0.0 }
+            exit: motion.Spring { duration: 0.01, bounce: 0.0 }
         })
         if p.drawer_open { draw_episodes_drawer(mut popup, a, mut v, drawer) }
         draw_select_popup(a, mut v, popup)

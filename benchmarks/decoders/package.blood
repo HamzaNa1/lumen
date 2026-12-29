@@ -1,0 +1,5 @@
+Package {
+    name: "decoders"
+    entry: "decoders.main"
+    deps: [Dep { name:"player" }, Dep { name:"host" }, Dep { name:"wire" }]
+}

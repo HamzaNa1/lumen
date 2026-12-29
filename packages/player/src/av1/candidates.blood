@@ -46,7 +46,7 @@ priv fn a1_global_mv(h: A1Header, a: A1Block, ref: u64) -> MotionVector {
 @inline
 priv fn a1_add_pair(mut s: A1Stack, pair: [MotionVector;2], weight: u64) {
     for k in 0u64..s.count {
-        if s.vectors[k] == pair {
+        if s.vectors[k][0] == pair[0] && s.vectors[k][1] == pair[1] {
             s.weight[k] += weight
             return
         }
@@ -68,7 +68,7 @@ priv fn a1_candidate(h: A1Header, a: A1Block, mut s: A1Stack, c: A1Cell, weight:
         let global = big && (c.y == 16 || c.y == 24) && h.gm[r[0].to_u64()].kind > 1
         pair[0] = if global { s.global[0] } else { a1_low(h,c.mv[a1_num(c.refs[0] != r[0])]) }
     } else {
-        if c.refs != r { return false }
+        if c.refs[0] != r[0] || c.refs[1] != r[1] { return false }
         for i in 0u64..2 {
             let global = c.y == 24 && h.gm[r[i].to_u64()].kind > 1
             pair[i] = if global { s.global[i] } else { a1_low(h,c.mv[i]) }
@@ -96,7 +96,7 @@ priv fn a1_scan_line(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, row: boo
     let found = false
     while i < limit && base+i < end {
         let at = if row { line*h.cols+base+i } else { (base+i)*h.cols+line }
-        let c = f.cells[at]
+        let c = a1_cell(f.grid,at)
         let extent = if row { A1_BW[c.size.to_u64()] } else { A1_BH[c.size.to_u64()] }
         let len = std.num.max(step,std.num.min(extent,size))
         if a1_candidate(h,a,mut s,c,2*len) { found = true }
@@ -132,7 +132,7 @@ priv fn a1_extra(f: A1Frame, a: A1Block, mut s: A1Stack) {
         let i = 0u64
         while i < n && s.count < 2 {
             let at = if pass == 0 { (a.y-1)*h.cols+a.x+i } else { (a.y+i)*h.cols+a.x-1 }
-            let c = f.cells[at]
+            let c = a1_cell(f.grid,at)
             for j in 0u64..2 {
                 let src = c.refs[j].to_u64()
                 if src == 0 { continue }
@@ -184,14 +184,14 @@ priv fn a1_mv_stack(f: A1Frame, t: A1Tile, a: A1Block) -> A1Stack {
     let up = a1_scan_line(f,t,a,mut s,true,1)
     let left = a1_scan_line(f,t,a,mut s,false,1)
     if a.top && a.w <= 16 && a.h <= 16 && a.x+a.w < t.right {
-        if a1_candidate(h,a,mut s,f.cells[(a.y-1)*h.cols+a.x+a.w],4) { up = true }
+        if a1_candidate(h,a,mut s,a1_cell(f.grid,(a.y-1)*h.cols+a.x+a.w),4) { up = true }
     }
     let close = a1_num(up)+a1_num(left)
     let n = s.count
     let fresh = a1_num(s.fresh)
     for i in 0u64..n { s.weight[i] += 640 }
     if h.temporal { a1_temporal(f,t,a,mut s) }
-    if a.top && a.left && a1_candidate(h,a,mut s,f.cells[(a.y-1)*h.cols+a.x-1],4) { up = true }
+    if a.top && a.left && a1_candidate(h,a,mut s,a1_cell(f.grid,(a.y-1)*h.cols+a.x-1),4) { up = true }
     for distance in [3u64,5] {
         if (distance == 3 || a.h > 1) && a1_scan_line(f,t,a,mut s,true,distance) { up = true }
         if (distance == 3 || a.w > 1) && a1_scan_line(f,t,a,mut s,false,distance) { left = true }

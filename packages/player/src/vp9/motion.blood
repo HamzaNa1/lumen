@@ -33,14 +33,14 @@ priv fn n9_candidates(d: Vp9, t: N9Tile, loc: N9Pos, c: N9Cell, ref: u8, sub: u6
             let neighbor = N9Cell {}
             let block = 3u64
             if i == 8 {
-                if !t.h.use_prev || d.previous.len() != t.grid.len() { continue }
-                neighbor = d.previous[loc.y*t.h.cols+loc.x]
+                if !t.h.use_prev || (d.columns.is_empty() && d.previous.ids.len() != t.grid.ids.len()) { continue }
+                neighbor = n9_colocated(d,t,loc.x,loc.y)
             } else {
                 let j = 16*shape+2*i
                 let y = loc.y.to_i64()+N9_SEARCH[j]
                 let x = loc.x.to_i64()+N9_SEARCH[j+1]
                 if x < t.left.to_i64() || x >= t.right.to_i64() || y < 0 || y >= t.h.rows.to_i64() { continue }
-                neighbor = t.grid[y.to_u64()*t.h.cols+x.to_u64()]
+                neighbor = n9_cell(t.grid,y.to_u64()*t.h.cols+x.to_u64())
                 if i < 2 && pass == 0 {
                     counter += [9u64,9,9,9,9,9,9,9,9,9,0,0,3,1][neighbor.modes[3].to_u64()]
                     if sub < 4 { block = if N9_SEARCH[j+1] == 0 { 2+(sub&1) } else { 1+(sub&2) } }

@@ -10,12 +10,11 @@ priv fn v2_increment(mut b: Bits, mpeg2: bool) -> u64 fails { Error } {
     }
 }
 
-priv fn v2_slice(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid,
-    mut pixels: [u8], other: [u8], cursor: u64) -> u64 fails { Error } {
+priv fn v2_slice_into(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid, mb_base: u64, limit: u64,
+    mut pixels: [u8], other: [u8], cursor: u64, mut flat: [u32], reuse: bool) -> u64 fails { Error } {
     let frame = h.structure == 3
     let row = vertical-1
     if d.seq.height > 2800 { row += bits(mut b,3)?.to_u64()<<7 }
-    let limit = g.mbw*(if frame { g.mbh } else { g.mbh/2 })
     let scale = v2_scale(mut b,h)?
     while flag(mut b)? { b.pos += 8 }
     let mb = row*g.mbw+v2_increment(mut b,d.seq.second)?-1
@@ -47,9 +46,10 @@ priv fn v2_slice(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid,
                 prev = [V2Vector {};4]
                 v2_zero(h)
             } else { v2_vectors(mut b,mut prev,h,directions,mode)? }
-            v2_predict(mut pixels,d,h,g,mb,v,other)?
+            v2_predict_into(mut pixels,mb_base,d,h,g,mb,v,other)?
         }
-        v2_blocks(mut b,mut pixels,mut dc,d.seq,h,g,mb,scale,pat,intra,field)?
+        let color = v2_blocks(mut b,mut pixels,mut dc,d,h,g,mb-mb_base,scale,pat,intra,field)?
+        if !flat.is_empty() { flat[mb-mb_base] = color }
         mb += 1
         let probe = b
         if bits(mut probe,std.num.min(11u64,b.data.len()*8-b.pos).to_i64())? == 0 { break }
@@ -68,8 +68,25 @@ priv fn v2_slice(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid,
                     v.vectors[i].y = prev[i].y*mul
                 }
             } else { fail .Video }
+            if frame && h.kind == 2 {
+                if d.future.len() != g.size+2*g.uv { fail .Video }
+                let from = mb
+                if !flat.is_empty() && d.latest_stride == g.mbw*24 && d.latest_flat.len() == g.mbw*g.mbh {
+                    for i in mb..mb+skip {
+                        let same = d.latest_flat[i]
+                        flat[i-mb_base] = same
+                        if reuse && same != 0 && same == d.spare_flat[i] {
+                            if i > from { v2_copy_run(mut pixels,mb_base,d.future,g,from,i-from) }
+                            from = i+1
+                        }
+                    }
+                }
+                if from < mb+skip { v2_copy_run(mut pixels,mb_base,d.future,g,from,mb+skip-from) }
+                mb += skip
+                continue
+            }
             for _ in 0u64..skip {
-                v2_predict(mut pixels,d,h,g,mb,v,other)?
+                v2_predict_into(mut pixels,mb_base,d,h,g,mb,v,other)?
                 mb += 1
             }
         }
@@ -77,18 +94,112 @@ priv fn v2_slice(mut b: Bits, vertical: u64, d: Mpeg2, h: V2Header, g: V2Grid,
     mb
 }
 
+@derive(Copy)
+priv struct V2SliceSpan {
+    code: u8
+    start: u64
+    end: u64
+}
+
 priv struct V2Picture {
     h: V2Header
     pixels: Vec<u8>
+    flat: Vec<u32> = []
 }
 
-priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture fails { Error } {
+priv fn v2_slice_row(data: [u8], s: V2SliceSpan, tall: bool) -> i64 {
+    let row = s.code.to_i64()-1
+    if tall {
+        if s.start >= s.end { return -1 }
+        row += ((data[s.start]>>5).to_i64())<<7
+    }
+    row
+}
+
+priv fn v2_rows(data: [u8], slices: [V2SliceSpan], s: V2Sequence, g: V2Grid) -> (Vec<u64>,u64) {
+    if slices.len() < 2 || slices.len() > g.mbh || g.mbh < 4 { return ([],0) }
+    let starts = Vec.with_capacity<u64>(slices.len()+1)
+    let rows = 0u64
+    for i in 0u64..=slices.len() {
+        let start = if i == slices.len() { g.mbh.to_i64() } else { v2_slice_row(data,slices[i],s.height > 2800) }
+        if start < 0 || (i == 0 && start != 0) || start > g.mbh.to_i64() { return ([],0) }
+        let row = start.to_u64()
+        if i > 0 {
+            if row <= starts[i-1] { return ([],0) }
+            rows = std.num.max(rows,row-starts[i-1])
+        }
+        starts.push(row)
+    }
+    if rows*slices.len() > g.mbh+g.mbh/8 { return ([],0) }
+    (move starts,rows)
+}
+
+priv fn v2_run_slices(data: [u8], slices: [V2SliceSpan], mut d: Mpeg2, h: V2Header, g: V2Grid, first: u64,
+    move pixels: Vec<u8>, other: [u8], mut flat: Vec<u32>) -> (Vec<u8>,u64) needs { std.tasks.Tasks } fails { Error } {
+    let size = g.size+2*g.uv
+    let reusable = pixels.is_empty() && d.spare.len() == size && d.spare_stride == g.mbw*24 && d.spare_flat.len() == g.mbw*g.mbh
+    if pixels.is_empty() {
+        pixels = if d.spare.len() == size { std.mem.replace(mut d.spare,[]) } else { Vec.filled(size,0u8) }
+    }
+    if pixels.len() != size { fail .Video }
+    let (starts,rows) = if h.structure == 3 && first == 0 && std.tasks.Tasks.width() > 1 { v2_rows(data,slices,d.seq,g) } else { (Vec.with_capacity<u64>(0),0u64) }
+    if rows > 0 {
+        let pitch = size/g.mbh
+        let band = rows*pitch
+        let expanded = slices.len()*band
+        if expanded > size { pixels.resize_u8(expanded,0) }
+        let track = d.colors.deferred && h.kind != 3 && d.seq.chroma == 1
+        let colors = std.sync.Mutex.new<Vec<u32>>(Vec.filled(if track { g.mbw*g.mbh } else { 0u64 },0u32))
+        let failure = std.sync.Mutex.new<(u64,Error)>((slices.len(),.Video))
+        std.tasks.par_for_chunks_mut<u8>(mut pixels,band,|i, mut dst| {
+            let span = slices[i]
+            let b = Bits { data: data[span.start..span.end] }
+            let start = starts[i]*g.mbw
+            let end = starts[i+1]*g.mbw
+            let tags = Vec.filled(if track { end-start } else { 0u64 },0u32)
+            let reuse = reusable && starts[i] == rows*i
+            let err: Option<Error> = match try v2_slice_into(mut b,span.code.to_u64(),d,h,g,start,end,mut dst,[],start,mut tags,reuse) {
+                .Ok(cursor) => if cursor == end { .None } else { .Some(Error.Video) }
+                .Err(e) => .Some(e)
+            }
+            if track {
+                colors.with(|mut values| { let _ = std.slice.copy_from(mut values[start..end],tags) })
+            }
+            if err is .Some(e) {
+                failure.with(|mut f| { if i < f.0 { f = (i,e) } })
+            }
+        })
+        flat = std.sync.Mutex.into_inner(move colors)
+        let (index,error) = std.sync.Mutex.into_inner(move failure)
+        if index < slices.len() { fail error }
+        if expanded > size {
+            for i in 1u64..slices.len() {
+                let at = starts[i]*pitch
+                if at != i*band { pixels.copy_within(at,i*band,(starts[i+1]-starts[i])*pitch) }
+            }
+            pixels.truncate(size)
+        }
+        return (move pixels,g.mbw*g.mbh)
+    }
+    let limit = g.mbw*(if h.structure == 3 { g.mbh } else { g.mbh/2 })
+    let cursor = 0u64
+    let tags: Vec<u32> = []
+    for s in slices {
+        let b = Bits { data: data[s.start..s.end] }
+        cursor = v2_slice_into(mut b,s.code.to_u64(),d,h,g,0,limit,mut pixels,other,cursor,mut tags,false)?
+    }
+    (move pixels,cursor)
+}
+
+priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture needs { std.tasks.Tasks } fails { Error } {
     let pos = mpeg_start(data,0)
     let h = V2Header {}
     let pixels: Vec<u8> = []
+    let flat: Vec<u32> = []
     let other: Vec<u8> = []
     let first = 0u64
     let cursor = 0u64
+    let slices: Vec<V2SliceSpan> = []
     while pos+4 <= data.len() {
         let end = mpeg_start(data,pos+4)
         let b = Bits { data: data[pos+4..end] }
@@ -97,9 +208,16 @@ priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture fails { Error } {
             if h.kind != 0 { break }
             d.seq = v2_sequence(mut b)?
         } else if code == 0xb5 {
-            if cursor != 0 { fail .Malformed }
+            if cursor != 0 || !slices.is_empty() { fail .Malformed }
             v2_extension(mut d.seq,mut h,mut b)?
         } else if code == 0 {
+            if !slices.is_empty() {
+                let g = v2_grid(d.seq)?
+                let (p,c) = v2_run_slices(data,slices,mut d,h,g,first,move pixels,other,mut flat)?
+                pixels = move p
+                cursor = c
+                slices.clear()
+            }
             if h.kind != 0 {
                 if h.structure == 3 || first != 0 { fail .Video }
                 let g = v2_grid(d.seq)?
@@ -111,23 +229,30 @@ priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture fails { Error } {
             h = v2_header(mut b)?
         } else if code > 0 && code <= 0xaf {
             if h.kind == 0 || (first != 0 && h.structure+first != 3) { fail .Video }
-            let g = v2_grid(d.seq)?
-            if pixels.is_empty() { pixels = Vec.filled(g.size+2*g.uv,0u8) }
-            if pixels.len() != g.size+2*g.uv { fail .Video }
-            cursor = v2_slice(mut b,code.to_u64(),d,h,g,mut pixels,other,cursor)?
+            slices.push(V2SliceSpan { code, start: pos+4, end })
         }
         pos = end
     }
     let g = v2_grid(d.seq)?
+    if !slices.is_empty() {
+        let (p,c) = v2_run_slices(data,slices,mut d,h,g,first,move pixels,other,mut flat)?
+        pixels = move p
+        cursor = c
+    }
     if h.structure+first != 3 || cursor*(if first == 0 { 1u64 } else { 2u64 }) != g.mbw*g.mbh { fail .Video }
-    V2Picture { h, pixels: move pixels }
+    V2Picture { h, pixels: move pixels, flat: move flat }
 }
 
 priv fn v2_store(mut d: Mpeg2, move pic: V2Picture) {
-    if pic.h.kind != 3 { d.past = std.mem.replace(mut d.future,move pic.pixels) }
+    d.spare_flat = []
+    if pic.h.kind != 3 {
+        d.latest_flat = move pic.flat
+        d.latest_stride = ((d.seq.width+15)/16)*24
+        d.spare = std.mem.replace(mut d.past,std.mem.replace(mut d.future,move pic.pixels))
+    } else { d.spare = move pic.pixels }
 }
 
-priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Error } {
+priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool, mut queue: Vec<QueuedFrame>) -> Frame needs { std.tasks.Tasks } fails { Error } {
     if !display {
         let at = std.bytes.find(data,0,data.len(),b"\x00\x00\x01\x00")
         if at < data.len() && data.len()-at >= 6 && (data[at+5]>>3)&7 == 3 { return Frame {} }
@@ -139,7 +264,13 @@ priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Erro
         let g = v2_grid(s)?
         let signal = video_signal(d.colors.container,s.primaries,s.transfer,s.matrix,false)
         if s.chroma == 1 {
-            frame = output420(mut d.colors,signal,pic.pixels,[],8,g.mbw*16,g.mbh*16,0,0,s.width,s.height)
+            if pic.h.kind == 3 {
+                frame = output420_owned_bytes(mut d.colors,signal,move pic.pixels,g.mbw*24,g.mbh*16,0,0,s.width,s.height,true)
+                frame.pixel_aspect = v2_aspect(s)
+                return frame
+            }
+            frame = anchor420(mut d.colors,signal,pic.pixels,g.mbw*24,g.mbh*16,s.width,s.height,true)
+            frame.source.flat = pic.flat.clone()
             frame.pixel_aspect = v2_aspect(s)
         } else {
             let planes = [VideoPlane {};3]
@@ -150,6 +281,8 @@ priv fn v2_decode(mut d: Mpeg2, data: [u8], display: bool) -> Frame fails { Erro
             frame = scalar_frame(mut d.colors,signal,pic.pixels,[],planes,8,v2_aspect(s),false)
         }
     }
+    let anchor = pic.h.kind != 3
     v2_store(mut d,move pic)
+    if anchor { release_anchor(mut queue,mut d.spare) }
     frame
 }

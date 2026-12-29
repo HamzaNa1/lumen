@@ -46,13 +46,17 @@ jobs:
         with:
           browsers: ${{ inputs.project == 'native' && 'chromium' || inputs.project }}
           legacy: ${{ inputs.product != 'source' }}
+      - name: Install runtime for the released Electron desktop
+        if: runner.os == 'Linux' && inputs.project == 'native' && inputs.product == 'server'
+        run: sudo apt-get install -y --no-install-recommends mpv libmpv2 xvfb xauth
       - name: Run client scenarios
         shell: bash
         env:
           PRODUCT: ${{ inputs.product }}
           PROJECT: ${{ inputs.project }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: out/lumen-build test "$PRODUCT" "$PROJECT" --all --shard "$SHARD" ${{ runner.os == 'Windows' && '--no-build' || '' }}
+          DISPLAY_COMMAND: ${{ runner.os == 'Linux' && inputs.project == 'native' && inputs.product == 'server' && 'xvfb-run -a' || '' }}
+        run: $DISPLAY_COMMAND out/lumen-build test "$PRODUCT" "$PROJECT" --all --shard "$SHARD" ${{ runner.os == 'Windows' && '--no-build' || '' }}
       - uses: ./.github/actions/e2e-artifacts
         if: ${{ !cancelled() }}
         with:

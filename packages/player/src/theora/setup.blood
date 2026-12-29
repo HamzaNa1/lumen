@@ -22,12 +22,15 @@ priv struct Theora {
     limits: [i64;64] = [0;64]
     matrices: Vec<[i16;64]> = []
     trees: Vec<i16> = []
-    roots: [i16;80] = [0;80]
+    codes: Vec<ThCodes> = []
     planes: [VideoPlane;3] = [VideoPlane {};3]
     order: Vec<u32> = []
     ends: Vec<u32> = []
     macro: Vec<u32> = []
     previous: Vec<u8> = []
+    previous_flat: Vec<u8> = []
+    spare_flat: Vec<u8> = []
+    spare: Vec<u8> = []
     golden: Vec<u8> = []
     colors: ColorOutput = ColorOutput {}
 }
@@ -136,7 +139,8 @@ priv fn th_open(config: [u8]) -> Theora fails { Error } {
     th_quant(mut d,mut b)?
     for i in 0u64..80 {
         let start = d.trees.len()
-        d.roots[i] = th_tree(mut b,mut d.trees,start)?
+        let root = th_tree(mut b,mut d.trees,start)?
+        d.codes.push(th_codes(d.trees,root.to_i64())?)
     }
     th_layout(mut d)
     move d

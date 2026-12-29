@@ -225,5 +225,63 @@ test "cropped 10-bit chroma and window filtering agree at boundaries between row
         let columns = row_filters(w,width)
         filter_rows(mut pixels,whole,columns,width,height,0)
         assert texture == pixels.view_of()
+
+        let packed = Vec.filled(input.len(),0i16)
+        for y in 0u64..560 {
+            let uv = 1040*560+(y&1)*520*280+(y/2)*520
+            copy_samples(mut packed,y*1560,input,y*1040,1040)
+            copy_samples(mut packed,y*1560+1040,input,uv,520)
+        }
+        let alternating = output420(mut colors,signal,[],packed,10,1560,560,6,8,w,h,true)
+        renderer.render(mut alternating,762,412)
+        assert alternating.pixels.view_of() == whole.pixels.view_of()
+    }
+}
+
+test "recycled RGB updates neighboring chroma edges and follows changes in color matrix" {
+    provide { std.tasks.PoolTasks } {
+        let w = 1024u64
+        let h = 512u64
+        let renderer = VideoRenderer.new()
+        let input = Vec.filled(w*h*3/2,512i16)
+        let versions = Vec.filled((w/16)*(h/16),1u64)
+        let buf = RgbBuffer {}
+        for pass in 0u64..3 {
+            if pass == 1 {
+                for y in 128u64..136 {
+                    for x in 256u64..264 { input[w*h+y*(w/2)+x] = 672 }
+                }
+                versions[16*(w/16)+32] = 2
+            }
+            let signal = VideoSignal { matrix: if pass == 2 { 6i64 } else { 1i64 }, horizontal: 2 }
+            let colors = ColorOutput {}
+            let expected = output420(mut colors,signal,[],input,10,w,h,0,0,w,h)
+            colors.deferred = true
+            let frame = output420(mut colors,signal,[],input,10,w,h,0,0,w,h)
+            frame.source.versions = versions.clone()
+            let recycled = std.mem.replace(mut buf,RgbBuffer {})
+            let _ = renderer.render_reusing(mut frame,512,256,move recycled)
+            assert frame.rgba() == expected.rgba()
+            buf = frame.take_rgb()
+        }
+        let bytes = Vec.filled(w*h*3/2,112u8)
+        let signal = VideoSignal { matrix: 6, horizontal: 2 }
+        for pass in 0u64..3 {
+            if pass == 1 {
+                for y in 256u64..272 {
+                    for x in 512u64..528 { bytes[w*y+x] = 192 }
+                }
+            }
+            if pass == 2 { bytes[w*h+128*(w/2)+255] = 181 }
+            let colors = ColorOutput {}
+            let expected = output420(mut colors,signal,bytes,[],8,w,h,0,0,w,h)
+            colors.deferred = true
+            let frame = output420(mut colors,signal,bytes,[],8,w,h,0,0,w,h)
+            frame.source.blocks = Vec.filled(3*versions.len(),0u8)
+            let recycled = std.mem.replace(mut buf,RgbBuffer {})
+            let _ = renderer.render_reusing(mut frame,512,256,move recycled)
+            assert frame.rgba() == expected.rgba()
+            buf = frame.take_rgb()
+        }
     }
 }

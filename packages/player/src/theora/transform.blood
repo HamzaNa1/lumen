@@ -1,52 +1,76 @@
 namespace player
 
-@inline
-priv fn th_wrap(x: i64) -> i64 { ((x+32768)&65535)-32768 }
+@inline(always)
+@overflow(wrap)
+priv fn th_wrap(x: i64) -> i64 { x.to_i16().to_i64() }
 
 // Theora 7.9.3 truncates to a signed word before the 45-degree rotations and between passes.
-@inline
-priv fn th_rotate(x: i64) -> i64 { (46341*th_wrap(x))>>16 }
+@inline(always)
+@overflow(wrap)
+priv fn th_word(x: simd<i32,8>) -> simd<i32,8> {
+    let n = std.simd.i32x8.splat(16)
+    (x<<n)>>n
+}
 
-@inline
-priv fn th_idct(x: [i64;8]) -> [i64;8] {
-    let a = th_rotate(x[0]+x[4])
-    let b = th_rotate(x[0]-x[4])
-    let c = ((25080*x[2])>>16)-((60547*x[6])>>16)
-    let e = ((60547*x[2])>>16)+((25080*x[6])>>16)
-    let p = ((12785*x[1])>>16)-((64277*x[7])>>16)
-    let q = ((54491*x[5])>>16)-((36410*x[3])>>16)
-    let r = ((36410*x[5])>>16)+((54491*x[3])>>16)
-    let s = ((64277*x[1])>>16)+((12785*x[7])>>16)
+@inline(always)
+@overflow(wrap)
+priv fn th_rotate(x: simd<i32,8>) -> simd<i32,8> {
+    (std.simd.i32x8.splat(46341)*th_word(x))>>std.simd.i32x8.splat(16)
+}
+
+@inline(always)
+priv fn th_column(v: [i32;64], j: u64) -> simd<i32,8> {
+    std.simd.i32x8.from_array([v[j],v[j+8],v[j+16],v[j+24],v[j+32],v[j+40],v[j+48],v[j+56]])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn th_idct(v: [i32;64]) -> [simd<i32,8>;8] {
+    let shift = std.simd.i32x8.splat(16)
+    let v0 = th_column(v,0)
+    let v1 = th_column(v,1)
+    let v2 = th_column(v,2)
+    let v3 = th_column(v,3)
+    let v4 = th_column(v,4)
+    let v5 = th_column(v,5)
+    let v6 = th_column(v,6)
+    let v7 = th_column(v,7)
+    let a = th_rotate(v0+v4)
+    let b = th_rotate(v0-v4)
+    let c = (std.simd.i32x8.splat(25080)*v2>>shift)-(std.simd.i32x8.splat(60547)*v6>>shift)
+    let e = (std.simd.i32x8.splat(60547)*v2>>shift)+(std.simd.i32x8.splat(25080)*v6>>shift)
+    let p = (std.simd.i32x8.splat(12785)*v1>>shift)-(std.simd.i32x8.splat(64277)*v7>>shift)
+    let q = (std.simd.i32x8.splat(54491)*v5>>shift)-(std.simd.i32x8.splat(36410)*v3>>shift)
+    let r = (std.simd.i32x8.splat(36410)*v5>>shift)+(std.simd.i32x8.splat(54491)*v3>>shift)
+    let s = (std.simd.i32x8.splat(64277)*v1>>shift)+(std.simd.i32x8.splat(12785)*v7>>shift)
     let u = th_rotate(p-q)
     let v = th_rotate(s-r)
     [
-        th_wrap(a+e+s+r),th_wrap(b+c+v+u),th_wrap(b-c+v-u),th_wrap(a-e+p+q),
-        th_wrap(a-e-p-q),th_wrap(b-c-v+u),th_wrap(b+c-v-u),th_wrap(a+e-s-r)
+        th_word(a+e+s+r),th_word(b+c+v+u),
+        th_word(b-c+v-u),th_word(a-e+p+q),
+        th_word(a-e-p-q),th_word(b-c-v+u),
+        th_word(b+c-v-u),th_word(a+e-s-r)
     ]
 }
 
-priv fn th_residual(d: Theora, f: ThFrame, plane: u64, index: u64) -> [i64;64] {
+@overflow(wrap)
+priv fn th_residual(d: Theora, f: ThFrame, plane: u64, index: u64) -> [i32;64] {
     let block = f.blocks[index]
     let base = (if block.mode == 1 { plane } else { plane+3 })*64
-    let dc = f.coeff[index][0].to_i64()*d.matrices[base+f.qi[0]][0].to_i64()
-    if block.next < 2 { return [(dc+15)>>5;64] }
+    let dc = block.dc.to_i32()*d.matrices[base+f.qi[0]][0].to_i32()
+    if block.coeff == 0 { return [(dc+15)>>5;64] }
     let scale = d.matrices[base+f.qi[block.qii]]
-    let out = [0i64;64]
-    let temp = [[0i64;8];8]
-    for y in 0u64..8 {
-        let v = [0i64;8]
-        for x in 0u64..8 {
-            let at = y*8+x
-            v[x] = th_wrap(f.coeff[index][at].to_i64()*scale[at].to_i64())
-        }
-        if y == 0 { v[0] = th_wrap(dc) }
-        temp[y] = th_idct(v)
+    let input = [0i32;64]
+    let c = f.coeff[block.coeff]
+    for i in 0u64..64 { input[i] = (c[i].to_i32()*scale[i].to_i32()).to_i16().to_i32() }
+    input[0] = dc.to_i16().to_i32()
+    let temp = [0i32;64]
+    let columns = th_idct(input)
+    for i in 0u64..8 { std.simd.i32x8.store_slice(columns[i],mut temp,i*8) }
+    let rows = th_idct(temp)
+    for i in 0u64..8 {
+        let v = (rows[i]+std.simd.i32x8.splat(8))>>std.simd.i32x8.splat(4)
+        std.simd.i32x8.store_slice(v,mut input,i*8)
     }
-    for x in 0u64..8 {
-        let v = [0i64;8]
-        for y in 0u64..8 { v[y] = temp[y][x] }
-        let column = th_idct(v)
-        for y in 0u64..8 { out[8*y+x] = (column[y]+8)>>4 }
-    }
-    out
+    input
 }

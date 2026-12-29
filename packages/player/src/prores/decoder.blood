@@ -11,7 +11,26 @@ priv struct ProPicture {
     fields: u8
 }
 
-priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 fails { Error } {
+@derive(Copy)
+priv struct ProSliceJob {
+    part: ProSlice
+    y_start: u64
+    y_end: u64
+    u_start: u64
+    u_end: u64
+    v_start: u64
+    v_end: u64
+}
+
+priv fn pro_err_code(e: Error) -> u64 {
+    match e {
+        .Truncated => 1u64
+        .Video => 2u64
+        _ => 3u64
+    }
+}
+
+priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 needs { std.tasks.Tasks } fails { Error } {
     if packet.len() < 8 { fail .Truncated }
     let head = (packet[0]>>3).to_u64()
     let size = std.bytes.load_u32_be(packet,1).to_u64()
@@ -32,6 +51,66 @@ priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 fails {
     let table = head
     let pos = head+2*h*columns
     if pos > size { fail .Truncated }
+    if pic.fields == 0 && pic.alpha == 0 && h >= 2 && std.tasks.Tasks.width() > 1 {
+        let jobs = Vec.with_capacity<ProSliceJob>(h*columns)
+        for y in 0u64..h {
+            let x = 0u64
+            span = maximum
+            for _ in 0u64..columns {
+                while span > w-x { span >>= 1 }
+                let end = pos+std.bytes.load_u16_be(packet,table).to_u64()
+                if end > size { fail .Truncated }
+                let slice_data = packet[pos..end]
+                if slice_data.len() < 6 { fail .Truncated }
+                let shead = (slice_data[0]>>3).to_u64()
+                let q = slice_data[1].to_i64()
+                if q < 1 || q > 224 || shead < 6 { fail .Video }
+                let u = shead+std.bytes.load_u16_be(slice_data,2).to_u64()
+                let v = u+std.bytes.load_u16_be(slice_data,4).to_u64()
+                if v > slice_data.len() { fail .Truncated }
+                let part = ProSlice {
+                    left: x*16, top: y*16, vertical: 1, length: span,
+                    rows: std.num.min(16u64,height-16*y),
+                    scale: if q > 128 { (q-128)*4+128 } else { q }
+                }
+                jobs.push(ProSliceJob {
+                    part, y_start: pos+shead, y_end: pos+u,
+                    u_start: pos+u, u_end: pos+v,
+                    v_start: pos+v, v_end: end
+                })
+                x += span
+                table += 2
+                pos = end
+            }
+        }
+        let job_view = jobs.view_of()
+        let failed = std.sync.Atomic.new(0u64)
+        for channel in 0u64..3 {
+            let p = pic.planes[channel]
+            let weights = if channel == 0 { pic.luma } else { pic.chroma }
+            let depth = pic.depth
+            let plane_end = p.offset+p.stride*p.rows
+            let strip_len = 16*p.stride
+            std.tasks.par_for_chunks_mut<i16>(mut pic.pixels[p.offset..plane_end],strip_len,|row, mut strip| {
+                let origin = p.offset+row*strip_len
+                let first = row*columns
+                for c in 0u64..columns {
+                    let job = job_view[first+c]
+                    let (a,b) = if channel == 0 { (job.y_start,job.y_end) }
+                        else if channel == 1 { (job.u_start,job.u_end) }
+                        else { (job.v_start,job.v_end) }
+                    if (try pro_channel_into(mut strip,origin,p,weights,depth,job.part,channel,packet[a..b])) is .Err(e) {
+                        failed.store(pro_err_code(e),.Relaxed)
+                        return
+                    }
+                }
+            })
+            let err = failed.load(.Relaxed)
+            if err == 1 { fail .Truncated }
+            if err != 0 { fail .Video }
+        }
+        return size
+    }
     for y in 0u64..h {
         let x = 0u64
         span = maximum
@@ -52,7 +131,7 @@ priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 fails {
     size
 }
 
-priv fn pro_picture(packet: [u8], container: VideoSignal) -> ProPicture fails { Error } {
+priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) -> ProPicture needs { std.tasks.Tasks } fails { Error } {
     if packet.len() < 20 { fail .Truncated }
     let data = packet
     if std.bytes.load_u32_be(data,4) == tag("icpf") {
@@ -91,23 +170,24 @@ priv fn pro_picture(packet: [u8], container: VideoSignal) -> ProPicture fails { 
         pic.planes[i] = VideoPlane { offset: samples, width, height: h, stride: width, rows: h, sx }
         samples += width*h
     }
-    pic.pixels = Vec.filled(samples,0i16)
+    pic.pixels = if spare.len() == samples && alpha == 0 { move spare } else { Vec.filled(samples,0i16) }
     let top = if fields == 2 { 1u64 } else { 0u64 }
     let n = pro_field(mut pic,data[header..],top)?
     if fields != 0 { let _ = pro_field(mut pic,data[header+n..],1-top)? }
     move pic
 }
 
-priv fn pro_decode(mut colors: ColorOutput, packet: [u8]) -> Frame fails { Error } {
-    let pic = pro_picture(packet,colors.container)?
+priv fn pro_decode(mut colors: ColorOutput, packet: [u8], move spare: Vec<i16>) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let pic = pro_picture(packet,colors.container,move spare)?
     let planes = [pic.planes[0],pic.planes[1],pic.planes[2]]
+    if pic.alpha == 0 {
+        return planar_frame_owned(mut colors,pic.signal,move pic.pixels,planes,pic.depth,1.0)
+    }
     let frame = planar_frame(mut colors,pic.signal,pic.pixels,planes,pic.depth,1.0)
-    if pic.alpha != 0 {
-        frame.has_alpha = true
-        frame.hdr_codes.clear()
-        for i in 0u64..frame.width*frame.height {
-            frame.pixels[4*i+3] = (pic.pixels[pic.planes[3].offset+i].to_i64()>>(pic.depth-8)).to_u8()
-        }
+    frame.has_alpha = true
+    frame.hdr_codes.clear()
+    for i in 0u64..frame.width*frame.height {
+        frame.pixels[4*i+3] = (pic.pixels[pic.planes[3].offset+i].to_i64()>>(pic.depth-8)).to_u8()
     }
     move frame
 }

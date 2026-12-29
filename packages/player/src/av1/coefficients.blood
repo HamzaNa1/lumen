@@ -12,15 +12,17 @@ priv fn a1_tx_set(h: A1Header, tx: u64, inter: bool) -> u64 {
     if A1_SQUARE[tx] == 2 { 2u64 } else { 1u64 }
 }
 
-priv fn a1_type(f: A1Frame, mut r: A1Reader, a: A1Block, p: u64, x: u64, y: u64, tx: u64) -> u64 fails { Error } {
-    let h = f.pic.h
+@inline(always)
+priv fn a1_kind_at(row: u64, col: u64) -> u64 { (row&31)*32+(col&31) }
+
+priv fn a1_type(h: A1Header, mut r: A1Reader, kinds: [u8;1024], a: A1Block, p: u64, x: u64, y: u64, tx: u64) -> u64 fails { Error } {
     let set = a1_tx_set(h,tx,a.cell.inter)
     if a.lossless || set == 0 { return 0u64 }
     if p != 0 {
         if !a.cell.inter { return A1_MODE_TX[a.cell.uv.to_u64()] }
         let col = std.num.max(a.x,(x/4)<<h.s.sx)
         let row = std.num.max(a.y,(y/4)<<h.s.sy)
-        let kind = f.kind[row*h.cols+col].to_u64()
+        let kind = kinds[a1_kind_at(row,col)].to_u64()
         if set == 3 && kind != 0 && kind != 9 { return 0u64 }
         if set == 2 && kind >= 12 { return 0u64 }
         return kind
@@ -43,7 +45,7 @@ priv fn a1_eob(mut r: A1Reader, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 
     let off = [ACDF_EOB_PT_16,ACDF_EOB_PT_32,ACDF_EOB_PT_64,ACDF_EOB_PT_128,
         ACDF_EOB_PT_256,ACDF_EOB_PT_512,ACDF_EOB_PT_1024][log]
     let c = if log < 5 { 2*plane+a1_num(cls != 0) } else { plane }
-    let pt = 1+a1_sym(mut r,off,c,log+5)?
+    let pt = 1+a1_sym(mut r,off,c,log+5,true)?
     if pt <= 2 { return pt }
     let shift = pt-3
     let high = a1_num(a1_prob(mut r,ACDF_EOB_EXTRA,ctx*9+shift)?)
@@ -51,102 +53,233 @@ priv fn a1_eob(mut r: A1Reader, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 
 }
 
 @inline
+@overflow(wrap)
 priv fn a1_pos(tx: u64, cls: u64, i: u64) -> u64 {
     if cls == 0 { return A1_SCAN[A1_SCAN_BASE[tx]+i].to_u64() }
     if cls == 2 { return i }
-    (i%A1_TH[tx])*A1_TW[tx]+i/A1_TH[tx]
+    let th = A1_TH[tx]
+    let tb = A1_TB[tx]
+    ((i&(th-1))<<A1_TL[tx])+(i>>tb)
 }
 
-@inline
-priv fn a1_neighbor(q: [i64], w: u64, h: u64, x: u64, y: u64, limit: u64) -> u64 {
-    if x >= w || y >= h { 0u64 } else { std.num.min(limit,q[y*w+x].to_u64()) }
+// Each nibble maps a clipped neighbor sum to min(4, (sum+1)/2).
+priv const A1_DIAGONAL_CTX: u64 = 0x4444444443322110
+priv const A1_DIAGONAL_BASE: [u8;11] = [0,1,1,6,6,6,6,6,6,6,21]
+
+priv struct A1Levels {
+    // Index zero stands in for missing neighbors. DC occupies that slot and is decoded last.
+    // The scan position and base probability index each fit in one byte for 8x8 and 16x16.
+    diagonal: [u16;320] = [0;320]
+    neighbors: [[u8;3];320] = [[0;3];320]
+    mask8: [u64;64] = [0;64]
+    mask16_lo: [u64;256] = [0;256]
+    mask16_hi: [u64;256] = [0;256]
+    samples: [u8;1296] = [0;1296]
+    nonzero: [u16;1024] = [0;1024]
+    count: u64 = 0
+    plain_ac: u64 = 0
 }
 
-priv fn a1_context(q: [i64], tx: u64, w: u64, h: u64, cls: u64, at: u64, more: bool) -> u64 {
-    let x = at%w
-    let y = at/w
-    let limit = if more { 15u64 } else { 3u64 }
-    let sum = a1_neighbor(q,w,h,x+1,y,limit)+a1_neighbor(q,w,h,x,y+1,limit)
-    if cls == 0 { sum += a1_neighbor(q,w,h,x+1,y+1,limit) }
-    else if cls == 1 { sum += a1_neighbor(q,w,h,x+2,y,limit) }
-    else { sum += a1_neighbor(q,w,h,x,y+2,limit) }
-    if more {
-        let near = if cls == 0 { x < 2 && y < 2 } else if cls == 1 { x == 0 } else { y == 0 }
-        return std.num.min(6u64,(sum+1)>>1)+(if at == 0 { 0u64 } else if near { 7u64 } else { 14u64 })
+// A coefficient can affect five earlier positions within 16 (8x8) or 32 (16x16) scan steps.
+// One nibble per position holds the sum of at most five clipped values. DC has its own context.
+@overflow(wrap)
+priv fn a1_diagonals(mut levels: A1Levels) {
+    for tx in 1u64..3 {
+        let w = A1_TW[tx]
+        let start = A1_SCAN_BASE[tx]
+        let order = [0u64;256]
+        for i in 0u64..w*w {
+            let at = A1_SCAN[start+i].to_u64()
+            let base = A1_DIAGONAL_BASE[std.num.min(i,10u64)].to_u64()
+            levels.diagonal[i+64*(tx-1)] = ((base<<8)|at).to_u16()
+            order[at] = i
+            let x = at&(w-1)
+            let y = at/w
+            let low = 0u64
+            let high = 0u64
+            let offsets = [if x > 0 { 1u64 } else { 0u64 },if y > 0 { w } else { 0u64 },
+                if x != 0 && y != 0 { w+1 } else { 0u64 },if x > 1 { 2u64 } else { 0u64 },if y > 1 { 2*w } else { 0u64 }]
+            for n in 0u64..5 {
+                let off = offsets[n]
+                if off == 0 { continue }
+                let j = order[at-off]
+                if n < 3 { levels.neighbors[j+64*(tx-1)][n] = i.to_u8() }
+                if j == 0 { continue }
+                let span = i-j-1
+                if span < 16 { low |= 1u64<<(4*span) }
+                else { high |= 1u64<<(4*(span-16)) }
+            }
+            if tx == 1 { levels.mask8[i] = low }
+            else { levels.mask16_lo[i] = low; levels.mask16_hi[i] = high }
+        }
     }
-    let off = 0u64
-    if cls == 0 {
-        if at == 0 { return 0u64 }
-        sum += a1_neighbor(q,w,h,x+2,y,3)+a1_neighbor(q,w,h,x,y+2,3)
-        off = A1_BASE_CTX[25*tx+5*std.num.min(y,4u64)+std.num.min(x,4u64)].to_u64()
-    } else {
-        if cls == 1 { sum += a1_neighbor(q,w,h,x+3,y,3)+a1_neighbor(q,w,h,x+4,y,3) }
-        else { sum += a1_neighbor(q,w,h,x,y+3,3)+a1_neighbor(q,w,h,x,y+4,3) }
-        off = 26+5*std.num.min(if cls == 1 { x } else { y },2u64)
-    }
-    off+std.num.min(4u64,(sum+1)>>1)
 }
 
-priv fn a1_levels_decode(mut r: A1Reader, mut q: [i64], tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 fails { Error } {
+@overflow(wrap)
+priv fn a1_extended_level(mut r: A1Reader, base: u64, mut cur: A1Interval) -> u64 fails { Error } {
+    let level = 3u64
+    for _ in 0u64..4 {
+        let extra = a1_sym4(mut r,ACDF_COEFF_BR,base,mut cur)?
+        level += extra
+        if extra != 3 { break }
+    }
+    level
+}
+
+@overflow(wrap)
+priv fn a1_levels_decode(mut r: A1Reader, mut levels: A1Levels, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 fails { Error } {
+    let eob = a1_eob(mut r,A1_ADJUST[tx],ctx,plane,cls)?
+    if tx == 1 && cls == 0 { return a1_levels_class(mut r,mut levels,eob,1,ctx,plane,0)? }
+    if tx == 2 && cls == 0 { return a1_levels_class(mut r,mut levels,eob,2,ctx,plane,0)? }
+    a1_levels_class(mut r,mut levels,eob,tx,ctx,plane,cls)?
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn a1_levels_class(mut r: A1Reader, mut levels: A1Levels, eob: u64, tx: u64, ctx: u64, plane: u64, cls: u64) -> u64 fails { Error } {
     let adj = A1_ADJUST[tx]
     let w = A1_TW[adj]
     let h = A1_TH[adj]
-    for i in 0u64..w*h { q[i] = 0 }
-    let eob = a1_eob(mut r,adj,ctx,plane,cls)?
-    let i = eob
-    while i != 0 {
-        i -= 1
-        let at = a1_pos(tx,cls,i)
-        let level = 0u64
-        if i+1 == eob {
-            let category = a1_num(i != 0)+a1_num(i > w*h/8)+a1_num(i > w*h/4)
-            level = 1+a1_sym(mut r,ACDF_COEFF_BASE_EOB,4*ctx+category,3)?
-        } else {
-            let c = a1_context(q,tx,w,h,cls,at,false)
-            level = a1_sym(mut r,ACDF_COEFF_BASE,42*ctx+c,4)?
-        }
-        if level == 3 {
-            let c = a1_context(q,tx,w,h,cls,at,true)
-            let base = 21*(if ctx < 8 { ctx } else { 6+plane })+c
-            for _ in 0u64..4 {
-                let extra = a1_sym(mut r,ACDF_COEFF_BR,base,4)?
-                level += extra
-                if extra != 3 { break }
+    let log_w = A1_TL[adj]
+    let diagonal = cls == 0 && (tx == 1 || tx == 2)
+    let pitch = w+4
+    let size = if diagonal { w*h } else { pitch*(h+4) }
+    for i in 0u64..size { levels.samples[i] = 0 }
+    let scan_base = A1_SCAN_BASE[tx]
+    let ctx42 = 42*ctx
+    let br_off = 21*(if ctx < 8 { ctx } else { 6+plane })
+    let base_tx = 25*tx
+    let sums = 0u64
+    let next = 0u64
+    // Levels are stored backwards. The first escape bounds the final uninterrupted run of AC signs.
+    let plain_ac = 1024u64
+    let count = 0u64
+    let i = eob-1
+    let category = a1_num(i != 0)+a1_num(i > (w*h)>>3)+a1_num(i > (w*h)>>2)
+    let level = 1+a1_sym3(mut r,ACDF_COEFF_BASE_EOB,4*ctx+category)?
+    let cur = A1Interval { range: r.range<<48, value: r.value, left: r.left }
+    let at = if cls == 0 { A1_SCAN[scan_base+i].to_u64() } else { a1_pos(tx,cls,i) }
+    let x = at&(w-1)
+    let y = at>>log_w
+    let pos = at+4*y
+    while true {
+        let clipped = level
+        if cls == 0 {
+            if tx == 1 { sums = (sums>>4)+clipped*levels.mask8[i] }
+            else if tx == 2 {
+                sums = ((sums>>4)|(next<<60))+clipped*levels.mask16_lo[i]
+                next = (next>>4)+clipped*levels.mask16_hi[i]
             }
         }
-        q[at] = level.to_i64()
+        if level == 3 {
+            let sum = 0u64
+            if diagonal {
+                let links = levels.neighbors[i+64*(tx-1)]
+                sum = levels.samples[links[0]].to_u64()+levels.samples[links[1]].to_u64()+levels.samples[links[2]].to_u64()
+            } else {
+                let step = if cls == 0 { pitch+1 } else if cls == 1 { 2u64 } else { 2*pitch }
+                sum = levels.samples[pos+1].to_u64()+levels.samples[pos+pitch].to_u64()+levels.samples[pos+step].to_u64()
+                sum >>= 4
+            }
+            let near = if cls == 0 { x < 2 && y < 2 } else if cls == 1 { x == 0 } else { y == 0 }
+            let base = br_off+std.num.min(6u64,(sum+1)>>1)+(if at == 0 { 0u64 } else if near { 7u64 } else { 14u64 })
+            level = a1_extended_level(mut r,base,mut cur)?
+            if level == 15 && plain_ac > count { plain_ac = count }
+        }
+        if diagonal { levels.samples[i] = level.to_u8() }
+        else { levels.samples[pos] = ((level<<4)|clipped).to_u8() }
+        levels.nonzero[count] = ((level<<10)|at).to_u16()
+        count += a1_num(level != 0)
+        if i == 0 { break }
+        i -= 1
+        let tag = if diagonal { levels.diagonal[i+64*(tx-1)].to_u64() } else { 0u64 }
+        at = if diagonal { tag&255 } else if cls == 0 { A1_SCAN[scan_base+i].to_u64() } else { a1_pos(tx,cls,i) }
+        x = at&(w-1)
+        y = at>>log_w
+        pos = at+4*y
+        let c = 0u64
+        if diagonal {
+            c = (tag>>8)+((A1_DIAGONAL_CTX>>(4*(sums&15)))&15)
+        } else {
+            let sum = levels.samples[pos+1].to_u64()+levels.samples[pos+pitch].to_u64()
+            if cls == 0 {
+                if at != 0 {
+                    sum += levels.samples[pos+pitch+1].to_u64()+levels.samples[pos+2].to_u64()+levels.samples[pos+2*pitch].to_u64()
+                    c = A1_BASE_CTX[base_tx+5*std.num.min(y,4u64)+std.num.min(x,4u64)].to_u64()+std.num.min(4u64,((sum&15)+1)>>1)
+                }
+            } else {
+                let step = if cls == 1 { 1u64 } else { pitch }
+                sum += levels.samples[pos+step*2].to_u64()+levels.samples[pos+step*3].to_u64()+levels.samples[pos+step*4].to_u64()
+                c = 26+5*std.num.min(if cls == 1 { x } else { y },2u64)+std.num.min(4u64,((sum&15)+1)>>1)
+            }
+        }
+        level = a1_sym4(mut r,ACDF_COEFF_BASE,ctx42+c,mut cur)?
     }
+    r.range = cur.range>>48
+    r.value = cur.value
+    r.left = cur.left
+    levels.count = count
+    levels.plain_ac = plain_ac
     eob
 }
 
-priv fn a1_dequant(mut r: A1Reader, mut q: [i64], h: A1Header, a: A1Block, p: u64, tx: u64, kind: u64,
-    cls: u64, eob: u64, sign_ctx: u64) -> A1Context fails { Error } {
+@overflow(wrap)
+priv fn a1_dequant_sparse(mut t: A1Tile, mut out: Vec<TransformCoeff>, h: A1Header, a: A1Block, p: u64, tx: u64, kind: u64,
+    sign_ctx: u64) -> A1Context fails { Error } {
     let off = (h.s.depth-8).to_u64()*128
     let dc = A1_DC[off+std.num.clamp(a.q+h.dc[p],0,255).to_u64()]
     let ac = A1_AC[off+std.num.clamp(a.q+h.ac[p],0,255).to_u64()]
     let bound = 1i64<<(7+h.s.depth)
     let shift = if A1_TW[tx]*A1_TH[tx] > 1024 { 2i64 } else if A1_TW[tx]*A1_TH[tx] > 256 { 1i64 } else { 0i64 }
     let value = A1Context {}
+    let count = t.levels.count
+    let j = count
+    let matrix = h.qm[p] < 15 && kind < 9 && !a.lossless
+    let simple = !matrix && shift == 0 && ac*14 < bound
     let sum = 0i64
-    for i in 0u64..eob {
-        let at = a1_pos(tx,cls,i)
-        let v = q[at]
-        if v == 0 { continue }
-        let negative = if i == 0 { a1_prob(mut r,ACDF_DC_SIGN,3*a1_num(p != 0)+sign_ctx)? } else { a1_binary(mut r,16384)? }
+    while j > 0 {
+        if simple && j >= 5 && j < count && j <= t.levels.plain_ac && (t.r.range&255) == 8 {
+            let n = std.num.min(j,16u64)
+            let signs = a1_signs(mut t.r,n)?
+            for z in 0u64..n {
+                j -= 1
+                let token = t.levels.nonzero[j]
+                let v = (token>>10).to_i64()
+                let scale = if (signs>>(n-z-1).to_u32())&1 != 0 { -ac } else { ac }
+                out.push(transform_coeff((token&1023).to_u64(),scale*v))
+                sum += v
+            }
+            continue
+        }
+        if simple && j < count && t.levels.nonzero[j-1] < (15u16<<10) {
+            j -= 1
+            let token = t.levels.nonzero[j]
+            let v = (token>>10).to_i64()
+            let scale = if a1_half_bit(mut t.r)? { -ac } else { ac }
+            out.push(transform_coeff((token&1023).to_u64(),scale*v))
+            sum += v
+            continue
+        }
+        j -= 1
+        let code = t.levels.nonzero[j].to_u64()
+        let at = code&1023
+        let v = (code>>10).to_i64()
+        let negative = if at == 0 { a1_prob(mut t.r,ACDF_DC_SIGN,3*a1_num(p != 0)+sign_ctx)? } else { a1_half_bit(mut t.r)? }
         if v == 15 {
             let n = 0u64
-            while !a1_binary(mut r,16384)? {
+            while !a1_half_bit(mut t.r)? {
                 n += 1
                 if n > 20 { fail .Video }
             }
-            v = 14+(1i64<<n.to_i64())+a1_literal(mut r,n)?.to_i64()
+            v = 14+(1i64<<n.to_i64())+a1_literal(mut t.r,n)?.to_i64()
         }
         sum += v
-        if i == 0 { value.dc = if negative { -1i8 } else { 1i8 } }
-        let scale = if i == 0 { dc } else { ac }
-        if h.qm[p] < 15 && kind < 9 && !a.lossless { scale = a1_quant_matrix(h.qm[p],p,tx,at,scale) }
+        if at == 0 { value.dc = if negative { -1i8 } else { 1i8 } }
+        let scale = if at == 0 { dc } else { ac }
+        if matrix { scale = a1_quant_matrix(h.qm[p],p,tx,at,scale) }
         let dq = ((v*scale)&16777215)>>shift
-        q[at] = std.num.clamp(if negative { -dq } else { dq },-bound,bound-1)
+        let qv = std.num.clamp(if negative { -dq } else { dq },-bound,bound-1)
+        if qv != 0 { out.push(transform_coeff(at,qv)) }
     }
     value.level = std.num.min(63i64,sum).to_u8()
     value

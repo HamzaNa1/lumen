@@ -40,6 +40,7 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
             let movie = index(data)?
             let t = movie.tracks[0]
             let d = Hevc.new(t.config)?
+            let queued: Vec<QueuedFrame> = []
             let (chroma,depth,expected) = hevc_reference(name)
             let s = d.config.s
             assert s.display_w == t.width.to_i64() && s.display_h == t.height.to_i64()
@@ -58,12 +59,12 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
             for i in 0u64..expected.len() { order[t.decode_index(i)] = i }
             for i in 0u64..expected.len() {
                 let sample = t.samples[i]
-                let pic = h_access(mut d,data[sample.offset..sample.offset+sample.size.to_u64()])?
+                let pic = h_access(mut d,mut queued,data[sample.offset..sample.offset+sample.size.to_u64()])?
                 assert pic.output && planar_crc(mut bytes,planes,pic.yuv) == expected[order[i]]
                 h_store(mut d,move pic)?
             }
             let first = t.samples[0]
-            assert (try h_access(mut d,data[first.offset..first.offset+first.size.to_u64()/2])) is .Err(_)
+            assert (try h_access(mut d,mut queued,data[first.offset..first.offset+first.size.to_u64()/2])) is .Err(_)
             let middle = t.samples[t.decode_index(t.samples.len()/2)].pts
             let width = t.width
             let height = t.height
@@ -112,6 +113,193 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
             let chunk = present(mut stream,data)?
             if i == 10 || i == 11 { assert chunk.frame.width == 0 }
             else { assert std.hash.crc32(chunk.frame.pixels) == frames[i] }
+        }
+    }
+}
+
+test "HEVC deferred rendering with recycled YUV and RGB buffers matches direct output" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/hevc-rows.mp4")?
+        let direct = Playback.open(index(data)?,Selection {})?
+        let deferred = Playback.open_deferred(index(data)?,Selection {})?
+        let renderer = VideoRenderer.new()
+        let free_rgb = RgbBuffer {}
+        for _ in 0u64..12 {
+            let expected = present(mut direct,data)?
+            let got = present(mut deferred,data)?
+            let rgb_in = std.mem.replace(mut free_rgb,RgbBuffer {})
+            let spent = renderer.render_reusing(mut got.frame,0,0,move rgb_in)
+            if !spent.is_empty() { deferred.recycle_samples(move spent) }
+            assert got.frame.width == expected.frame.width && got.frame.height == expected.frame.height
+            assert std.hash.crc32(got.frame.pixels) == std.hash.crc32(expected.frame.pixels)
+            free_rgb = got.frame.take_rgb()
+        }
+    }
+}
+
+test "HEVC uniform predictions preserve recycled blocks across luma and chroma row layouts" {
+    let sequence = HSequence { width: 64, height: 32, depth: 10, chroma_depth: 10, format: 1, ctb: 4, cols: 4, rows: 2 }
+    let decoder = Hevc { config: HConfig { s: move sequence } }
+    let s = decoder.config.s
+    let dark = 0x40000000u32|(1023u32<<10)|(130u32<<20)
+    let light = 0x40000000u32|1023u32|(1u32<<10)|(915u32<<20)
+    let keep = 0x40000000u32|11u32|(11u32<<10)|(11u32<<20)
+    let jobs: Vec<HMotionBlock> = []
+    for tag in [H_POSITION,dark,dark,light] {
+        let x = (jobs.len()*16).to_u16()
+        jobs.push(HMotionBlock { x, y: 16, w: 16, h: 16, motion: 0, tag })
+    }
+    let prediction: Vec<Sum8> = []
+    let vectors = [[HVector {};2]]
+    for alternating in [false,true] {
+        let pixels = Vec.filled(64*32*3/2,11i16)
+        let count = if alternating { 1u64 } else { 3u64 }
+        for p in 0u64..count {
+            let span = (16/h_sy(s,p)).to_u64()*h_surface_pitch(s,p,alternating)
+            let start = h_surface_base(s,p,alternating)+span
+            h_predict_row(mut pixels[start..start+span],mut prediction,decoder,HSlice {},jobs,vectors,p,start,alternating)
+        }
+        for col in 0u64..4 {
+            assert h_flat_ctu(pixels,s,16*col,0,alternating) == keep
+            assert h_flat_ctu(pixels,s,16*col,16,alternating) == [keep,dark,dark,light][col]
+        }
+    }
+}
+
+test "HEVC tile job builder partitions multi-tile and multi-slice frames safely" {
+    let s = HSequence { cols: 4, rows: 4, width: 256, height: 256, ctb: 6 }
+    let p_tiles = HParams { tiles: true, cols: [0,2,4], rows: [0,2,4] }
+    let single = [HSliceUnit { sh: HSlice { entries: [0,10,20,30] }, bytes: [] }]
+    let jobs = h_build_tile_jobs(s,p_tiles,single)
+    assert jobs.len() == 4
+    assert jobs[0].left == 0 && jobs[0].top == 0 && jobs[0].right == 2 && jobs[0].bottom == 2
+    assert jobs[3].left == 2 && jobs[3].top == 2 && jobs[3].right == 4 && jobs[3].bottom == 4 && jobs[3].entry_idx == 3
+
+    let multi = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 2, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 8, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 10, entries: [0] }, bytes: [] }
+    ]
+    let mjobs = h_build_tile_jobs(s,p_tiles,multi)
+    assert mjobs.len() == 4 && mjobs[2].slice_idx == 2 && mjobs[2].top == 2 && mjobs[2].left == 0
+
+    let p_wpp = HParams { wpp: true, tiles: true, cols: [0,2,4], rows: [0,2,4] }
+    assert h_build_tile_jobs(s,p_wpp,single).is_empty()
+
+    let p_plain = HParams { cols: [0,4], rows: [0,4] }
+    let slices = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 8, entries: [0] }, bytes: [] }
+    ]
+    let sjobs = h_build_tile_jobs(s,p_plain,slices)
+    assert sjobs.len() == 2 && sjobs[0].top == 0 && sjobs[0].bottom == 2 && sjobs[1].top == 2 && sjobs[1].bottom == 4
+
+    let misaligned = [
+        HSliceUnit { sh: HSlice { first: 0, entries: [0] }, bytes: [] },
+        HSliceUnit { sh: HSlice { first: 5, entries: [0] }, bytes: [] }
+    ]
+    assert h_build_tile_jobs(s,p_plain,misaligned).is_empty()
+}
+
+test "HEVC significance runs use the scalar context for each position in all three scan orders" {
+    for scan in 0u64..3 {
+        for pc in 0u64..5 {
+            let log = if pc == 4 { 2u64 } else { 3u64 }
+            let origin = if log == 2 { HC_SIG } else if scan == 0 { HC_SIG+9 } else { HC_SIG+15 }
+            for i in 1u64..16 {
+                let point = H_SCAN_SUB[scan][i].to_u64()
+                let expected = h_sig_context(pc,point&3,point>>2,log,scan,true)
+                assert origin+((H_SIG_STEPS[pc][scan]>>(4*i))&15) == expected
+            }
+        }
+    }
+    let data = [0u8;256]
+    for i in 0u64..256 { data[i] = ((i*73+254)&255).to_u8() }
+    let s = HSequence {}
+    for mode in [0i64,7,25] {
+        for hide in [false,true] {
+            let normal = Entropy { b: Bits { data }, cabac: true, range: 510 }
+            let fast = Entropy { b: Bits { data }, cabac: true, range: 510 }
+            cabac_start(mut normal)?
+            cabac_start(mut fast)?
+            let expected = [0i64;1024]
+            let coeff = [0i16;64]
+            h_coeffs(mut normal,s,3,true,false,mode,hide,mut expected)?
+            let (last_x,last_y,ac) = h_coeffs_fast(mut fast,s,3,true,mode,hide,1,4,8,true,HScaling {},mut coeff)?
+            let max_x = 0u64
+            let max_y = 0u64
+            for i in 0u64..64 {
+                assert coeff[i].to_i64() == expected[i]
+                if expected[i] != 0 { max_x = std.num.max(max_x,i%8); max_y = std.num.max(max_y,i/8) }
+            }
+            assert last_x == max_x && last_y == max_y && ac == (max_x+max_y != 0)
+            assert normal.b.pos == fast.b.pos && normal.avail == fast.avail
+            assert normal.offset == fast.offset && normal.range == fast.range
+        }
+    }
+}
+
+test "grouped CABAC bypass reads preserve the arithmetic offset across refills and stop at the last bit" {
+    let data: [u8;16] = [0x73,0x55,0xba,0x04,0xff,0x21,0xad,0x8c,0x35,0x8b,0x7d,0xc0,0x11,0xfe,0x42,0x91]
+    for width in 1u64..49 {
+        let c = Entropy { b: Bits { data }, cabac: true, range: 367 }
+        cabac_start(mut c)?
+        let grouped = Entropy { b: Bits { data }, cabac: true, range: c.range }
+        cabac_start(mut grouped)?
+        cabac_refill(mut grouped,width)?
+        let quotient = grouped.offset.to_u64()/grouped.range.to_u64()
+        h_commit_bypass(mut grouped,quotient,width)
+        let b = Bits { data }
+        let offset = bits(mut b,9)?
+        while b.pos+width <= data.len()*8 {
+            let code = 0i64
+            for _ in 0u64..width {
+                offset = 2*offset+bit(mut b)?
+                code *= 2
+                if offset >= c.range { code += 1; offset -= c.range }
+            }
+            assert h_bypass(mut c,width.to_i64())? == code
+            assert c.offset>>48 == offset
+            assert c.b.pos-c.avail == b.pos
+            if b.pos == width+9 {
+                assert (quotient>>(48-width)).to_i64() == code
+                assert grouped.offset>>48 == offset
+                assert grouped.b.pos-grouped.avail == b.pos
+            }
+        }
+        assert (try h_bypass(mut c,width.to_i64())) is .Err(.Truncated)
+    }
+}
+
+test "HEVC skip and merge shortcut commits only complete CABAC intervals" {
+    let split = HC_SPLIT+1
+    let skip = HC_SKIP+2
+    let data: [u8;1] = [0]
+    for range in [256i64,371i64,510i64] {
+        let scalar = Entropy { b: Bits { data }, cabac: true, range, avail: 16 }
+        scalar.state[split] = 20
+        scalar.state[skip] = 7
+        scalar.state[HC_MERGE_IDX] = 42
+        let initial = scalar.state
+        assert bin(mut scalar,split)? == 0
+        assert bin(mut scalar,skip)? == 1
+        assert bin(mut scalar,HC_MERGE_IDX)? == 0
+        let used = 16-scalar.avail
+        let end = scalar.range<<(48-used.to_i64())
+        for offset in [end-1,end] {
+            for avail in [0u64,used] {
+                let c = Entropy { b: Bits { data }, cabac: true, range, avail, offset, state: initial }
+                if offset < end && avail == used {
+                    assert h_skip_merge(mut c,split,skip)
+                    assert c.range == scalar.range && c.offset == offset<<used.to_i64()
+                    assert c.avail == 0 && c.state == scalar.state
+                } else {
+                    assert !h_skip_merge(mut c,split,skip)
+                    assert c.range == range && c.offset == offset
+                    assert c.avail == avail && c.state == initial
+                }
+            }
         }
     }
 }

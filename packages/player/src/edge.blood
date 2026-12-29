@@ -9,17 +9,25 @@ priv struct EdgeFilter {
     width: u64
 }
 
+@inline
+@overflow(wrap)
 priv fn flat_edge(mut pixels: [i16], at: u64, step: u64, radius: u64) {
-    let v = [0i64;16]
-    for k in 0u64..2*radius { v[k] = pixels[at+k*step-radius*step].to_i64() }
-    let sum = (radius-1).to_i64()*v[0]
+    let v = [0i32;16]
+    let base = at-radius*step
+    let span = 2*radius
+    for k in 0u64..span { v[k] = pixels[base+k*step].to_i32() }
+    let sum = (radius-1).to_i32()*v[0]
     for i in 1u64..radius+1 { sum += v[i] }
-    for k in 1u64..2*radius-1 {
-        pixels[at+k*step-radius*step] = ((sum+v[k]+radius.to_i64())/(radius*2).to_i64()).to_i16()
-        sum += v[std.num.min(2*radius-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
+    let r = radius.to_i32()
+    let shift = if radius == 4 { 3i32 } else { 4i32 }
+    for k in 1u64..span-1 {
+        pixels[base+k*step] = ((sum+v[k]+r)>>shift).to_i16()
+        sum += v[std.num.min(span-1,k+radius)]-v[std.num.max(radius-1,k)+1-radius]
     }
 }
 
+@inline
+@overflow(wrap)
 priv fn narrow_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter, p0: i64, q0: i64, p1: i64, q1: i64) {
     let high = (p1-p0).abs() > f.threshold || (q1-q0).abs() > f.threshold
     let mid = 128*f.scale
@@ -33,5 +41,194 @@ priv fn narrow_edge(mut pixels: [i16], at: u64, step: u64, f: EdgeFilter, p0: i6
     if !high {
         pixels[at-2*step] = std.num.clamp(p1+((b+1)>>1),0,max).to_i16()
         pixels[at+step] = std.num.clamp(q1-((b+1)>>1),0,max).to_i16()
+    }
+}
+
+// AV1 filters four lanes. Duplicate them so the vector tests ignore unrelated samples.
+@inline(always)
+@overflow(wrap)
+priv fn edge_load(pix: [i16], short: bool, across: u64, at: u64) -> simd<i16,8> {
+    if !short { return read_edge8(pix,across,at) }
+    let a = pix[at]
+    let b = pix[at+across]
+    let c = pix[at+2*across]
+    let d = pix[at+3*across]
+    std.simd.i16x8.from_array([a,b,c,d,a,b,c,d])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn edge_store(mut pix: [i16], short: bool, across: u64, at: u64, v: simd<i16,8>) {
+    if !short { write_edge8(mut pix,across,at,v); return }
+    let arr = std.simd.i16x8.to_array(v)
+    for k in 0u64..4 { pix[at+k*across] = arr[k] }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn edge_widen(mut out: [simd<i16,8>], v: [simd<i16,8>], allowed: simd<bool,8>, n: u64) {
+    let r = std.simd.i16x8.splat(if n < 4 { 4i16 } else { 8i16 })
+    let shift = std.simd.i16x8.splat(if n < 4 { 3i16 } else { 4i16 })
+    let start = 7-n
+    let end = 8+n
+    let sum = std.simd.i16x8.splat(n.to_i16())*v[start]+r
+    for i in start+1..9 { sum += v[i] }
+    for i in start+1..end {
+        // The AV1 six- and fourteen-tap filters give extra weight to the two neighbors.
+        let weighted = if n&1 == 0 { v[i-1]+v[i]+v[i+1] } else { v[i] }
+        out[i] = std.simd.i16x8.select(allowed,(sum+weighted)>>shift,out[i])
+        sum += v[std.num.min(end,i+n+1)]-v[std.num.max(7u64,i)-n]
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn edge_limit8(v: simd<i16,8>, low: simd<i16,8>, high: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.max(low,std.simd.i16x8.min(high,v))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn filter_edge8(mut pixels: [i16], at: u64, step: u64, across: u64, f: EdgeFilter, av1: bool) {
+    let zero = std.simd.i16x8.splat(0)
+    let one = std.simd.i16x8.splat(1)
+    let two = std.simd.i16x8.splat(2)
+    let three = std.simd.i16x8.splat(3)
+    if !av1 && f.width == 2 {
+        let start = at-8*step
+        let diff = zero
+        if across != 1 {
+            for j in 0u64..8 {
+                let ptr = start+j*across
+                let base = std.simd.i16x8.splat(pixels[ptr])
+                let left = std.simd.i16x8.load_slice(pixels,ptr)
+                let right = std.simd.i16x8.load_slice(pixels,ptr+8)
+                diff |= (left^base)|(right^base)
+            }
+        } else {
+            let base = std.simd.i16x8.load_slice(pixels,at)
+            for j in 0u64..8 {
+                let top = std.simd.i16x8.load_slice(pixels,start+j*step)
+                let bottom = std.simd.i16x8.load_slice(pixels,at+j*step)
+                diff |= (top^base)|(bottom^base)
+            }
+        }
+        if std.simd.boolx8.all(diff == zero) { return }
+    }
+    let four = std.simd.i16x8.splat(4)
+    let vertical = !av1 && across != 1
+    let cols = [zero;8]
+    if vertical {
+        for j in 0u64..8 { cols[j] = std.simd.i16x8.load_slice(pixels,at+j*across-4) }
+        transpose_samples(mut cols)
+    }
+    let p0 = if vertical { cols[3] } else { edge_load(pixels,av1,across,at-step) }
+    let q0 = if vertical { cols[4] } else { edge_load(pixels,av1,across,at) }
+    let p1 = if vertical { cols[2] } else { edge_load(pixels,av1,across,at-2*step) }
+    let q1 = if vertical { cols[5] } else { edge_load(pixels,av1,across,at+step) }
+    let delta = vp_diff8(p0,q0)
+    let allowed = two*delta+(vp_diff8(p1,q1)>>one) <= std.simd.i16x8.splat(f.boundary.to_i16())
+    if !std.simd.boolx8.any(allowed) { return }
+    let v = [zero;16]
+    v[6] = p1
+    v[7] = p0
+    v[8] = q0
+    v[9] = q1
+    let var = std.simd.i16x8.max(vp_diff8(p1,p0),vp_diff8(q1,q0))
+    let jump = var
+    let diff = var
+    let reach = if av1 { std.num.min(f.width,3u64) } else { 3u64 }
+    for j in 2u64..reach+1 {
+        let p = if vertical { cols[3-j] } else { edge_load(pixels,av1,across,at-(j+1)*step) }
+        let q = if vertical { cols[4+j] } else { edge_load(pixels,av1,across,at+j*step) }
+        v[7-j] = p
+        v[8+j] = q
+        jump = std.simd.i16x8.max(jump,std.simd.i16x8.max(vp_diff8(p,v[8-j]),vp_diff8(q,v[7+j])))
+        diff = std.simd.i16x8.max(diff,std.simd.i16x8.max(vp_diff8(p,p0),vp_diff8(q,q0)))
+    }
+    let pass = allowed & (jump <= std.simd.i16x8.splat(f.limit.to_i16()))
+    if !std.simd.boolx8.any(pass) { return }
+    let radius = 2u64
+    let scale = std.simd.i16x8.splat(f.scale.to_i16())
+    let flat = if f.width == 0 { std.simd.boolx8.splat(false) } else { pass & (diff <= scale) }
+    let wide = std.simd.boolx8.splat(false)
+    let far_width = if av1 { 6u64 } else { 2u64 }
+    let far_radius = if av1 { 6u64 } else { 7u64 }
+    if f.width == far_width && std.simd.boolx8.any(flat) {
+        let far = diff
+        for j in 4u64..far_radius+1 {
+            let p = edge_load(pixels,av1,across,at-(j+1)*step)
+            let q = edge_load(pixels,av1,across,at+j*step)
+            v[7-j] = p
+            v[8+j] = q
+            far = std.simd.i16x8.max(far,std.simd.i16x8.max(vp_diff8(p,p0),vp_diff8(q,q0)))
+        }
+        wide = flat & (far <= scale)
+        diff = std.simd.i16x8.select(wide,far,diff)
+    }
+    if std.simd.boolx8.all((diff|delta) == zero) { return }
+    let out = v
+    let high = var > std.simd.i16x8.splat(f.threshold.to_i16())
+    let mid = std.simd.i16x8.splat((128*f.scale).to_i16())
+    let peak = mid+mid-one
+    let outer = std.simd.i16x8.select(high,edge_limit8(p1-q1,zero-mid,mid-one),zero)
+    let a = std.simd.i16x8.select(pass,edge_limit8(outer+three*(q0-p0),zero-mid,mid-one),zero)
+    let b = std.simd.i16x8.min(mid-one,a+four)>>three
+    let c = std.simd.i16x8.min(mid-one,a+three)>>three
+    let d = std.simd.i16x8.select(high,zero,(b+one)>>one)
+    out[7] = edge_limit8(p0+c,zero,peak)
+    out[8] = edge_limit8(q0-b,zero,peak)
+    out[6] = edge_limit8(p1+d,zero,peak)
+    out[9] = edge_limit8(q1-d,zero,peak)
+    if std.simd.boolx8.any(flat) {
+        if av1 && f.width == 2 { edge_widen(mut out,v,flat,2) }
+        else {
+            edge_widen(mut out,v,flat,3)
+            radius = 3
+            if std.simd.boolx8.any(wide) {
+                edge_widen(mut out,v,wide,far_radius)
+                radius = far_radius
+            }
+        }
+    }
+    if vertical && radius <= 4 {
+        for j in 0u64..8 { cols[j] = out[4+j] }
+        transpose_samples(mut cols)
+        for j in 0u64..8 { std.simd.i16x8.store_slice(cols[j],mut pixels,at+j*across-4) }
+        return
+    }
+    for i in 8-radius..8+radius { edge_store(mut pixels,av1,across,at+i*step-8*step,out[i]) }
+}
+
+test "AV1 and VP9 vector filters preserve each scalar edge including mixed flat and sharp lanes" {
+    for av1 in [true,false] {
+        let lanes = if av1 { 4u64 } else { 8u64 }
+        for width in [0u64,1,2,3,6] {
+            if (av1 && width == 1) || (!av1 && width > 2) { continue }
+            for scale in [1i64,4] {
+                let f = EdgeFilter { scale, width, limit: 9*scale, boundary: 32*scale, threshold: scale }
+                for step in [1u64,16] {
+                    let across = if step == 1 { 16u64 } else { 1u64 }
+                    let samples = [0i16;256]
+                    for i in 0u64..16 {
+                        for j in 0u64..8 {
+                            let delta = if i < 8 { 0i64 } else { 7i64 }
+                            if j%4 == 1 && i < 4 { delta += 2 }
+                            if j%4 == 2 && i == 9 { delta -= 5 }
+                            if j%4 == 3 && i >= 8 { delta += 19 }
+                            samples[i*step+j*across] = ((80+delta)*scale).to_i16()
+                        }
+                    }
+                    let expected = samples
+                    for j in 0u64..lanes {
+                        let at = 8*step+j*across
+                        if av1 { a1_edge(mut expected,at,step,f) }
+                        else { n9_edge(mut expected,at,step,f) }
+                    }
+                    filter_edge8(mut samples,8*step,step,across,f,av1)
+                    for i in 0u64..256 { assert samples[i] == expected[i] }
+                }
+            }
+        }
     }
 }

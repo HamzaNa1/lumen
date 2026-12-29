@@ -247,7 +247,7 @@ priv fn accept_connection(mut p: Profile, mut active: ActiveConnection, move res
     }
 }
 
-priv fn remove_account(mut p: Profile, id: str) -> LocalReply needs { std.sys.Fs } {
+priv fn remove_account(mut p: Profile, id: str) -> LocalReply needs { db.Native, std.sys.Fs } {
     if p.registry.lookup(id) is .None { return LocalReply { status: 200, body: p.registry.summary(false) } }
     let next = p.registry.clone()
     next.accounts.retain(|account| account.connectionId != id)

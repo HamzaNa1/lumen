@@ -33,6 +33,7 @@ pub struct Track {
     priv speaker_mask: u32 = 0
     priv signal: VideoSignal = VideoSignal {}
     priv layout: DisplayLayout = DisplayLayout {}
+    priv stripped_header: Vec<u8> = []
     priv frame_duration: f64 = 0.0
     priv ogg: OggStream = OggStream {}
     priv vorbis: VorbisClock = VorbisClock {}

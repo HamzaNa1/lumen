@@ -14,7 +14,7 @@ pub struct NativePlayer {
     stream_path: str = ""
     grant_token: str = ""
     stream_url: str = ""
-    local_file: str = ""
+    local_file: LocalFile = LocalFile {}
     streams_json: str = "[]"
     chapters_json: str = "[]"
     adaptive: bool = false
@@ -59,6 +59,7 @@ pub struct NativePlayer {
     video_slot: ui.ExternalSlot = ui.ExternalSlot { raw: 1u32 }
     video_image: ui.ImageId = ui.ImageId.none()
     priv caption_images: Vec<ui.ImageId> = []
+    priv recycled_rgb: Vec<player.RgbBuffer> = []
     audio_codec: str = ""
     video_codec: str = ""
     caption: str = ""
@@ -164,7 +165,7 @@ pub fn NativePlayer.open_from_session(
 ) -> Option<str> needs { db.Native, std.sys.Fs } {
     if status < 200 || status >= 300 { return .Some(app.error_message(status,session)) }
     let (local_file,body) = downloaded_source(p,conn,item_id,session)
-    if conn.offline && local_file.is_empty() { return .Some("This item is not downloaded for offline playback.") }
+    if conn.offline && local_file.path.is_empty() { return .Some("This item is not downloaded for offline playback.") }
     pl.silent = silent
     pl.session_id = wire.text(body,"sessionId")
     pl.item_id = item_id.clone()
@@ -186,7 +187,7 @@ pub fn NativePlayer.open_from_session(
     if !chapters.starts_with("[") { chapters = wire.field(pl.source_media,"chapters") }
     if chapters.starts_with("[") { pl.chapters_json = chapters }
     pl.local_file = local_file
-    pl.adaptive = wire.flag(body,"adaptive") && pl.source_height > 0 && pl.local_file.is_empty()
+    pl.adaptive = wire.flag(body,"adaptive") && pl.source_height > 0 && pl.local_file.path.is_empty()
     pl.stream_path = wire.text(body,"streamUrl")
     if pl.stream_path.is_empty() { pl.stream_path = wire.text(body,"streamPath") }
     let tid = pl.stream_path.strip_prefix("/api/v1/media/") ?? ""

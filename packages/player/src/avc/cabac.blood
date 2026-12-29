@@ -1,5 +1,12 @@
 namespace player
 
+@derive(Copy)
+priv struct CabacWindow {
+    range: i64
+    offset: i64
+    avail: u64
+}
+
 priv struct Entropy {
     b: Bits
     cabac: bool
@@ -8,14 +15,14 @@ priv struct Entropy {
     color: AvcColor = AvcColor {}
     range: i64 = 510
     offset: i64 = 0
+    avail: u64 = 0
 }
 
 priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fails { Error } {
     let c = Entropy { b, cabac, color }
     if cabac {
         while c.b.pos&7 != 0 { if !flag(mut c.b)? { fail .Video } }
-        c.offset = bits(mut c.b,9)?
-        if c.offset >= 510 { fail .Video }
+        cabac_start(mut c)?
         let init = sh.init.to_u64()
         for i in 0u64..460 {
             let pair = CABAC_INIT[init][i]
@@ -42,61 +49,164 @@ priv fn entropy(b: Bits, sh: Slice, cabac: bool, color: AvcColor) -> Entropy fai
     c
 }
 
-@inline
-priv fn renorm(mut c: Entropy) fails { Error } {
-    while c.range < 256 {
-        c.range <<= 1
-        c.offset = (c.offset<<1) | bit(mut c.b)?
-    }
+// Keep the arithmetic offset above 48 bits of lookahead so renormalization is one shift.
+priv fn cabac_start(mut c: Entropy) fails { Error } {
+    let v = bits(mut c.b,9)?
+    if v >= 510 { fail .Video }
+    c.offset = v<<48
+    c.avail = 0
 }
 
-@inline
-priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
+@overflow(wrap)
+priv fn cabac_refill(mut c: Entropy, need: u64) fails { Error } {
+    let byte = c.b.pos>>3
+    if byte+8 <= c.b.data.len() {
+        let word = std.bytes.load_u64_be(c.b.data,byte)<<(c.b.pos&7)
+        c.offset |= (word>>(16+c.avail)).to_i64()
+        c.b.pos += 48-c.avail
+        c.avail = 48
+        return
+    }
+    let take = std.num.min(32u64,c.b.data.len()*8-c.b.pos)
+    if c.avail+take < need { fail .Truncated }
+    let more = bits(mut c.b,take.to_i64())?
+    c.avail += take
+    c.offset |= more<<(48-c.avail.to_i64())
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_shift(mut c: Entropy, n: u64) fails { Error } {
+    if c.avail < n { cabac_refill(mut c,n)? }
+    c.offset <<= n.to_i64()
+    c.avail -= n
+}
+
+// Keep the arithmetic window local across a run of flags. Only a refill needs the bitstream.
+@inline(always)
+priv fn cabac_window(c: Entropy) -> CabacWindow {
+    CabacWindow { range: c.range, offset: c.offset, avail: c.avail }
+}
+
+@inline(always)
+priv fn cabac_commit(mut c: Entropy, window: CabacWindow) {
+    c.range = window.range
+    c.offset = window.offset
+    c.avail = window.avail
+}
+
+// Follow the most probable branch without consuming input. Its interval always starts at zero.
+@inline(always)
+@overflow(wrap)
+priv fn cabac_mps(mut range: i64, mut bits: i64, state: u8) -> u8 {
+    let packed = CABAC_STATE[(state.to_u64()&127)|((range<<1)&384).to_u64()]
+    range -= (packed&255).to_i64()
+    let shift = (511-range)>>8
+    range <<= shift
+    bits += shift
+    ((packed>>17)&127).to_u8()
+}
+
+// The low bit is the decoded flag. Keep the next probability state in the upper bits across repeated contexts.
+@inline(always)
+@overflow(wrap)
+priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 fails { Error } {
+    let packed = CABAC_STATE[(state.to_u64()&127)|((x.range<<1)&384).to_u64()]
+    let lps = (packed&255).to_i64()
+    let threshold = x.range-lps
+    let rare = if x.offset >= (threshold<<48) { 1u32 } else { 0u32 }
+    x.offset -= if rare != 0 { threshold<<48 } else { 0i64 }
+    let bits = if rare != 0 { ((packed>>8)&255).to_u64() } else { ((511-threshold)>>8).to_u64() }
+    x.range = (if rare != 0 { lps } else { threshold })<<bits.to_i64()
+    let mps = (packed>>16)&255
+    let next = (if rare != 0 { packed>>24 } else { mps }).to_u8()
+    if x.avail < bits {
+        c.offset = x.offset
+        c.avail = x.avail
+        cabac_refill(mut c,bits)?
+        x.avail = c.avail
+        x.offset = c.offset
+    }
+    x.offset <<= bits.to_i64()
+    x.avail -= bits
+    next
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_read(mut x: CabacWindow, mut c: Entropy, ctx: u64) -> i64 fails { Error } {
     let state = c.state[ctx]
-    let prob = state>>1
-    let mps = state&1
-    let lps = RANGE_LPS[prob.to_u64()*4 + ((c.range>>6)&3).to_u64()].to_i64()
-    c.range -= lps
-    if c.offset < c.range {
-        if prob < 62 { c.state[ctx] += 2 }
-        renorm(mut c)?
-        return mps.to_i64()
-    }
-    c.offset -= c.range
-    c.range = lps
-    c.state[ctx] = (NEXT_LPS[prob]<<1) | (if prob == 0 { 1-mps } else { mps })
-    renorm(mut c)?
-    (1-mps).to_i64()
+    let next = cabac_next(mut x,mut c,state)?
+    c.state[ctx] = next>>1
+    (next&1).to_i64()
 }
 
+@inline(always)
+priv fn bin(mut c: Entropy, ctx: u64) -> i64 fails { Error } {
+    let window = cabac_window(c)
+    let bit = cabac_read(mut window,mut c,ctx)?
+    cabac_commit(mut c,window)
+    bit
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn terminate(mut c: Entropy) -> bool fails { Error } {
     c.range -= 2
-    if c.offset >= c.range { return true }
-    renorm(mut c)?
+    if c.offset >= (c.range<<48) { return true }
+    if c.range < 256 {
+        c.range <<= 1
+        cabac_shift(mut c,1)?
+    }
     false
 }
 
-@inline
-priv fn bypass(mut c: Entropy) -> i64 fails { Error } {
-    c.offset = (c.offset<<1) | bit(mut c.b)?
-    if c.offset < c.range { return 0 }
-    c.offset -= c.range
-    1
+@inline(always)
+@overflow(wrap)
+priv fn cabac_bypass(mut window: CabacWindow, mut c: Entropy) -> bool fails { Error } {
+    if window.avail == 0 {
+        c.offset = window.offset
+        c.avail = 0
+        cabac_refill(mut c,1)?
+        window.offset = c.offset
+        window.avail = c.avail
+    }
+    let bit = window.offset >= window.range<<47
+    window.offset = (window.offset<<1)-(if bit { window.range<<48 } else { 0i64 })
+    window.avail -= 1
+    bit
 }
 
-priv fn extension(mut c: Entropy, order: i64) -> i64 fails { Error } {
+@inline(always)
+priv fn bypass(mut c: Entropy) -> i64 fails { Error } {
+    let window = cabac_window(c)
+    let bit = cabac_bypass(mut window,mut c)?
+    cabac_commit(mut c,window)
+    if bit { 1i64 } else { 0i64 }
+}
+
+@overflow(wrap)
+priv fn cabac_extension(mut window: CabacWindow, mut c: Entropy, order: i64) -> i64 fails { Error } {
     let n = order
     let v = 0i64
-    while bypass(mut c)? == 1 {
+    while cabac_bypass(mut window,mut c)? {
         v += 1i64<<n
         n += 1
         if n > 20 { fail .Video }
     }
     while n > 0 {
         n -= 1
-        v += bypass(mut c)? << n
+        if cabac_bypass(mut window,mut c)? { v += 1i64<<n }
     }
     v
+}
+
+@inline(always)
+priv fn extension(mut c: Entropy, order: i64) -> i64 fails { Error } {
+    let window = cabac_window(c)
+    let value = cabac_extension(mut window,mut c,order)?
+    cabac_commit(mut c,window)
+    value
 }
 
 priv fn intra_type(mut c: Entropy, ctx: u64, inc: u64) -> i64 fails { Error } {
@@ -172,6 +282,14 @@ priv fn ref_index(mut c: Entropy, count: i64, inc: u64) -> i64 fails { Error } {
     v
 }
 
+priv const AVC_FLAG_BASE: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
+priv const AVC_SIG_FRAME: [u64;14] = [105,120,134,149,152,402,484,499,513,660,528,543,557,718]
+priv const AVC_SIG_FIELD: [u64;14] = [277,292,306,321,324,436,776,791,805,675,820,835,849,733]
+priv const AVC_LAST_FRAME: [u64;14] = [166,181,195,210,213,417,572,587,601,690,616,631,645,748]
+priv const AVC_LAST_FIELD: [u64;14] = [338,353,367,382,385,451,864,879,893,699,908,923,937,757]
+priv const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
+
+@overflow(wrap)
 priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
     if !c.cabac { return se(mut c.b)? }
     let offset = if sum < 3 { 0u64 } else if sum <= 32 { 1u64 } else { 2u64 }
@@ -182,40 +300,85 @@ priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
     if bypass(mut c)? == 0 { n } else { -n }
 }
 
-priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
-    let flag_base: [u64;14] = [85,89,93,97,101,1012,460,464,468,1016,472,476,480,1020]
-    if (cat != 5 || c.color.sampling == 3) && bin(mut c,flag_base[cat]+inc)? == 0 { return 0 }
-    let sig: [u64;14] = if c.field { [277,292,306,321,324,436,776,791,805,675,820,835,849,733] }
-        else { [105,120,134,149,152,402,484,499,513,660,528,543,557,718] }
-    let last: [u64;14] = if c.field { [338,353,367,382,385,451,864,879,893,699,908,923,937,757] }
-        else { [166,181,195,210,213,417,572,587,601,690,616,631,645,748] }
-    let level: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
-    let big = coeff.len() == 64
-    let ids = [0u8;64]
+@inline(always)
+@overflow(wrap)
+priv fn avc_significance(mut c: Entropy, mut window: CabacWindow, sig_base: u64, last_base: u64,
+    mut ids: [u8;64], len: u64, field: bool, chroma422: bool) -> u64 fails { Error } {
     let n = 0u64
-    for i in 0u64..coeff.len() {
-        let final = i+1 == coeff.len()
-        let index = if coeff.len() == 8 { std.num.min(i/2,2u64) } else { i }
-        if final || bin(mut c,sig[cat]+if !big { index } else if c.field { SIG8_FIELD[i].to_u64() } else { SIG8[i].to_u64() })? == 1 {
+    if len == 64 {
+        for i in 0u64..63 {
+            let index = if field { SIG8_FIELD[i] } else { SIG8[i] }
+            if cabac_read(mut window,mut c,sig_base+index.to_u64())? == 0 { continue }
             ids[n] = i.to_u8()
             n += 1
-            if final || bin(mut c,last[cat]+if big { LAST8[i].to_u64() } else { index })? == 1 { break }
+            if cabac_read(mut window,mut c,last_base+LAST8[i].to_u64())? == 1 { return n }
+        }
+    } else {
+        for i in 0u64..len-1 {
+            let index = if chroma422 { std.num.min(i>>1,2u64) } else { i }
+            if cabac_read(mut window,mut c,sig_base+index)? == 0 { continue }
+            ids[n] = i.to_u8()
+            n += 1
+            if cabac_read(mut window,mut c,last_base+index)? == 1 { return n }
         }
     }
-    let ones = 0u64
+    ids[n] = (len-1).to_u8()
+    n+1
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_level(mut window: CabacWindow, mut c: Entropy, lvl_base: u64,
+    j: u64, mut greater: u64, g_cap: u64) -> i64 fails { Error } {
+    let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+j) }
+    let magnitude = 1i64
+    if cabac_read(mut window,mut c,lvl_base+ctx)? == 1 {
+        let next = lvl_base+5+std.num.min(greater,g_cap)
+        magnitude = 2
+        while magnitude < 15 && cabac_read(mut window,mut c,next)? == 1 { magnitude += 1 }
+        if magnitude == 15 { magnitude += cabac_extension(mut window,mut c,0)? }
+        greater += 1
+    }
+    if cabac_bypass(mut window,mut c)? { -magnitude } else { magnitude }
+}
+
+@overflow(wrap)
+priv fn coeff_cabac(mut c: Entropy, cat: u64, inc: u64, mut coeff: [i64]) -> u8 fails { Error } {
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,AVC_FLAG_BASE[cat]+inc)? == 0 { return 0 }
+    let sig_base = if c.field { AVC_SIG_FIELD[cat] } else { AVC_SIG_FRAME[cat] }
+    let last_base = if c.field { AVC_LAST_FIELD[cat] } else { AVC_LAST_FRAME[cat] }
+    let lvl_base = AVC_LEVEL_BASE[cat]
+    let len = coeff.len()
+    let ids = [0u8;64]
+    let window = cabac_window(c)
+    let n = avc_significance(mut c,mut window,sig_base,last_base,mut ids,len,c.field,len == 8)?
     let greater = 0u64
+    let g_cap = if cat == 3 { 3u64 } else { 4u64 }
     for j in 0u64..n {
-        let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+ones) }
-        let magnitude = 1i64
-        if bin(mut c,level[cat]+ctx)? == 0 { ones += 1 }
-        else {
-            let next = level[cat]+5+std.num.min(greater,if cat == 3 { 3u64 } else { 4u64 })
-            magnitude = 2
-            while magnitude < 15 && bin(mut c,next)? == 1 { magnitude += 1 }
-            if magnitude == 15 { magnitude += extension(mut c,0)? }
-            greater += 1
-        }
-        coeff[ids[n-1-j]] = if bypass(mut c)? != 0 { -magnitude } else { magnitude }
+        let val = cabac_level(mut window,mut c,lvl_base,j,mut greater,g_cap)?
+        let at = ids[n-1-j].to_u64()
+        coeff[at] = val
     }
+    cabac_commit(mut c,window)
+    n.to_u8()
+}
+
+@overflow(wrap)
+priv fn coeff_cabac_sparse(mut c: Entropy, cat: u64, inc: u64, len: u64, pos_off: u64, mut out: Vec<AvcCoeff>) -> u8 fails { Error } {
+    if (cat != 5 || c.color.sampling == 3) && bin(mut c,AVC_FLAG_BASE[cat]+inc)? == 0 { return 0 }
+    let sig_base = AVC_SIG_FRAME[cat]
+    let last_base = AVC_LAST_FRAME[cat]
+    let lvl_base = AVC_LEVEL_BASE[cat]
+    let ids = [0u8;64]
+    let window = cabac_window(c)
+    let n = avc_significance(mut c,mut window,sig_base,last_base,mut ids,len,false,false)?
+    let greater = 0u64
+    let g_cap = if cat == 3 { 3u64 } else { 4u64 }
+    for j in 0u64..n {
+        let val = cabac_level(mut window,mut c,lvl_base,j,mut greater,g_cap)?
+        let at = ids[n-1-j].to_u64()
+        out.push(avc_coeff(pos_off+at,val))
+    }
+    cabac_commit(mut c,window)
     n.to_u8()
 }

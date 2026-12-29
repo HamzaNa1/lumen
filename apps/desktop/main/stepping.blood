@@ -1,6 +1,16 @@
 namespace desktop
 
+priv fn stash_pixels(mut pl: NativePlayer, i: u64) {
+    if pl.recycled_rgb.len() < 4 && pl.queued[i].frame.rgba().len() >= 1920*1080*4 {
+        let buf = pl.queued[i].frame.take_rgb()
+        pl.recycled_rgb.push(move buf)
+    }
+}
+
 priv fn clear_queue(mut pl: NativePlayer) {
+    for i in 0u64..pl.queued.len() {
+        stash_pixels(mut pl,i)
+    }
     pl.queued.clear()
     pl.head = 0
     pl.shown = .None
@@ -30,7 +40,11 @@ priv fn trim_history(mut pl: NativePlayer) {
     }
     if start == 0 { return }
     for i in start..pl.queued.len() { pl.queued.swap(i-start,i) }
-    pl.queued.truncate(pl.queued.len()-start)
+    let keep = pl.queued.len()-start
+    for i in keep..pl.queued.len() {
+        stash_pixels(mut pl,i)
+    }
+    pl.queued.truncate(keep)
     pl.head -= start
     if pl.shown is .Some(i) { pl.shown = if i < start { .None } else { .Some(i-start) } }
 }

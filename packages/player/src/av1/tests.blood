@@ -6,6 +6,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         let movie = index(data)?
         let t = movie.tracks[movie.track_index(.Video,1) ?? 0u64]
         let d = a1_open(t.config)?
+        let queue: Vec<QueuedFrame> = []
         // MPV's unpadded yuv420p10le output with film grain enabled.
         let expected: [u32;36] = [
             0x989cdc31,0x5a7ecd92,0x9ef2c3d0,0x35a273e9,
@@ -22,7 +23,7 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         assert t.samples.len() == expected.len()
         for i in 0u64..expected.len() {
             let s = t.samples[i]
-            let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+            let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
             let picture = d.pictures[slot]
             let output = a1_grain_image(picture)
             assert picture.grain.apply && picture.h.s.depth == 10
@@ -30,8 +31,8 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
         }
         let first = t.samples[0]
         assert (try a1_open([0x81u8,0,0])) is .Err(.Malformed)
-        assert (try a1_packet(mut d,[10u8,128])) is .Err(.Truncated)
-        assert (try a1_packet(mut d,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
+        assert (try a1_packet(mut d,mut queue,[10u8,128])) is .Err(.Truncated)
+        assert (try a1_packet(mut d,mut queue,data[first.offset..first.offset+first.size.to_u64()-1])) is .Err(_)
         let p = Playback.open(move movie,Selection {})?
         let frames: Vec<u32> = []
         for i in 0u64..36 {
@@ -54,8 +55,9 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
         let movie = index(data)?
         let t = movie.tracks[0]
         let d = a1_open(t.config)?
+        let queue: Vec<QueuedFrame> = []
         let s = t.samples[0]
-        let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+        let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()])?
         let picture = d.pictures[slot]
         let bytes = Vec.filled(120u64*120*3,0u8)
         assert planar_crc(mut bytes,picture.planes,picture.pixels) == 0x07e1988a
@@ -64,15 +66,19 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
 
 test "parallel AV1 tiles join before filtering the shared edges and updating references" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["tiles","av1-rows"] {
+        for name in ["tiles","av1-rows","av1-tile-color"] {
             let data = std.sys.Fs.read("tests/fixtures/$name.webm")?
             let movie = index(data)?
             let t = movie.tracks[0]
             let d = a1_open(t.config)?
-            let four = name == "tiles"
-            let expected: Vec<u32> = if four { [
+            let queue: Vec<QueuedFrame> = []
+            let four = name != "av1-rows"
+            let expected: Vec<u32> = if name == "tiles" { [
                 0x09821ac3,0x59d3da0b,0x7767d857,0xbd69a473,0x98e02784,0xf248bac7,0xb8fbe59d,0x5697c151
-            ] } else { [
+            ] } else if name == "av1-tile-color" {
+                // Identical 4:2:0 keyframes with diagonal chroma edges in the right tile.
+                [0x8164f0f1u32,0x8164f0f1,0x8164f0f1,0x8164f0f1]
+            } else { [
                 0x68186444,0xdc47a300,0x48049161,0xaf8f4abd,0xb2412bbb,0x8b4940b7,
                 0xc3f1e1de,0x3c0dbc49,0xdb4469fb,0xb1ad1fcb,0x88be4783,0x3898f6c1,
                 0xb6ad888b,0xe54453d3,0x2824f4fa,0xb3b257a8,0xcdf8e740,0x0ac98ad2,
@@ -83,11 +89,177 @@ test "parallel AV1 tiles join before filtering the shared edges and updating ref
             assert t.samples.len() == expected.len()
             for i in 0u64..expected.len() {
                 let s = t.samples[i]
-                let slot = a1_packet(mut d,data[s.offset..s.offset+s.size.to_u64()])?
+                let ahead = if i+1 < t.samples.len() {
+                    let next = t.samples[i+1]
+                    data[next.offset..next.offset+next.size.to_u64()]
+                } else { [] }
+                let slot = a1_packet(mut d,mut queue,data[s.offset..s.offset+s.size.to_u64()],ahead)?
                 let picture = d.pictures[slot]
                 assert picture.h.nx*picture.h.ny == (if four { 4u64 } else { 2u64 })
                 assert planar_crc(mut bytes,picture.planes,picture.pixels) == expected[i]
+                // A pooled tile can still contain block indices from a much denser frame.
+                for k in 0u64..d.pool_frames.len() {
+                    std.slice.fill(mut d.pool_frames[k].grid.entries,0x3fffffu32)
+                    std.slice.fill(mut d.pool_frames[k].strength,0u8)
+                }
             }
+        }
+    }
+}
+
+test "AV1 sign runs match individual half bits across refills" {
+    let bytes = [0x9bu8,0x24,0xa8,0x12]
+    for i in 128u64..256 {
+        let range = (i<<8)+8
+        for n in [3u64,5,9,16] {
+            for v in [0u64,range/2-1,range/2,range-1] {
+                let single = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: (v<<48)|(5u64<<45) }
+                let batch = A1Reader { data: bytes, cdf: [], adapt: false, available: 32, left: 3, range, value: single.value }
+                let expected = 0u32
+                for _ in 0u64..n { expected = (expected<<1)|a1_num(a1_half_bit(mut single)?).to_u32() }
+                assert a1_signs(mut batch,n)? == expected
+                assert batch.value == single.value && batch.range == single.range
+                assert batch.left == single.left && batch.pos == single.pos
+            }
+        }
+    }
+    // A bit at a time refills after renormalization. A run refills before consuming its bits.
+    let payload = Vec.from_fn(17,|i| (i*117+29).to_u8())
+    let available = 8*payload.len()+14
+    let single = A1Reader { data: payload, cdf: [], adapt: false, available, range: 32776 }
+    let batch = A1Reader { data: payload, cdf: [], adapt: false, available, range: 32776 }
+    for _ in 0u64..available/15 {
+        let expected = 0u32
+        for _ in 0u64..15 { expected = (expected<<1)|a1_num(a1_half_bit(mut single)?).to_u32() }
+        assert a1_signs(mut batch,15)? == expected
+        assert single.left+single.available == batch.left+batch.available
+    }
+    assert (try a1_half_bit(mut single)) is .Err(.Truncated)
+    assert (try a1_signs(mut batch,1)) is .Err(.Truncated)
+}
+
+test "AV1 packed coefficient models match general four-way decoding through adaptation" {
+    let bytes = Vec.from_fn(4096,|i| ((i*73+19)^(i>>3)).to_u8())
+    for adaptive in [false,true] {
+        let cdf = a1_model(93,[])
+        let plain = a1_reader(bytes,cdf.clone(),adaptive)?
+        let packed = a1_reader(bytes,move cdf,adaptive)?
+        let cur = A1Interval { range: packed.range<<48, value: packed.value, left: packed.left }
+        for _ in 0u64..96 {
+            for context in [0u64,84,219,419,420,577,624] {
+                let expected = a1_sym(mut plain,ACDF_COEFF_BASE,context,4)?
+                assert a1_sym4(mut packed,ACDF_COEFF_BASE,context,mut cur)? == expected
+                assert cur.range == plain.range<<48 && cur.value == plain.value && cur.left == plain.left
+            }
+        }
+        let saved = a1_export(mut packed)
+        for j in 0u64..saved.len() { assert saved[j] == plain.cdf[j] }
+    }
+}
+
+test "AV1 temporal fields preserve signed motion and reject unusable reference distances" {
+    provide { std.tasks.PoolTasks } {
+        let h = A1Header { s: A1Sequence { temporal: true, order: 7 }, cols: 50, rows: 34, intra: false, hint: 40 }
+        h.hints[1] = 9
+        h.hints[2] = 8
+        h.distance[1] = -31
+        h.distance[2] = -32
+        let f = A1Frame { pic: A1Picture { h, grain: A1Grain {} } }
+        let edge = MotionVector { x: -4095, y: 4095 }
+        let other = MotionVector { x: 4095, y: -4095 }
+        let zero = MotionVector {}
+        f.grid.blocks = [
+            A1Cell { refs: [1,0], mv: [edge,zero] },
+            A1Cell { refs: [1,1], mv: [edge,other] },
+            A1Cell { refs: [1,2], mv: [edge,other] },
+            A1Cell { refs: [1,0], mv: [MotionVector { x: -4096 },zero] },
+            A1Cell { refs: [1,0] },
+            A1Cell { refs: [1,0], mv: [MotionVector { x: -128 },zero] }
+        ]
+        f.grid.entries = Vec.filled(h.rows*h.cols,3u32)
+        f.grid.entries[h.cols+1] = 0
+        for i in 0u64..5 { f.grid.entries[h.cols+3+2*i] = i.to_u32() }
+        // Two vectors enter the tile from the left. Only the second lands on a stationary reference.
+        let row = 17*h.cols
+        for x in [6u64,7] { f.grid.entries[row+2*x+1] = 5 }
+        f.grid.entries[row+19] = 4
+        f.grid.entries[h.rows*h.cols-1] = 4
+        a1_save_motion(mut f)
+        let field = f.pic.field
+        assert field[0] == field[1] && a1_unpack_field(field[0]).mv == edge
+        assert a1_unpack_field(field[0]).span == 31 && a1_unpack_field(field[2]).mv == other
+        assert field[3] == 0 && field[4] == 0
+        assert a1_unpack_field(field[5]).span == 31 && a1_unpack_field(field[5]).mv == zero
+
+        let d = Av1 {}
+        d.pictures.push(move f.pic)
+        d.pictures.push(A1Picture { h: A1Header { s: h.s }, grain: A1Grain {} })
+        h.refs = [1u64;8]
+        h.refs[1] = 0
+        h.hints[4] = 1
+        let r = A1Reader { data: [], cdf: [], adapt: false, available: 0 }
+        let tile = A1Tile { r: move r, left: 16, right: h.cols, top: 16, bottom: h.rows, q: 0 }
+        a1_motion_field(d,h,mut tile)
+        assert a1_unpack_field(tile.projected[0]).mv.x == -128
+        assert tile.projected[1] == 31 && tile.projected[2] == 0
+        assert tile.projected[17*9-1] == 31
+
+        let frame = A1Frame { pic: A1Picture { h, grain: A1Grain {} } }
+        let block = A1Block { x: 16, y: 16, w: 8, h: 8, size: 9, has_uv: true, tile_left: 16, tile_top: 16,
+            top: false, left: false, cell: A1Cell { refs: [1,0] } }
+        let moving = tile.projected[0]
+        tile.projected = Vec.filled(17*9,0u32)
+        for i in [1u64,3,17,3*17+4] { tile.projected[i] = 31 }
+        for i in [18u64,19] { tile.projected[i] = moving }
+        let stack = A1Stack {}
+        a1_temporal(frame,tile,block,mut stack)
+        assert stack.zero == 1 && stack.count == 2
+        assert stack.vectors[0][0] == zero && stack.weight[0] == 8
+        assert stack.vectors[1][0].x != 0 && stack.weight[1] == 4
+        tile.projected[0] = 31
+        stack = A1Stack {}
+        a1_temporal(frame,tile,block,mut stack)
+        assert stack.zero == 0 && stack.weight[0] == 10
+    }
+}
+
+test "AV1 transform and end-of-block shortcuts preserve arithmetic and adaptive state" {
+    let bytes = Vec.from_fn(4096,|i| ((i*73+19)^(i>>3)).to_u8())
+    for adaptive in [false,true] {
+        let cdf = a1_model(93,[])
+        let plain = a1_reader(bytes,cdf.clone(),adaptive)?
+        let fast = a1_reader(bytes,move cdf,adaptive)?
+        for _ in 0u64..1536 {
+            let tx = a1_sym(mut plain,ACDF_INTER_TX_TYPE_SET1+17,0,16)?
+            assert a1_sym(mut fast,ACDF_INTER_TX_TYPE_SET1,1,16)? == tx
+            let eob = a1_sym(mut plain,ACDF_EOB_PT_64,0,7)?
+            assert a1_sym(mut fast,ACDF_EOB_PT_64,0,7,true)? == eob
+            assert fast.range == plain.range && fast.value == plain.value && fast.left == plain.left
+        }
+        for i in 0u64..plain.cdf.len() { assert plain.cdf[i] == fast.cdf[i] }
+    }
+}
+
+test "AV1 16x16 residuals match scalar reconstruction through both passes and clipping" {
+    let info = VideoPlane { stride: 24, rows: 18 }
+    let buf: Vec<i64> = []
+    for depth in [8i64,10,12] {
+        let peak = (1i64<<depth)-1
+        for amplitude in [65i64,375,1350,30000,30001] {
+            let prediction = Vec.from_fn(432,|i| ((i.to_i64()*173+83)&peak).to_i16())
+            let pixels = prediction.clone()
+            let dense = [0i64;256]
+            let sparse: Vec<TransformCoeff> = []
+            for i in 0u64..256 {
+                if amplitude >= 30000 && i != 219 { continue }
+                let v = if amplitude >= 30000 { amplitude } else { (i.to_i64()*47+29)%(amplitude*2+1)-amplitude }
+                dense[i] = v
+                if v != 0 { sparse.push(transform_coeff(i,v)) }
+            }
+            let job = A1PendingTx { x: 3, y: 1, plane: 0, tx: 2, kind: 0, eob: 256, start: 0, count: sparse.len().to_u16() }
+            a1_run_pending_tx(mut pixels,info,0,job,sparse,depth,mut buf)
+            a1_reconstruct(mut prediction,info,0,3,1,2,0,mut dense,256,false,depth)
+            for i in 0u64..pixels.len() { assert pixels[i] == prediction[i] }
         }
     }
 }

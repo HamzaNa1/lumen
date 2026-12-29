@@ -66,3 +66,32 @@ priv fn planar_crc(mut bytes: Vec<u8>, planes: [VideoPlane;3], samples: [i16]) -
     }
     std.hash.crc32(bytes[0..pos])
 }
+
+test "deferred I420 renders the same bounded packet from a file or an owned range" {
+    provide { std.tasks.PoolTasks } {
+        let data: Vec<u8> = [0,0,0,16,40,64,80,100,110,120,130,140,150,160,170,180,200,220,235,96,120,144,168,96,120,144,168]
+        let sample = Sample { offset: 3, size: 24, pts: 0.0, duration: 0.04, key: true }
+        let track = Track { kind: .Video, codec: "I420", id: 1, width: 4, height: 4, samples: [sample] }
+        let movie = Movie { size: data.len(), tracks: [move track], duration: sample.duration }
+        let direct = Playback.open(movie.clone(),Selection {})?
+        let expected = present(mut direct,data)?
+        let renderer = VideoRenderer.new()
+        for resident in [true,false] {
+            let p = Playback.open_deferred(movie.clone(),Selection {})?
+            assert p.advance()? is .Read { .. }
+            if resident { p.supply_file(sample,data)? }
+            else { p.supply_owned(data[sample.offset..].to_vec())? }
+            let chunk = present(mut p,data)?
+            if resident {
+                assert chunk.frame.source.bytes.is_empty()
+                assert (try renderer.render_file(mut chunk.frame,0,0,RgbBuffer {},data[..data.len()-1])) is .Err(.Truncated)
+                let buffer = renderer.render_file(mut chunk.frame,0,0,RgbBuffer {},data)?
+                assert buffer.is_empty()
+            } else {
+                let buffer = renderer.render_reusing(mut chunk.frame,0,0,RgbBuffer {})
+                assert buffer.bytes.len() == sample.size.to_u64()
+            }
+            assert chunk.frame.pixels == expected.frame.pixels
+        }
+    }
+}

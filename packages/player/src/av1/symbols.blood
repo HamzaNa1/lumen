@@ -3,12 +3,12 @@ namespace player
 priv struct A1Reader {
     data: [u8]
     pos: u64 = 0
-    pending: u64 = 0
     left: u64 = 0
     available: u64
     range: u64 = 32768
     value: u64 = 0
     cdf: Vec<u16>
+    models: [u64;630] = [0;630]
     adapt: bool
 }
 
@@ -29,66 +29,226 @@ priv fn a1_model(q: i64, saved: [u16]) -> Vec<u16> {
     move cdf
 }
 
-@inline
-priv fn a1_pull(mut r: A1Reader, count: u64) -> u64 fails { Error } {
-    if count > r.available { fail .Truncated }
-    r.available -= count
-    if r.left < count {
-        let v = 0u64
-        if r.pos+4 <= r.data.len() {
-            v = std.bytes.load_u32_be(r.data,r.pos).to_u64()
-            r.pos += 4
-        } else {
-            for _ in 0u64..4 {
-                v <<= 8
-                if r.pos < r.data.len() { v |= r.data[r.pos].to_u64(); r.pos += 1 }
-            }
-        }
-        r.pending = (r.pending<<32)|(v^4294967295)
-        r.left += 32
+// The top sixteen bits hold the arithmetic code. The low bits include up to fourteen inverted padding bits.
+@overflow(wrap)
+priv fn a1_refill(mut r: A1Reader, count: u64) fails { Error } {
+    // A wrapped count means renormalization consumed up to fifteen more bits than were buffered.
+    if r.left > 48 && r.pos+8 <= r.data.len() {
+        let bits = ~std.bytes.load_u64_be(r.data,r.pos)
+        r.pos += 6
+        r.available -= 48
+        r.value |= (bits>>16)<<(0u64-r.left)
+        r.left += 48
+        return
     }
-    r.left -= count
-    (r.pending>>r.left)&((1u64<<count)-1)
+    let v = 0u64
+    if r.pos+4 <= r.data.len() {
+        v = std.bytes.load_u32_be(r.data,r.pos).to_u64()
+        r.pos += 4
+    } else {
+        for _ in 0u64..4 {
+            v <<= 8
+            if r.pos < r.data.len() { v |= r.data[r.pos].to_u64(); r.pos += 1 }
+        }
+    }
+    r.value |= (v^4294967295)<<(16-r.left)
+    let take = std.num.min(32u64,r.available)
+    r.available -= take
+    r.left += take
+    if count > r.left || r.left > 48 { fail .Truncated }
 }
 
 priv fn a1_reader(data: [u8], move cdf: Vec<u16>, adapt: bool) -> A1Reader fails { Error } {
     let r = A1Reader { data, cdf: move cdf, adapt, available: 8*data.len()+14 }
-    r.value = a1_pull(mut r,15)?
+    let size = (r.cdf.len()-ACDF_COEFF_BASE)/5
+    for i in 0u64..size {
+        let j = ACDF_COEFF_BASE+5*i
+        r.models[i] = ((32768-r.cdf[j].to_u64())<<41)|((32768-r.cdf[j+1].to_u64())<<24)|
+            ((32768-r.cdf[j+2].to_u64())<<7)|(r.cdf[j+4].to_u64()<<58)
+    }
+    a1_refill(mut r,15)?
+    r.value <<= 15
+    r.left -= 15
     move r
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
 priv fn a1_renorm(mut r: A1Reader, lo: u64, hi: u64) fails { Error } {
     if hi <= lo { fail .Malformed }
-    let n = 0u64
     let diff = hi-lo
-    if diff < 128 { n = 8; diff <<= 8 }
-    if diff < 2048 { n += 4; diff <<= 4 }
-    if diff < 8192 { n += 2; diff <<= 2 }
-    if diff < 16384 { n += 1; diff <<= 1 }
-    if diff < 32768 { n += 1; diff <<= 1 }
-    r.range = diff
-    let v = r.value-lo
-    r.value = (v<<n)|a1_pull(mut r,n)?
+    let n = (diff<<48).leading_zeros()
+    r.left -= n
+    r.range = diff<<n
+    r.value = (r.value-(lo<<48))<<n
+    if r.left > 48 { a1_refill(mut r,0)? }
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
+priv fn a1_sym3(mut r: A1Reader, base: u64, context: u64) -> u64 fails { Error } {
+    let off = base+4*context
+    let hi = r.range
+    let r8 = r.range>>8
+    let c0 = r.cdf[off].to_u64()
+    let c1 = r.cdf[off+1].to_u64()
+    let lo0 = ((r8*((32768u64-c0)>>6))>>1)+8
+    let sym = 0u64
+    if r.value >= (lo0<<48) {
+        a1_renorm(mut r,lo0,hi)?
+    } else {
+        let lo1 = ((r8*((32768u64-c1)>>6))>>1)+4
+        if r.value >= (lo1<<48) {
+            a1_renorm(mut r,lo1,lo0)?
+            sym = 1
+        } else {
+            a1_renorm(mut r,0u64,lo1)?
+            sym = 2
+        }
+    }
+    if r.adapt {
+        let count = r.cdf[off+3].to_u64()
+        let shift = 4+a1_num(count > 15)+a1_num(count > 31)
+        r.cdf[off] = (if sym > 0 { c0-(c0>>shift) } else { c0+((32768-c0)>>shift) }).to_u16()
+        r.cdf[off+1] = (if sym > 1 { c1-(c1>>shift) } else { c1+((32768-c1)>>shift) }).to_u16()
+        if count < 32 { r.cdf[off+3] = (count+1).to_u16() }
+    }
+    sym
+}
+
+priv fn a1_export(mut r: A1Reader) -> Vec<u16> {
+    for i in 0u64..r.models.len() {
+        let m = r.models[i]
+        let j = ACDF_COEFF_BASE+5*i
+        r.cdf[j] = (32768-((m>>41)&65535)).to_u16()
+        r.cdf[j+1] = (32768-((m>>24)&65535)).to_u16()
+        r.cdf[j+2] = (32768-((m>>7)&65535)).to_u16()
+        r.cdf[j+4] = (m>>58).to_u16()
+    }
+    std.mem.replace(mut r.cdf,[])
+}
+
+// Each cut occupies a 17-bit lane. After scaling, the first cut aligns with the top 16 bits of the code.
+priv const A1_GROW: [u64;4] = [0,511u64<<41,(511u64<<41)|(511u64<<24),(511u64<<41)|(511u64<<24)|(511u64<<7)]
+priv const A1_RISE: [u64;4] = [0,1u64<<41,(1u64<<41)|(1u64<<24),(1u64<<41)|(1u64<<24)|(1u64<<7)]
+
+// Keep both the range and the code left-aligned while reading a run of coefficient levels.
+@derive(Copy)
+priv struct A1Interval {
+    range: u64
+    value: u64
+    left: u64
+}
+
+// Three probabilities in 17-bit lanes, leaving room for the unscaled range products.
+@inline(always)
+@overflow(wrap)
+priv fn a1_sym4(mut r: A1Reader, base: u64, context: u64, mut cur: A1Interval) -> u64 fails { Error } {
+    let off = (base-ACDF_COEFF_BASE)/5+context
+    let level = 0u64
+    let model = r.models[off]
+    let r8 = cur.range>>56
+    let unit = A1_RISE[3]
+    // Clear six low bits per lane before scaling all three boundaries at once.
+    let inv = model&(unit*0x7fc0)
+    let cuts = inv*r8+(24u64<<47)+(16u64<<30)+(8u64<<13)
+    let cut0 = cuts&0xffff000000000000u64
+    let cut1 = (cuts<<17)&0xffff000000000000u64
+    let low = 0u64
+    let diff = cur.range
+    if cur.value >= cut1 {
+        let one = cur.value < cut0
+        level = a1_num(one)
+        low = if one { cut1 } else { cut0 }
+        diff = if one { cut0-cut1 } else { cur.range-cut0 }
+    } else {
+        let cut2 = (cuts<<34)&0xffff000000000000u64
+        let three = cur.value < cut2
+        level = 2+a1_num(three)
+        low = if three { 0u64 } else { cut2 }
+        diff = if three { cut2 } else { cut1-cut2 }
+    }
+    if diff == 0 { fail .Malformed }
+    let n = diff.leading_zeros()
+    cur.range = diff<<n
+    cur.value = (cur.value-low)<<n
+    cur.left -= n
+    if cur.left > 48 {
+        r.value = cur.value
+        r.left = cur.left
+        a1_refill(mut r,0)?
+        cur.value = r.value
+        cur.left = r.left
+    }
+    if r.adapt {
+        let rise = A1_RISE[level]
+        if model >= (32u64<<58) {
+            // At rate 7 a rising cut gains 256 minus one when its seven discarded bits are nonzero.
+            let down = (model&(unit*0xff80))>>7
+            let up = ((unit*32768)-(model&(unit*127)))>>7
+            r.models[off] = model-down+(up&A1_GROW[level])
+        } else {
+            let count = model>>58
+            let shift = 5+(count>>4)
+            let down = ((model+rise*((1u64<<shift)-1))>>shift)&(unit*(65535u64>>shift))
+            r.models[off] = model+(rise<<(15-shift))-down+(1u64<<58)
+        }
+    }
+    level
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn a1_binary(mut r: A1Reader, inverse: u64) -> bool fails { Error } {
     let split = (((r.range>>8)*(inverse>>6))>>1)+4
-    let one = r.value < split
+    let one = r.value < (split<<48)
     let hi = if one { split } else { r.range }
     a1_renorm(mut r,if one { 0u64 } else { split },hi)?
     one
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
+priv fn a1_half_bit(mut r: A1Reader) -> bool fails { Error } {
+    let split = ((r.range&~255u64)>>1)+4
+    let one = r.value < (split<<48)
+    let diff = if one { split } else { r.range-split }
+    // A half split of a normalized range leaves 16380..32891, requiring zero, one or two shifts.
+    let n = 2u64-(diff>>14)
+    r.range = diff<<n
+    r.value = (r.value-(if one { 0u64 } else { split<<48 }))<<n
+    r.left -= n
+    if r.left > 48 { a1_refill(mut r,0)? }
+    one
+}
+
+// With low byte 8 the split is exactly half. Each bit then restores the same range.
+@inline(always)
+@overflow(wrap)
+priv fn a1_signs(mut r: A1Reader, n: u64) -> u32 fails { Error } {
+    if r.left < n { a1_refill(mut r,n)? }
+    let bits = (r.value>>(48-n)).to_u32()/r.range.to_u32()
+    r.value = (r.value<<n)-((bits.to_u64()*r.range)<<48)
+    r.left -= n
+    bits^((1u32<<n.to_u32())-1)
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn a1_literal(mut r: A1Reader, n: u64) -> u64 fails { Error } {
     let v = 0u64
-    for _ in 0u64..n { v = (v<<1)|a1_num(a1_binary(mut r,16384)?) }
+    for i in 0u64..n {
+        let left = n-i
+        if left >= 3 && left <= 16 && (r.range&255) == 8 {
+            return (v<<left)|a1_signs(mut r,left)?.to_u64()
+        }
+        v = (v<<1)|a1_num(a1_half_bit(mut r)?)
+    }
     v
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
 priv fn a1_prob(mut r: A1Reader, base: u64, context: u64) -> bool fails { Error } {
     let off = base+context*3
     let c = r.cdf[off].to_u64()
@@ -102,28 +262,60 @@ priv fn a1_prob(mut r: A1Reader, base: u64, context: u64) -> bool fails { Error 
     v
 }
 
-priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64) -> u64 fails { Error } {
+@inline(always)
+@overflow(wrap)
+priv fn a1_cut(r: A1Reader, off: u64, n: u64, i: u64) -> u64 {
+    let f = 32768u64-r.cdf[off+i].to_u64()
+    (((r.range>>8)*(f>>6))>>1)+4*(n-i-1)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn a1_sym(mut r: A1Reader, base: u64, context: u64, n: u64, from_end: bool = false) -> u64 fails { Error } {
     let off = base+(n+1)*context
     let symbol = 0u64
     let hi = r.range
-    loop {
-        let f = 32768u64-r.cdf[off+symbol].to_u64()
-        let lo = (((r.range>>8)*(f>>6))>>1)+4*(n-symbol-1)
-        if r.value >= lo {
-            a1_renorm(mut r,lo,hi)?
-            break
+    if base == ACDF_INTER_TX_TYPE_SET1 && r.value >= (a1_cut(r,off,n,7)<<48) && r.value < (a1_cut(r,off,n,6)<<48) {
+        // The default two-dimensional DCT is symbol seven in A1_INTER1.
+        symbol = 7
+        a1_renorm(mut r,a1_cut(r,off,n,7),a1_cut(r,off,n,6))?
+    } else if from_end {
+        // Long transforms often end in the last band. Its lower boundary is always zero.
+        symbol = n-1
+        let lo = 0u64
+        while symbol > 0 {
+            let above = a1_cut(r,off,n,symbol-1)
+            if r.value < (above<<48) { hi = above; break }
+            lo = above
+            symbol -= 1
         }
-        hi = lo
-        symbol += 1
-        if symbol == n { fail .Malformed }
+        a1_renorm(mut r,lo,hi)?
+    } else {
+        loop {
+            let lo = a1_cut(r,off,n,symbol)
+            if r.value >= (lo<<48) {
+                a1_renorm(mut r,lo,hi)?
+                break
+            }
+            hi = lo
+            symbol += 1
+            if symbol == n { fail .Malformed }
+        }
     }
     if r.adapt {
         let count = r.cdf[off+n].to_u64()
         let shift = 4+a1_num(n >= 4)+a1_num(count > 15)+a1_num(count > 31)
-        for i in 0u64..n-1 {
-            let c = r.cdf[off+i].to_u64()
-            r.cdf[off+i] = (if i < symbol { c-(c>>shift) } else { c+((32768-c)>>shift) }).to_u16()
-        }
+        // The general CDFs precede the coefficient tables. Keep the sentinel, count and adjacent CDFs intact.
+        let values = std.simd.u16x16.load_slice(r.cdf,off)
+        let lanes = std.simd.u16x16.from_array([0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15])
+        let shifts = std.simd.u16x16.splat(shift.to_u16())
+        let up = lanes >= std.simd.u16x16.splat(symbol.to_u16())
+        let target = std.simd.u16x16.splat(32768)
+        let down = values>>shifts
+        let lift = (target-values)>>shifts
+        let result = std.simd.u16x16.select(up,values+lift,values-down)
+        let valid = lanes < std.simd.u16x16.splat((n-1).to_u16())
+        std.simd.u16x16.store_slice(std.simd.u16x16.select(valid,result,values),mut r.cdf,off)
         if count < 32 { r.cdf[off+n] += 1 }
     }
     symbol

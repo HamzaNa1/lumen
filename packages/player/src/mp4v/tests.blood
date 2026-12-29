@@ -1,7 +1,7 @@
 namespace player
 
 test "MPEG-4 Visual reconstructs a moving ball in I, P and bidirectionally predicted pictures" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.m4v")?
         let d = Mpeg4.new(data)?
         let code = b"\x00\x00\x01\xb6"
@@ -43,4 +43,18 @@ test "MPEG-4 Visual reconstructs a moving ball in I, P and bidirectionally predi
         assert bidirectional > 20
         for found in seen { assert found }
     }
+}
+
+test "MPEG-4 B pictures defer a packet marker across implicitly skipped macroblocks" {
+    let d = m4_decoder(M4Layer { mbw: 4, mbh: 4, packets: true })
+    d.latest.skipped = Vec.filled(16,false)
+    d.latest.skipped[2] = true
+    let h = M4Header { kind: 2, time: 1, quant: 9 }
+    // Byte alignment, 18-bit marker, macroblock 3, quantizer 5, no header extension.
+    let b = Bits { data: b"\x7f\x00\x00\x4c\xa0" }
+    assert (try m4_restart(mut b,d,mut h,1)) is .Err(.Malformed)
+    assert !m4_restart(mut b,d,mut h,2)?
+    assert b.pos == 0 && h.quant == 9
+    assert m4_restart(mut b,d,mut h,3)?
+    assert b.pos == 36 && h.quant == 5
 }

@@ -172,6 +172,33 @@ priv fn a1_eight(src: [i16], at: u64, filter: A1Axis, pair: bool) -> simd<i16,8>
     if pair { value } else { (value+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4) }
 }
 
+// Every interpolation tap is even. Halving the taps keeps an 8-bit dot product inside i16.
+@inline(always)
+priv fn a1_half_tap(i: u64) -> i16 { (A1_SUBPEL[i]/2).to_i16() }
+
+@overflow(wrap)
+priv fn a1_subpel(mut pixels: [i16], out: u64, pitch: u64, samples: [i16], pos: u64, stride: u64,
+    w: u64, height: u64, fx: u64, fy: u64) {
+    let taps = [std.simd.i16x8.splat(0);8]
+    for j in 0u64..8 { taps[j] = std.simd.i16x8.splat(a1_half_tap(fx+j)) }
+    let ky = kernel8(A1_SUBPEL,fy)
+    let line = [std.simd.i16x8.splat(0);135]
+    let i = 0u64
+    while i < w {
+        for j in 0u64..height+7 {
+            let at = pos+i+j*stride
+            let sum = std.simd.i16x8.splat(2)
+            for t in 0u64..8 { sum += std.simd.i16x8.load_slice(samples,at+t)*taps[t] }
+            line[j] = sum>>std.simd.i16x8.splat(2)
+        }
+        for j in 0u64..height {
+            let v = fir_shift(fir_column(line,j,ky,false),1024,11)
+            std.simd.i16x8.store_slice(fir_clip(v,255),mut pixels,out+i+j*pitch)
+        }
+        i += 8
+    }
+}
+
 priv fn a1_fast_prediction(d: Av1, h: A1Header, dest: VideoPlane, mut pixels: [i16], origin: u64,
     blend: u64, c: A1Cell, b: A1Region) -> bool {
     if c.refs[0] == 0 || blend != 2 || c.inter_intra || c.motion == 2 { return false }
@@ -199,7 +226,15 @@ priv fn a1_fast_prediction(d: Av1, h: A1Header, dest: VideoPlane, mut pixels: [i
         stride[k] = src.stride
         source[k].line = src.offset+y.to_u64()*src.stride+x.to_u64()
         if (mx|my)&15 != 0 {
-            if h.s.depth != 8 || w%8 != 0 || (mx&15 != 0 && my&15 != 0) { return false }
+            if h.s.depth != 8 || w%8 != 0 { return false }
+            if mx&15 != 0 && my&15 != 0 {
+                if pair || x < 3 || y < 3 || x.to_u64()+w+4 > src.width || y.to_u64()+height+4 > src.height { return false }
+                let fx = a1_method(c.filters[1],b.w)+(mx&15).to_u64()*8
+                let fy = a1_method(c.filters[0],b.h)+(my&15).to_u64()*8
+                let out = dest.offset+b.y*dest.stride+b.x-origin
+                a1_subpel(mut pixels,out,dest.stride,pic.pixels,source[k].line-3*src.stride-3,src.stride,w,height,fx,fy)
+                return true
+            }
             let vertical = my&15 != 0
             let pos = if vertical { y } else { x }
             let end = if vertical { src.height-height } else { src.width-w }
@@ -208,8 +243,7 @@ priv fn a1_fast_prediction(d: Av1, h: A1Header, dest: VideoPlane, mut pixels: [i
             let phase = ((mx|my)&15).to_u64()
             source[k].step = if vertical { src.stride } else { 1u64 }
             source[k].vertical = vertical
-            // All AV1 interpolation taps are even. Halving them keeps an 8-bit dot product inside i16.
-            for i in 0u64..8 { source[k].taps[i] = (A1_SUBPEL[method+phase*8+i]/2).to_i16() }
+            for i in 0u64..8 { source[k].taps[i] = a1_half_tap(method+phase*8+i) }
             filter = true
         }
     }

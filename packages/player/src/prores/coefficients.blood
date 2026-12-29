@@ -14,30 +14,80 @@ priv const PRO_FIELD_SCAN: [u8;64] = [
     30,23,31,38,45,52,60,53,46,39,47,54,61,62,55,63
 ]
 
-// Rice prefix lengths 0 to count-1, followed by the exponential Golomb tail.
-@inline
-priv fn pro_code(mut b: Bits, count: i64, rice: i64, exp: i64) -> i64 fails { Error } {
-    let q = 0i64
-    while !flag(mut b)? {
-        q += 1
-        if q > 22 { fail .Video }
-    }
-    if q < count { return (q<<rice)+bits(mut b,rice)? }
-    let n = q-count+exp
-    (count<<rice)+(1i64<<n)-(1i64<<exp)+bits(mut b,n)?
+@derive(Copy)
+priv struct ProBits {
+    data: [u8]
+    byte_pos: u64 = 0
+    cache: u64 = 0
+    avail: u64 = 0
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn pro_fill(mut b: ProBits) {
+    if b.avail >= 32 { return }
+    if b.byte_pos+4 <= b.data.len() {
+        let w = std.bytes.load_u32_be(b.data,b.byte_pos).to_u64()
+        b.cache |= w<<(32-b.avail)
+        b.avail += 32
+        b.byte_pos += 4
+        return
+    }
+    while b.avail <= 56 && b.byte_pos < b.data.len() {
+        b.cache |= b.data[b.byte_pos].to_u64()<<(56-b.avail)
+        b.avail += 8
+        b.byte_pos += 1
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn pro_bits(mut b: ProBits, n: u64) -> i64 fails { Error } {
+    if n == 0 { return 0 }
+    if b.avail < n { pro_fill(mut b) }
+    if b.avail < n { fail .Truncated }
+    let r = (b.cache>>(64-n)).to_i64()
+    b.cache <<= n
+    b.avail -= n
+    r
+}
+
+// Rice prefix lengths 0 to count-1, followed by the exponential Golomb tail.
+@inline(always)
+@overflow(wrap)
+priv fn pro_code(mut b: ProBits, count: i64, rice: i64, exp: i64) -> i64 fails { Error } {
+    if b.avail < 24 { pro_fill(mut b) }
+    let q = b.cache.leading_zeros()
+    if q >= b.avail {
+        if b.avail > 22 { fail .Video }
+        fail .Truncated
+    }
+    if q > 22 { fail .Video }
+    b.cache <<= q+1
+    b.avail -= q+1
+    let qi = q.to_i64()
+    if qi < count { return (qi<<rice)+pro_bits(mut b,rice.to_u64())? }
+    let n = qi-count+exp
+    (count<<rice)+(1i64<<n)-(1i64<<exp)+pro_bits(mut b,n.to_u64())?
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn pro_signed(value: i64) -> i64 {
     if value&1 != 0 { -((value+1)>>1) } else { value>>1 }
 }
 
-priv fn pro_dc(mut b: Bits, last: i64) -> i64 fails { Error } {
+@inline(always)
+@overflow(wrap)
+priv fn pro_dc(mut b: ProBits, last: i64) -> i64 fails { Error } {
     let n = last.abs()
     let diff = if n == 2 { pro_code(mut b,2,2,3)? } else { pro_code(mut b,0,0,std.num.min(n,3))? }
     if last < 0 { -pro_signed(diff) } else { pro_signed(diff) }
 }
 
-priv fn pro_run(mut b: Bits, last: i64) -> i64 fails { Error } {
+@inline(always)
+@overflow(wrap)
+priv fn pro_run(mut b: ProBits, last: i64) -> i64 fails { Error } {
     if last <= 1 { return pro_code(mut b,3,0,1)? }
     if last <= 3 { return pro_code(mut b,2,0,1)? }
     if last == 4 { return pro_code(mut b,0,0,0)? }
@@ -45,42 +95,58 @@ priv fn pro_run(mut b: Bits, last: i64) -> i64 fails { Error } {
     pro_code(mut b,0,0,if last <= 14 { 1 } else { 2 })?
 }
 
-priv fn pro_level(mut b: Bits, last: i64) -> i64 fails { Error } {
+@inline(always)
+@overflow(wrap)
+priv fn pro_level(mut b: ProBits, last: i64) -> i64 fails { Error } {
     if last == 0 { return pro_code(mut b,3,0,2)? }
     if last == 1 { return pro_code(mut b,2,0,1)? }
     if last == 2 { return pro_code(mut b,3,0,1)? }
     pro_code(mut b,0,0,if last == 3 { 0 } else if last <= 7 { 1 } else { 2 })?
 }
 
-priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scale: i64, mut blocks: [[i64;64]]) fails { Error } {
-    let b = Bits { data }
+@overflow(wrap)
+priv fn pro_values(data: [u8], count: u64, scan: [u8;64], weights: [u8;64], scale: i64, mut blocks: [[i64;64]]) -> u32 fails { Error } {
+    let b = ProBits { data }
+    pro_fill(mut b)
     let dc = pro_signed(pro_code(mut b,0,0,5)?)
     let diff = 3i64
+    let w0 = weights[0].to_i64()*scale
     for i in 0u64..count {
         if i != 0 {
             diff = pro_dc(mut b,diff)?
             dc += diff
         }
         if dc.abs() > 32767 { fail .Video }
-        blocks[i][0] = dc*weights[0].to_i64()*scale
+        blocks[i][0] = dc*w0
     }
     let run = 4i64
     let level = 1i64
+    let ac = 0u32
     let pos = count
-    while b.pos < data.len()*8 {
-        let left = data.len()*8-b.pos
+    let total = count*64
+    let dlen = data.len()
+    loop {
+        let left = (dlen-b.byte_pos)*8+b.avail
+        if left == 0 { break }
         if left <= 31 {
-            let tail = b
-            if bits(mut tail,left.to_i64())? == 0 { break }
+            pro_fill(mut b)
+            if b.cache == 0 { break }
         }
         run = pro_run(mut b,run)?
         pos += run.to_u64()
-        if pos >= count*64 { fail .Video }
+        if pos >= total { fail .Video }
         level = pro_level(mut b,level)?
         if level >= 32767 { fail .Video }
-        let signed = if flag(mut b)? { -1-level } else { 1+level }
-        let ci = scan[pos/count]
+        if b.avail == 0 { pro_fill(mut b) }
+        if b.avail == 0 { fail .Truncated }
+        let neg = (b.cache>>63) != 0
+        b.cache <<= 1
+        b.avail -= 1
+        let signed = if neg { -1-level } else { 1+level }
+        let ci = scan[pos/count].to_u64()
+        ac |= 1u32<<(pos%count).to_u32()
         blocks[pos%count][ci] = signed*weights[ci].to_i64()*scale
         pos += 1
     }
+    ac
 }

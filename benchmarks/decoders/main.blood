@@ -1,0 +1,173 @@
+namespace decoders
+
+priv const CACHE: str = "out/decoder-fixtures"
+priv const WARMUP: u64 = 2
+priv const DEFAULT_FRAMES: u64 = 10
+
+priv struct Clip {
+    name: str
+    ext: str
+    encoder: str
+    threads: u64 = 4
+    width: u64 = 3840
+    height: u64 = 2160
+}
+
+priv fn clips() -> Vec<Clip> {
+    [
+        Clip { name: "h264", ext: "mp4", encoder: "libx264 -preset veryfast -crf 20 -bf 0" },
+        Clip { name: "hevc", ext: "mp4", encoder: "libx265 -pix_fmt yuv420p10le -preset ultrafast -crf 22 -x265-params log-level=error:pools=4:bframes=0" },
+        Clip { name: "av1", ext: "mp4", encoder: "libaom-av1 -usage realtime -cpu-used 8 -row-mt 1 -tiles 2x2 -lag-in-frames 0 -crf 32 -b:v 0" },
+        Clip { name: "vp9", ext: "webm", encoder: "libvpx-vp9 -deadline realtime -cpu-used 7 -row-mt 1 -tile-columns 2 -lag-in-frames 0 -crf 30 -b:v 0" },
+        Clip { name: "vp8", ext: "webm", encoder: "libvpx -deadline realtime -cpu-used 8 -b:v 16M" },
+        Clip { name: "mpeg1", ext: "mkv", encoder: "mpeg1video -q:v 4" },
+        Clip { name: "mpeg2", ext: "mkv", encoder: "mpeg2video -q:v 4" },
+        Clip { name: "mpeg4", ext: "mp4", encoder: "mpeg4 -q:v 4" },
+        Clip { name: "theora", ext: "ogv", encoder: "libtheora -q:v 6" },
+        Clip { name: "prores", ext: "mov", encoder: "prores_aw -profile:v 2 -pix_fmt yuv422p10le" },
+        Clip { name: "mjpeg", ext: "avi", encoder: "mjpeg -q:v 4" },
+        Clip { name: "raw", ext: "avi", encoder: "rawvideo -pix_fmt yuv420p" },
+        Clip { name: "flashsv", ext: "flv", encoder: "flashsv -pix_fmt bgr24" },
+        Clip { name: "flv1", ext: "flv", encoder: "flv -q:v 4" },
+        // H.263+ custom dimensions have nine bits per axis in units of four pixels.
+        Clip { name: "h263", ext: "avi", encoder: "h263p -q:v 4", threads: 1, width: 1920, height: 1080 }
+    ]
+}
+
+priv struct Options {
+    names: Vec<str> = []
+    frames: u64 = DEFAULT_FRAMES
+}
+
+priv fn options(args: Vec<str>, available: Vec<Clip>) -> Options fails { wire.Error } {
+    let opts = Options {}
+    let i = 0u64
+    while i < args.len() {
+        let arg = args[i]
+        i += 1
+        if arg == "--frames" {
+            if i == args.len() { fail wire.bad("Missing frame count.") }
+            opts.frames = std.num.parse_u64(args[i]) ?? 0
+            if opts.frames == 0 || opts.frames > 60 { fail wire.bad("Choose 1 to 60 measured frames.") }
+            i += 1
+        } else {
+            if arg != "all" && !available.any(|c| c.name == arg) { fail wire.bad("Unknown decoder $arg. Use --list.") }
+            if !opts.names.contains(arg) { opts.names.push(arg.clone()) }
+        }
+    }
+    if opts.names.contains("all") && opts.names.len() > 1 { fail wire.bad("Choose all or individual decoders.") }
+    if opts.names.is_empty() || opts.names.contains("all") {
+        opts.names.clear()
+        for c in available { opts.names.push(c.name.clone()) }
+    }
+    opts
+}
+
+priv fn fixture(c: Clip, frames: u64) -> str needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
+    let source = "testsrc2=size=${c.width}x${c.height}:rate=30"
+    let key = std.hash.crc32("$source ${c.encoder} ${c.threads}")
+    let path = "$CACHE/${c.name}-$key-$frames.${c.ext}"
+    if host.file(path) { return path }
+    std.sys.Stdio.eprintln("Generating ${c.name} with FFmpeg…")
+    let tmp = "$CACHE/${host.suffix()?}.${c.ext}"
+    defer { let _ = try std.sys.Fs.remove(tmp) }
+    let argv: Vec<str> = ["ffmpeg","-v","error","-nostdin","-f","lavfi","-i",source,
+        "-frames:v","$frames","-threads","${c.threads}","-c:v"]
+    argv.append_move(std.text.split_whitespace(c.encoder))
+    argv.push(tmp.clone())
+    host.run(argv)?
+    std.sys.Fs.rename(tmp,path) ?? { fail wire.internal("Cannot cache $path.") }
+    path
+}
+
+priv fn next_picture(mut p: player.Playback, data: [u8]) -> player.Frame needs { std.tasks.Tasks } fails { player.Error } {
+    loop {
+        match p.advance()? {
+            .Index { offset, size } => p.supply(data[offset..offset+size])?
+            .Read { sample } => p.supply_file(sample,data)?
+            .Present { chunk } => { if chunk.frame.width > 0 { return move chunk.frame } }
+            .End => fail .Truncated
+        }
+    }
+}
+
+priv fn measure(c: Clip, data: [u8], frames: u64) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { player.Error } {
+    let playback = player.Playback.open_deferred(player.index(data)?,player.Selection {})?
+    if (playback.frame_rate-30.0).abs() > 0.1 { fail .Malformed }
+    let renderer = player.VideoRenderer.new()
+    let rgb = player.RgbBuffer.empty()
+    let decode = 0u64
+    let render = 0u64
+    for i in 0u64..frames+WARMUP {
+        let start = std.sys.Clock.now()
+        let frame = next_picture(mut playback,data)?
+        let decoded = std.sys.Clock.now()
+        if frame.width != c.width || frame.height != c.height { fail .Video }
+        // A zero viewport keeps full-resolution RGB and avoids preparing a scaled window texture.
+        let samples = renderer.render_file(mut frame,0,0,move rgb,data)?
+        playback.recycle_samples(move samples)
+        if frame.rgba().len() != c.width*c.height*4 { fail .Video }
+        rgb = frame.take_rgb()
+        if i >= WARMUP {
+            decode += decoded-start
+            render += std.sys.Clock.now()-decoded
+        }
+    }
+    let decode_ms = decode.to_f64()/frames.to_f64()/1000000.0
+    let total_ms = (decode+render).to_f64()/frames.to_f64()/1000000.0
+    let fps = 1000.0/total_ms
+    let status = if fps >= 30.0 { "OK" } else { "SLOW" }
+    host.output("${c.name}\t${c.width}x${c.height}\t${fixed(decode_ms)}\t${fixed(1000.0/decode_ms)}\t${fixed(total_ms)}\t${fixed(fps)}\t$status")
+}
+
+priv fn fixed(value: f64) -> str {
+    std.text.fmt_f64_fixed(value,2)
+}
+
+priv fn run() needs { std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { wire.Error } {
+    let args = std.os.args()
+    let available = clips()
+    if args.contains("--help") || args.contains("--list") {
+        host.output("Usage: lumen-build bench decoders [all | NAME...] [--frames 1..60] [--no-build]")
+        host.output("Default: all decoders, $DEFAULT_FRAMES measured frames. H.263 uses 1080p because it cannot encode 4K.")
+        for c in available { host.output("${c.name}\t${c.width}x${c.height} at 30 fps") }
+        return
+    }
+    let opts = options(args,available)?
+    host.ensure_dir(CACHE)?
+    host.output("30 fps target · measured frames ${opts.frames} · warmup $WARMUP · RGB includes decode")
+    host.output("Codec\tSize\t\tDec ms\tDec FPS\tRGB ms\tRGB FPS\t30 fps")
+    let errors = 0u64
+    for c in available {
+        if !opts.names.contains(c.name) { continue }
+        try {
+            let path = fixture(c,std.num.max(opts.frames,DEFAULT_FRAMES)+WARMUP)?
+            let data = std.sys.Fs.read(path) ?? { fail wire.internal("Cannot read $path.") }
+            measure(c,data,opts.frames) catch { e => fail wire.bad("Playback failed ($e) for $path.") }
+        } catch { wire.Error { message,.. } => {
+            std.sys.Stdio.eprintln("${c.name} failed: $message")
+            errors += 1
+        } }
+    }
+    if errors > 0 { fail wire.bad("$errors decoder benchmarks failed.") }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { run()?; 0 } catch { wire.Error { message,.. } => { std.sys.Stdio.eprintln(message); 1 } }
+    }
+}
+
+test "decoder selection accepts subsets, runs each once and rejects invalid requests" {
+    let all = clips()
+    assert options([],all)?.names.len() == all.len()
+    assert options(["all"],all)?.names == options([],all)?.names
+    assert options(["hevc"],all)?.names == ["hevc"]
+    let group = options(["vp9","--frames","3","av1","vp9"],all)?
+    assert group.frames == 3 && group.names == ["vp9","av1"]
+    assert (try options(["unknown"],all)) is .Err(_)
+    assert (try options(["all","hevc"],all)) is .Err(_)
+    assert (try options(["--frames"],all)) is .Err(_)
+    assert (try options(["--frames","0"],all)) is .Err(_)
+    assert (try options(["--frames","61"],all)) is .Err(_)
+}

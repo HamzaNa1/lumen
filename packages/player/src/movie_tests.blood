@@ -43,6 +43,21 @@ test "MP4 indexes edit lists, interleaved chunks and B frames without fetching m
     }
 }
 
+test "QuickTime media handlers use signed composition offsets even in version zero" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let ctts = std.bytes.find(data,0,data.len(),b"ctts")
+        let handler = std.bytes.find(data,0,data.len(),b"hdlr")
+        data.put_u32_be(ctts+40,0xfffffe00)
+        let iso = index(data)?
+        assert iso.tracks[0].samples[3].pts > 300000.0
+        data.put_u32_be(handler+8,tag("mhlr"))
+        let mov = index(data)?
+        assert mov.tracks[0].samples[3].pts.abs() < 0.00001
+        assert (mov.duration-20.011).abs() < 0.00001
+    }
+}
+
 test "invalid box lengths, missing movie headers and out of range samples are rejected" {
     provide { std.sys.Host } {
         let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
@@ -110,6 +125,30 @@ test "Matroska range reader starts at a cue and extends through successive clust
     }
 }
 
+test "Matroska restores stripped headers on each lace without changing source ranges" {
+    let entry = [
+        0xd7u8,0x81,1, 0x83,0x81,2, 0x86,0x85,65,95,65,67,51,
+        0x6d,0x80,0x8f, 0x62,0x40,0x8c, 0x50,0x34,0x89,
+        0x42,0x54,0x81,3, 0x42,0x55,0x82,0x0b,0x77
+    ]
+    let m = Movie { size: 9, format: .Matroska }
+    matroska_track(mut m,entry)?
+    assert m.tracks[0].codec == "ac-3"
+    let block = [0x81u8,0,0,4,1,10,11,12,13]
+    matroska_packet(mut m,block,0,block.len(),0.0,false,false)?
+    assert m.tracks[0].samples.len() == 2
+    for s in m.tracks[0].samples {
+        let pos = s.offset
+        assert s.size == 2
+        let packet = mux_payload(m,0,s,block[pos..pos+2])?
+        assert packet == [0x0bu8,0x77,block[pos],block[pos+1]]
+    }
+    entry[25] = 0
+    let compressed = Movie.new(9)
+    matroska_track(mut compressed,entry)?
+    assert compressed.tracks[0].codec == "encoded"
+}
+
 test "fixed, Xiph and signed EBML lacing reject invalid boundaries" {
     let pos = 0u64
     assert lace_sizes([2u8,1,2,3,4,5,6],2,mut pos)? == [2u64,2,2]
@@ -157,7 +196,7 @@ test "QuickTime PCM indexes long interleaved chunks on a sample clock without on
         stbl.push_u32_be(field)
     }
     let track = Track { kind: .Audio, codec: "sowt", id: 2, depth: 16, channels: 2, rate: 48000, scale: 48000, start: 0.125 }
-    mp4_samples(mut track,stbl,21600004,MAX_SAMPLES)?
+    mp4_samples(mut track,stbl,21600004,MAX_SAMPLES,true)?
     assert track.samples.len() <= 1002 && track.ticks == 4800002
     let j = track.frame_at(50.1251)
     assert track.samples[j].offset == 12000000
@@ -166,5 +205,5 @@ test "QuickTime PCM indexes long interleaved chunks on a sample clock without on
     assert end.offset+end.size.to_u64() == 21600004
     assert (end.pts+end.duration-100.125-2.0/48000.0).abs() < 0.00000001
     let short = Track { kind: .Audio, codec: "sowt", id: 2, depth: 16, channels: 2, rate: 48000, scale: 48000 }
-    assert (try mp4_samples(mut short,stbl,21600003,MAX_SAMPLES)) is .Err(.Truncated)
+    assert (try mp4_samples(mut short,stbl,21600003,MAX_SAMPLES,true)) is .Err(.Truncated)
 }

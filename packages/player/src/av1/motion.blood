@@ -85,7 +85,7 @@ priv struct A1Points {
 
 priv fn a1_warp_sample(f: A1Frame, a: A1Block, mut points: A1Points, x: u64, y: u64) {
     if points.scanned >= 8 { return }
-    let c = f.cells[y*f.pic.h.cols+x]
+    let c = a1_cell(f.grid,y*f.pic.h.cols+x)
     if c.refs != a.cell.refs || c.inter_intra { return }
     let w = A1_BW[c.size.to_u64()]
     let h = A1_BH[c.size.to_u64()]
@@ -114,7 +114,7 @@ priv fn a1_samples(f: A1Frame, t: A1Tile, a: A1Block) -> A1Points {
         let x = a.x
         while x < std.num.min(t.right,a.x+a.w) {
             a1_warp_sample(f,a,mut points,x,a.y-1)
-            x += A1_BW[f.cells[(a.y-1)*f.pic.h.cols+x].size.to_u64()]
+            x += A1_BW[a1_cell(f.grid,(a.y-1)*f.pic.h.cols+x).size.to_u64()]
         }
     }
     if a.left {
@@ -123,7 +123,7 @@ priv fn a1_samples(f: A1Frame, t: A1Tile, a: A1Block) -> A1Points {
         let y = a.y
         while y < std.num.min(t.bottom,a.y+a.h) {
             a1_warp_sample(f,a,mut points,a.x-1,y)
-            y += A1_BH[f.cells[y*f.pic.h.cols+a.x-1].size.to_u64()]
+            y += A1_BH[a1_cell(f.grid,y*f.pic.h.cols+a.x-1).size.to_u64()]
         }
     }
     if left { a1_warp_sample(f,a,mut points,a.x-1,a.y-1) }
@@ -137,14 +137,14 @@ priv fn a1_overlap(f: A1Frame, a: A1Block) -> bool {
     if a.top {
         let x = a.x|1
         while x < std.num.min(h.cols,a.x+a.w) {
-            if f.cells[(a.y-1)*h.cols+x].refs[0] != 0 { return true }
+            if a1_cell(f.grid,(a.y-1)*h.cols+x).refs[0] != 0 { return true }
             x += 2
         }
     }
     if a.left {
         let y = a.y|1
         while y < std.num.min(h.rows,a.y+a.h) {
-            if f.cells[y*h.cols+a.x-1].refs[0] != 0 { return true }
+            if a1_cell(f.grid,y*h.cols+a.x-1).refs[0] != 0 { return true }
             y += 2
         }
     }

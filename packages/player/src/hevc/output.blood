@@ -34,12 +34,17 @@ priv fn h_discard(decoder: Hevc, data: [u8]) -> bool fails { Error } {
 }
 
 pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let queued: Vec<QueuedFrame> = []
+    h_decode(mut decoder,data,display,mut queued,0)?
+}
+
+priv fn h_decode(mut decoder: Hevc, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64) -> Frame needs { std.tasks.Tasks } fails { Error } {
     if !display && h_discard(decoder,data)? {
         decoder.order.index += 1
         decoder.order.dropped.clear()
         return Frame {}
     }
-    let pic = h_access(mut decoder,data)?
+    let pic = h_access(mut decoder,mut queued,data)?
     let frame = Frame {}
     if display && pic.output {
         let s = decoder.config.s
@@ -60,9 +65,28 @@ pub fn Hevc.decode(mut decoder: Hevc, data: [u8], display: bool) -> Frame needs 
             let shift = (s.depth-s.chroma_depth).abs()
             for i in first..last { scaled[i] = ((scaled[i].to_i64()<<shift)-h_bias(depth)).to_i16() }
         }
-        let samples = if scaled.is_empty() { pic.yuv.view_of() } else { scaled.view_of() }
-        frame = cropped_frame(mut decoder.colors,signal,samples,depth,s.format,s.width.to_u64(),s.height.to_u64(),
-            s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),s.aspect)
+        if scaled.is_empty() && s.format < 2 && decoder.colors.deferred && !pic.yuv.is_empty() {
+            let source = PlanarSource {
+                signal, alternating: pic.alternating, stride: h_surface_pitch(s,0,pic.alternating), rows: s.height.to_u64(),
+                flat_block: 1u64<<s.ctb.to_u64(), flat: pic.tags.clone(),
+                left: s.left.to_u64(), top: s.top.to_u64()
+            }
+            if pic.reference && id != 0 {
+                pic.display_id = id
+                source.reference = id
+                source.pending_samples = pic.yuv.len()
+            } else if pic.reference { source.samples = pic.yuv.clone() }
+            else { source.samples = std.mem.replace(mut pic.yuv,[]) }
+            frame = Frame {
+                width: s.display_w.to_u64(), height: s.display_h.to_u64(), depth,
+                pixel_aspect: s.aspect, chroma: if s.format == 0 { 400i64 } else { 420i64 },
+                source: move source
+            }
+        } else {
+            let samples = if scaled.is_empty() { pic.yuv.view_of() } else { scaled.view_of() }
+            frame = cropped_frame(mut decoder.colors,signal,samples,depth,s.format,s.width.to_u64(),s.height.to_u64(),
+                s.left.to_u64(),s.top.to_u64(),s.display_w.to_u64(),s.display_h.to_u64(),s.aspect)
+        }
     }
     h_store(mut decoder,move pic)?
     frame

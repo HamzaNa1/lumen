@@ -19,14 +19,16 @@ priv fn a1_zero_context(uv: bool, top: u64, left: u64, whole: bool) -> u64 {
 }
 
 priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     let info = f.pic.planes[p]
     let right = (4*h.cols)>>info.sx
     let bottom = (4*h.rows)>>info.sy
     if x >= right || y >= bottom { return }
-    if !a.cell.inter { a1_intra(mut f,t,a,p,x,y,tx)? }
     let width = A1_TW[tx]
     let height = A1_TH[tx]
+    let delayed = !f.predictions.is_empty()
+    let edges = if a.cell.inter { 0u8 } else { a1_intra_edges(f,t,p,x,y,width,height) }
+    if !a.cell.inter && !delayed { a1_intra(mut f,a,p,x,y,tx,edges)? }
     if p == 0 {
         f.luma_right = std.num.min(info.stride,x+width)
         f.luma_bottom = std.num.min(info.rows,y+height)
@@ -37,6 +39,8 @@ priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, 
     let side = p*32+((y/4)&31)
     let value = A1Context {}
     let kind = 0u64
+    let eob = 0u64
+    let start = f.tx_coeffs.len()
     if !a.cell.skip {
         let top = 0u64
         let left = 0u64
@@ -55,33 +59,40 @@ priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, 
         let ctx = a1_zero_context(p != 0,top,left,whole)
         let scale = (A1_SQUARE[tx]+A1_UP[tx]+1)>>1
         if !a1_prob(mut t.r,ACDF_TXB_SKIP,13*scale+ctx)? {
-            kind = a1_type(f,mut t.r,a,p,x,y,tx)?
+            kind = a1_type(h,mut t.r,t.kind,a,p,x,y,tx)?
             let cls = if kind < 10 { 0u64 } else if kind&1 != 0 { 1u64 } else { 2u64 }
             let plane = a1_num(p != 0)
             let sign = if dc == 0 { 0u64 } else if dc < 0 { 1u64 } else { 2u64 }
-            let buffer = std.mem.replace(mut t.coefficients,[])
-            if buffer.is_empty() { buffer = Vec.filled(4096,0i64) }
-            let eob = a1_levels_decode(mut t.r,mut buffer,tx,2*scale+plane,plane,cls)?
-            value = a1_dequant(mut t.r,mut buffer,h,a,p,tx,kind,cls,eob,sign)?
-            a1_reconstruct(mut f.pic.pixels,info,x,y,tx,kind,mut buffer,eob,a.lossless,h.s.depth,a.cell.pending != 0)
-            t.coefficients = move buffer
+            eob = a1_levels_decode(mut t.r,mut t.levels,tx,2*scale+plane,plane,cls)?
+            value = a1_dequant_sparse(mut t,mut f.tx_coeffs,h,a,p,tx,kind,sign)?
         }
     }
+    let count = f.tx_coeffs.len()-start
+    if count > 0 || (delayed && !a.cell.inter) {
+        let q = A1PendingTx {
+            x: x.to_u16(), y: y.to_u16(), plane: p.to_u8(), tx: tx.to_u8(), edges,
+            kind: kind.to_u8(), eob: eob.to_u16(), start: start.to_u32(), count: count.to_u16()
+        }
+        if a.queued { f.pending_tx[a.y/h.s.sb].push(q) }
+        else if delayed { f.ordered_tx.push(q) }
+        else {
+            a1_run_pending_tx(mut f.pic.pixels,info,0,q,f.tx_coeffs,h.s.depth,mut t.coefficients,a.lossless)
+            f.tx_coeffs.clear()
+        }
+    }
+    value.end_row = (y/4+rows).to_u16()
     for k in 0u64..cols { t.above[at+k] = value }
     for k in 0u64..rows { t.side[side+k] = value }
-    for j in 0u64..rows {
-        for i in 0u64..cols {
-            let k = (y/4+j)*h.cols+x/4+i
-            f.decoded[k] |= 1u8<<p.to_u8()
-            if p == 0 { f.kind[k] = kind.to_u8() }
-            if p == 1 { f.uv_tx[k] = tx.to_u8() }
+    if p == 0 {
+        for j in 0u64..rows {
+            for i in 0u64..cols { t.kind[a1_kind_at(y/4+j,x/4+i)] = kind.to_u8() }
         }
     }
 }
 
 priv fn a1_transform_tree(mut f: A1Frame, mut t: A1Tile, a: A1Block, x: u64, y: u64, w: u64, h: u64) fails { Error } {
     if x >= 4*f.pic.h.cols || y >= 4*f.pic.h.rows { return }
-    let tx = f.tx[(y/4)*f.pic.h.cols+x/4].to_u64()
+    let tx = a1_luma_tx(f.grid,(y/4)*f.pic.h.cols+x/4)
     if w <= A1_TW[tx] && h <= A1_TH[tx] {
         a1_transform(mut f,mut t,a,0,x,y,tx)?
         return
@@ -94,7 +105,6 @@ priv fn a1_transform_tree(mut f: A1Frame, mut t: A1Tile, a: A1Block, x: u64, y: 
 }
 
 priv fn a1_residual(mut f: A1Frame, mut t: A1Tile, a: A1Block) fails { Error } {
-    let uv_tx = if a.has_uv { a1_chroma_tx(f.pic.h,a)? } else { 0u64 }
     for by in 0u64..(a.h+15)/16 {
         for bx in 0u64..(a.w+15)/16 {
             for p in 0u64..1+2*a1_num(a.has_uv) {
@@ -106,7 +116,7 @@ priv fn a1_residual(mut f: A1Frame, mut t: A1Tile, a: A1Block) fails { Error } {
                 if p == 0 && a.cell.inter && !a.lossless {
                     a1_transform_tree(mut f,mut t,a,x,y,w,height)?
                 } else {
-                    let tx = if p == 0 { a.tx } else { uv_tx }
+                    let tx = if p == 0 { a.tx } else { a.uv_tx }
                     let tw = A1_TW[tx]
                     let th = A1_TH[tx]
                     for j in 0u64..height/th {

@@ -1,0 +1,91 @@
+namespace player
+
+@overflow(wrap)
+priv fn uniform_samples(pixels: [i16], at: u64, pitch: u64, n: u64) -> u32 {
+    let v = pixels[at]
+    if pixels[at+(n-1)*pitch+n-1] != v { return 0 }
+    let base = std.simd.i16x8.splat(v)
+    let diff = std.simd.i16x8.splat(0)
+    for y in 0u64..n {
+        let start = at+y*pitch
+        let x = 0u64
+        while x < n {
+            diff |= std.simd.i16x8.load_slice(pixels,start+x)^base
+            x += 8
+        }
+    }
+    if std.simd.i16x8.reduce_add(diff) == 0 { v.to_u32()+1 } else { 0u32 }
+}
+
+@overflow(wrap)
+priv fn stable_regions(known: [u32], stride: u64) -> Vec<u32> {
+    let count = known.len()
+    let flat = Vec.filled(count,0u32)
+    // Only the center of a uniform neighborhood survives in-loop filtering unchanged.
+    for y in 0u64..count/stride {
+        let top = (if y == 0 { y } else { y-1 })*stride
+        let mid = y*stride
+        let bot = std.num.min(y+1,count/stride-1)*stride
+        let prev = 0u32
+        let cur = 0u32
+        for x in 0u64..stride {
+            let v = known[mid+x]
+            let next = if known[top+x] == v && known[bot+x] == v { v } else { 0u32 }
+            if x == 0 { prev = next }
+            else {
+                if prev == cur && cur == next { flat[y*stride+x-1] = cur }
+                prev = cur
+            }
+            cur = next
+        }
+        if prev == cur { flat[y*stride+stride-1] = cur }
+    }
+    move flat
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn record_regions(mut flat: [u32], samples: [i16], planes: [VideoPlane;3], luma_tags: [u16] = []) needs { std.tasks.Tasks } {
+    if flat.is_empty() { return }
+    let stride = planes[0].stride/16
+    std.tasks.par_for_chunks_mut<u32>(mut flat,stride*4,|band, mut dst| {
+        for r in 0u64..dst.len()/stride {
+            let y = 16*(band*4+r)
+            if y+16 > planes[0].height { break }
+            for col in 0u64..planes[0].width/16 {
+                let j = r*stride+col
+                if dst[j] != 0 { continue }
+                let x = col*16
+                // Zero defers the check until after filtering. A completed check stores uniform_samples + 1.
+                let hint = if luma_tags.is_empty() { 0u32 } else { luma_tags[y/16*stride+col].to_u32() }
+                let luma = if hint != 0 { hint-1 } else { uniform_samples(samples,y*planes[0].stride+x,planes[0].stride,16) }
+                if luma == 0 { continue }
+                let uv = (y/2)*planes[1].stride+x/2
+                let u = uniform_samples(samples,planes[1].offset+uv,planes[1].stride,8)
+                if u == 0 { continue }
+                let v = uniform_samples(samples,planes[2].offset+uv,planes[2].stride,8)
+                if v != 0 { dst[j] = 0x40000000u32|(luma-1)|((u-1)<<10)|((v-1)<<20) }
+            }
+        }
+    })
+}
+
+// A superblock contains at most eight rows of eight 16x16 regions.
+@overflow(wrap)
+priv fn copy_regions(source: [i16], mut dst: [i16], info: VideoPlane, origin: u64, x: u64, y: u64, copy: u64) {
+    let n = 16u64>>info.sx
+    let at = info.offset+(y*info.stride+x)*n
+    let mask = copy
+    while mask != 0 {
+        let start = mask.trailing_zeros()
+        let row = start/8
+        let bits = (mask>>start)&(255u64>>(start&7))
+        let count = (~bits).trailing_zeros()
+        let from = at+(row*info.stride+(start&7))*n
+        for line in 0u64..n {
+            let i = from+line*info.stride
+            copy_samples(mut dst,i-origin,source,i,n*count)
+        }
+        mask &= ~(((1u64<<count)-1)<<start)
+    }
+}

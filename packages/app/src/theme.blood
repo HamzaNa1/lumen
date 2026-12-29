@@ -34,7 +34,7 @@ pub fn col_player_chip() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) 
 pub fn col_player_chip_hover() -> ui.Color { ui.Color.srgb(255u8, 255u8, 255u8, 0.22) }
 // A translucent white layer over a dark surface is blended in linear light by the GPU.
 pub fn overlay_white(desktop: bool, coverage: f32) -> ui.Color {
-    col_white().with_alpha(if desktop { ui.srgb_u8_to_linear((coverage * 255.0).round().to_u8()) } else { coverage })
+    col_white().with_alpha(if desktop { color.from_srgb_u8((coverage * 255.0).round().to_u8()) } else { coverage })
 }
 
 pub fn panel_motion(seconds: f32 = 0.12, exit: bool = true, rise: f32 = 0.0) -> ui.Style {
@@ -42,7 +42,7 @@ pub fn panel_motion(seconds: f32 = 0.12, exit: bool = true, rise: f32 = 0.0) -> 
         fade_enter: true
         fade_exit: exit
         enter_dy: rise
-        transition: .Curve(ui.motion.Spring { duration: seconds * 0.85, bounce: 0.0 })
+        transition: .Curve(motion.Spring { duration: seconds * 0.85, bounce: 0.0 })
     }
 }
 
@@ -283,8 +283,8 @@ pub fn poster_hue(title: str) -> f32 {
 
 pub fn ease(mut v: ui.View<Msg>, key: str, active: bool, seconds: f32 = 0.12) -> f32 {
     // Leave room for the spring's tail after the visible part of CSS ease.
-    let curve = ui.motion.Spring { duration: seconds * 0.85, bounce: 0.0 }
-    let token = ui.motion.Token { enter: curve, exit: curve }
+    let curve = motion.Spring { duration: seconds * 0.85, bounce: 0.0 }
+    let token = motion.Token { enter: curve, exit: curve }
     v.spring(key, if active { 1.0 } else { 0.0 }, token).clamp(0.0, 1.0)
 }
 
@@ -998,7 +998,7 @@ pub fn lumen_segmented(
         shadow_dy: 1.0
         shadow_alpha: 0.30
         animate: true
-        transition: .Curve(ui.motion.Spring { duration: 0.15, bounce: 0.0 })
+        transition: .Curve(motion.Spring { duration: 0.15, bounce: 0.0 })
     })
     let label_font = ui.Font.aligned(12.5, ui.FACE_MEDIUM, .Center)
     let count_font = ui.Font.sized(11.5, ui.FACE_MEDIUM)

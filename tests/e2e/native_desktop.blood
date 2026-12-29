@@ -1,9 +1,66 @@
 namespace qa
 
 priv fn native_options(lab: Lab, name: str) -> pw.NativeLaunch needs { std.sys.Fs } fails { wire.Error } {
-    let exe = absolute(host.exe("out/lumen-desktop"))?
+    let exe = absolute(std.path.join(lab.config.desktop, host.exe("out/lumen-desktop")))?
     let profile = std.path.join(lab.config.root, "profile-$name")
     pw.NativeLaunch { executable: exe, profile }
+}
+
+priv fn released_electron(mut d: pw.Driver, mut lab: Lab, name: str)
+    needs { db.Native, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let token = register(mut d, lab)?
+    let movies = quality_movie(mut d, lab, token, true, 10)?
+    let item = id_of(only(items(mut d, lab, token, movies)?)?)?
+    let profile = std.path.join(lab.config.root, "desktop-profile")
+    host.ensure_dir(profile)?
+    let release = lab.config.desktop
+    host.copy_file("tests/driver/released-desktop.spec.ts", std.path.join(release, "tests/e2e/released-desktop.spec.ts"))?
+    let cmd = std.sys.argv_command(["node", "node_modules/@playwright/test/cli.js", "test", "--config=tests/e2e", "released-desktop.spec.ts"])
+    cmd.cwd = release.clone()
+    cmd.env = .Some(host.extend_environment(["LUMEN_TEST_PROFILE=$profile", "LUMEN_TEST_ORIGIN=${lab.origin}",
+        "LUMEN_TEST_ITEM=$item", "LUMEN_TEST_CASE=$name"]))
+    host.inherit(move cmd)?
+    if name == "downloads" {
+        stop(mut lab)?
+        let path = std.path.join(profile, "downloads/downloads.json")
+        let index = host.read(path)?
+        let entry = only(wire.field(index, "downloads"))?
+        let cid = wire.text(entry, "connectionId")
+        let server = wire.text(entry, "serverId")
+        let ticket = wire.field(entry, "ticket")
+        let source = wire.text(ticket, "sourceId")
+        let hex = db.digest(std.bytes.of_str(wire.text(ticket, "revision")).view_of())?
+        let dir = std.path.join(profile, "media/$server/$source/${hex[0..24]}")
+        let segment = std.path.join(dir, "seg-000001.bin")
+        check(host.file(segment), "Released fixture did not span multiple segments.")?
+        let other = db.uuid()?
+        let second = wire.overlay(entry, "{\"id\":\"$other\"}")
+        host.write(path, wire.overlay(index, "{\"downloads\":[$entry,$second]}"))?
+        let app = pw.launch_native(pw.NativeLaunch { executable: absolute(host.exe("out/lumen-desktop"))?, profile })?
+        defer app.quit()
+        app.action("open-offline", cid)?
+        app.action("dl-remove", other)?
+        check(host.file(segment), "Removing one download deleted another download's segments.")?
+        app.action("play-download", item)?
+        let _ = native_video(mut app, "original")?
+        let _ = app.call(r#"{"cmd":"player_key","key":"right"}"#)?
+        let sought = native_video(mut app, "original")?
+        check(client.real(sought, "positionSeconds") >= 9.9, "Could not seek through the released segments.")?
+        check(wire.text(wire.field(settled_video(mut app)?, "info"), "protocol") == "Local file",
+            "The upgraded desktop did not play the released download offline.")?
+        app.action("player-back", "")?
+        let media_index = std.path.join(dir, "index.json")
+        let original = host.read(media_index)?
+        host.write(media_index, wire.overlay(original, r#"{"chunks":""}"#))?
+        app.action("play-download", item)?
+        let probe = app.call(r#"{"cmd":"video_probe"}"#)?
+        check(!wire.text(probe, "error").is_empty() && !wire.flag(probe, "rendered"),
+            "A download with an empty chunk map was playable.")?
+        app.action("player-back", "")?
+        app.action("dl-remove", id_of(entry)?)?
+        check(!host.exists(segment) && !host.exists(media_index),
+            "Removing the last download left the released media on disk.")?
+    }
 }
 
 priv fn native_sign_in(mut app: pw.NativeApp, origin: str, username: str) needs { std.sys.Clock } fails { wire.Error } {

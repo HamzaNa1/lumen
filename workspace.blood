@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.22"
+    toolchain: "0.0.25"
     members: [
         "apps/desktop/main",
         "apps/server",
@@ -7,6 +7,7 @@ Workspace {
         "apps/web",
         "apps/web/worker",
         "benchmarks",
+        "benchmarks/decoders",
         "benchmarks/metrics",
         "packages/app",
         "packages/browser",

@@ -1,39 +1,65 @@
 namespace player
 
+priv const N9_MAG_START: [u64;6] = [0,1,3,6,10,15]
+priv const N9_MAG_PROBS: [u8;29] = [159,165,145,173,148,140,176,155,140,135,180,157,141,134,130,254,254,254,252,249,243,230,196,177,153,140,133,130,129]
+priv const N9_MAG_BASE: [i64;6] = [5,7,11,19,35,67]
+priv const N9_SCAN_OFF: [u64;4] = [0,16,80,336]
+priv const N9_BANDS: [u64;10] = [0,1,1,2,2,2,3,3,3,3]
+priv const N9_ENERGY: [u8;11] = [0,1,2,3,3,4,4,5,5,5,5]
+
+@inline(always)
+priv fn n9_band(tx: u64, i: u64) -> u64 {
+    if i < 10 { N9_BANDS[i] } else if i < (if tx == 0 { 13u64 } else { 21u64 }) { 4u64 } else { 5u64 }
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn n9_token(mut r: BoolReader, mut p: N9Probs, at: u64) -> u64 fails { Error } {
     if !n9_bit(mut r,mut p,at+1)? { return 0 }
     if !n9_bit(mut r,mut p,at+2)? { return 1 }
-    let pivot = p.prob[at+2].to_u64()
-    if pivot == 0 { fail .Malformed }
-    let tree = [2i64,6,-2,4,-3,-4,8,10,-5,-6,12,14,-7,-8,-9,-10]
-    let j = 0u64
-    loop {
-        let index = 8*((pivot-1)>>1)+(j>>1)
-        let prob = if pivot&1 == 1 { N9_PARETO[index] }
-            else { ((N9_PARETO[index].to_u64()+N9_PARETO[index+8].to_u64())>>1).to_u8() }
-        let next = tree[j+n9_num(boolean(mut r,prob)?)]
-        if next < 0 { return (-next).to_u64() }
-        j = next.to_u64()
-    }
+    n9_large_token(mut r,p,at)?
 }
 
+@overflow(wrap)
+@inline(always)
+priv fn n9_large_token(mut r: BoolReader, p: N9Probs, at: u64) -> u64 fails { Error } {
+    let pivot = p.prob[at+2].to_u64()
+    if pivot == 0 { fail .Malformed }
+    let index = 8*((pivot-1)>>1)
+    let probs = std.bytes.load_u64_le(N9_PARETO,index)
+    if pivot&1 == 0 {
+        // Even pivots use the floor of each pair's mean. Mask off each byte's low bit before shifting.
+        let next = std.bytes.load_u64_le(N9_PARETO,index+8)
+        probs = (probs&next)+(((probs^next)&0xfefefefefefefefeu64)>>1)
+    }
+    if !boolean(mut r,probs.to_u8())? {
+        if !boolean(mut r,(probs>>8).to_u8())? { return 2 }
+        return 3+n9_num(boolean(mut r,(probs>>16).to_u8())?)
+    }
+    if !boolean(mut r,(probs>>24).to_u8())? { return 5+n9_num(boolean(mut r,(probs>>32).to_u8())?) }
+    if !boolean(mut r,(probs>>40).to_u8())? { return 7+n9_num(boolean(mut r,(probs>>48).to_u8())?) }
+    9+n9_num(boolean(mut r,(probs>>56).to_u8())?)
+}
+
+@inline
+@overflow(wrap)
 priv fn n9_magnitude(mut r: BoolReader, token: u64, depth: i64) -> i64 fails { Error } {
     if token <= 4 { return token.to_i64() }
-    let start = [0u64,1,3,6,10,15]
-    let probs = [159u8,165,145,173,148,140,176,155,140,135,180,157,141,134,130,254,254,254,252,249,243,230,196,177,153,140,133,130,129]
     let count = if token == 10 { 14u64 } else { token-4 }
     let v = 0i64
     if token == 10 {
         for _ in 8i64..depth { v = 2*v+n9_num(boolean(mut r,255)?).to_i64() }
     }
-    for k in 0u64..count { v = 2*v+n9_num(boolean(mut r,probs[start[token-5]+k])?).to_i64() }
-    v+[5i64,7,11,19,35,67][token-5]
+    let s = N9_MAG_START[token-5]
+    for k in 0u64..count { v = 2*v+n9_num(boolean(mut r,N9_MAG_PROBS[s+k])?).to_i64() }
+    v+N9_MAG_BASE[token-5]
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
 priv fn n9_coefficient_context(cache: [u8], at: u64, n: u64, kind: u64) -> u64 {
     if at < n { return cache[at-1].to_u64() }
-    if at%n == 0 || kind == 2 { return cache[at-n].to_u64() }
+    if (at&(n-1)) == 0 || kind == 2 { return cache[at-n].to_u64() }
     if kind == 1 { return cache[at-1].to_u64() }
     (cache[at-1].to_u64()+cache[at-n].to_u64()+1)>>1
 }
@@ -41,24 +67,28 @@ priv fn n9_coefficient_context(cache: [u8], at: u64, n: u64, kind: u64) -> u64 {
 @derive(Copy)
 priv struct N9Quant { dc: i64, ac: i64 }
 
-priv fn n9_tokens(mut r: BoolReader, mut p: N9Probs, mut out: [i64], tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64) -> u64 fails { Error } {
+@overflow(wrap)
+priv fn n9_tokens(mut r: BoolReader, mut p: N9Probs, mut out: [i64], mut cache: [u8], tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64) -> u64 fails { Error } {
     let n = 4u64<<tx
-    let scan = [0u64,16,80,336][tx]+if kind == 1 { 1696u64 } else if kind == 2 { 1360u64 } else { 0u64 }
-    let bands = [0u64,1,1,2,2,2,3,3,3,3]
-    let energy = [0u8,1,2,3,3,4,4,5,5,5,5]
-    let cache = [0u8;1024]
+    let area = n*n
+    let scan = N9_SCAN_OFF[tx]+if kind == 1 { 1696u64 } else if kind == 2 { 1360u64 } else { 0u64 }
     let eob = true
     let count = 0u64
-    for i in 0u64..n*n {
+    let cleared = false
+    for i in 0u64..area {
         let at = N9_SCAN[scan+i].to_u64()
-        let band = if i < 10 { bands[i] } else if i < (if tx == 0 { 13u64 } else { 21u64 }) { 4u64 } else { 5u64 }
+        let band = n9_band(tx,i)
         let ctx = if i == 0 { first } else { n9_coefficient_context(cache,at,n,kind) }
         let offset = model+18*band+3*ctx
         if eob && !n9_bit(mut r,mut p,offset)? { break }
+        if !cleared {
+            for z in 0u64..area { out[z] = 0 }
+            cleared = true
+        }
         let token = n9_token(mut r,mut p,offset)?
         eob = token != 0
+        cache[at] = N9_ENERGY[token]
         if token == 0 { continue }
-        cache[at] = energy[token]
         let v = n9_magnitude(mut r,token,depth)?*(if i == 0 { q.dc } else { q.ac })
         if tx == 3 { v >>= 1 }
         if v > 1i64<<(7+depth) { fail .Video }
@@ -82,10 +112,96 @@ priv fn n9_quant(h: N9Header, c: N9Cell, plane: u64) -> N9Quant {
     N9Quant { dc: N9_DC[offset+std.num.clamp(dc,0,255).to_u64()], ac: N9_AC[offset+std.num.clamp(ac,0,255).to_u64()] }
 }
 
-priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, c: N9Cell) -> bool fails { Error } {
+// In the default 4x4 and 8x8 scans a coefficient reaches at most twelve positions forward.
+// The low twelve nibbles accumulate the two neighbor energies. The high bytes hold position and model offset.
+@overflow(wrap)
+priv fn n9_scans(mut scans: [u64;80]) {
+    for tx in 0u64..2 {
+        let n = 4u64<<tx
+        let order = [0u64;64]
+        for i in 0u64..n*n {
+            let at = N9_SCAN[16*tx+i].to_u64()
+            let band = n9_band(tx,i)
+            let j = 16*tx+i
+            order[at] = j
+            scans[j] = (at<<48)|(18*band<<56)
+            if i == 0 { continue }
+            let left = order[if at%n != 0 { at-1 } else { at-n }]
+            let top = order[if at >= n { at-n } else { at-1 }]
+            scans[left] += 1u64<<(4*(j-left-1))
+            scans[top] += 1u64<<(4*(j-top-1))
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn n9_tokens_sparse(mut r: BoolReader, mut p: N9Probs, mut out: Vec<TransformCoeff>, mut cache: [u8],
+    tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64) -> u64 fails { Error } {
+    if tx < 2 && kind == 0 && p.counts.is_empty() {
+        return n9_read_tokens(mut r,mut p,mut out,mut cache,tx,kind,model,first,q,depth,true)?
+    }
+    n9_read_tokens(mut r,mut p,mut out,mut cache,tx,kind,model,first,q,depth,false)?
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn n9_read_tokens(mut r: BoolReader, mut p: N9Probs, mut out: Vec<TransformCoeff>, mut cache: [u8],
+    tx: u64, kind: u64, model: u64, first: u64, q: N9Quant, depth: i64, packed: bool) -> u64 fails { Error } {
+    let n = 4u64<<tx
+    let area = n*n
+    let scan = N9_SCAN_OFF[tx]+if kind == 1 { 1696u64 } else if kind == 2 { 1360u64 } else { 0u64 }
+    let sums = first*2
+    let eob = true
+    let count = 0u64
+    for i in 0u64..area {
+        let at = 0u64
+        let token = 0u64
+        let minus_one = false
+        if packed {
+            let item = p.scans[16*tx+i]
+            at = (item>>48)&255
+            let offset = model+(item>>56)+3*(((sums&15)+1)>>1)
+            let short = vp_short_token(mut r,p.prob,offset,eob)?
+            if short == VP_STOP { break }
+            if short == 0 {
+                eob = false
+                sums >>= 4
+                continue
+            }
+            minus_one = short == VP_NEG_ONE
+            token = if short == VP_LARGE { n9_large_token(mut r,p,offset)? } else { 1u64 }
+            sums = (sums>>4)+(item&0xffffffffffffu64)*N9_ENERGY[token].to_u64()
+        } else {
+            at = N9_SCAN[scan+i].to_u64()
+            let band = n9_band(tx,i)
+            let ctx = if i == 0 { first } else { n9_coefficient_context(cache,at,n,kind) }
+            let offset = model+18*band+3*ctx
+            if eob && !n9_bit(mut r,mut p,offset)? { break }
+            token = n9_token(mut r,mut p,offset)?
+            cache[at] = N9_ENERGY[token]
+        }
+        eob = token != 0
+        if token == 0 { continue }
+        let v = (if token == 1 { 1i64 } else { n9_magnitude(mut r,token,depth)? })*(if i == 0 { q.dc } else { q.ac })
+        if tx == 3 { v >>= 1 }
+        if v > 1i64<<(7+depth) { fail .Video }
+        let negative = if packed && token == 1 { minus_one } else { vp_sign(mut r)? }
+        let signed = if negative { -v } else { v }
+        if signed != 0 { out.push(transform_coeff(at,signed)) }
+        count = i+1
+    }
+    count
+}
+
+priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, mut c: N9Cell) -> bool fails { Error } {
     let inter = c.refs[0] != 0
     let small = c.wl == 0 || c.hl == 0
     let depth = t.h.format.depth
+    let defer_now = t.defer_inter
+    let sb_row = loc.y/8
+    if defer_now && inter {
+        t.pending_inter[sb_row].push(N9PendingInter { x: loc.x.to_u16(), y: loc.y.to_u16(), c })
+    }
     let any = false
     for plane in 0u64..3 {
         let info = t.image.planes[plane]
@@ -98,7 +214,7 @@ priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, c: N9C
         let n = 4*step
         let model = N9_COEF+108*(4*tx+2*n9_num(plane != 0)+n9_num(inter))
         let q = n9_quant(t.h,c,plane)
-        if inter { n9_predict(d,mut t.image,t.h,plane,c,base_x,base_y,4u64<<wl,4u64<<hl)? }
+        if inter && !defer_now { n9_predict(d,mut t.image,t.h,plane,c,base_x,base_y,4u64<<wl,4u64<<hl)? }
         for j in 0u64..1u64<<(hl-tx) {
             let y = base_y+j*n
             if y >= info.rows { break }
@@ -108,10 +224,13 @@ priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, c: N9C
                 if x >= info.stride { break }
                 let above = plane*t.h.cols*2+(x>>2)
                 let mode = if plane != 0 { c.uv } else if small { c.modes[2*j+i] } else { c.modes[3] }
-                if !inter {
+                if !inter && !defer_now {
                     n9_intra(mut t.image.pixels,info,x,y,n,loc.left || i != 0,i+1 < 1u64<<(wl-tx),mode,depth)
                 }
                 let nz = 0u8
+                let start = t.tx_coeffs.len().to_u32()
+                let count = 0u64
+                let kind = 0u64
                 if !c.skip {
                     let top = 0u8
                     let left = 0u8
@@ -119,16 +238,33 @@ priv fn n9_residual(d: Vp9, mut t: N9Tile, mut r: BoolReader, loc: N9Pos, c: N9C
                         if x+4*k < info.stride { top |= t.top[above+k] }
                         if y+4*k < info.rows { left |= t.side[side+k] }
                     }
-                    let kind = if plane != 0 || tx == 3 || inter || t.h.lossless { 0u64 } else {
+                    kind = if plane != 0 || tx == 3 || inter || t.h.lossless { 0u64 } else {
                         [0u64,1,2,0,3,1,2,2,1,3][mode.to_u64()]
                     }
-                    let coeff = [0i64;1024]
-                    let count = n9_tokens(mut r,mut t.p,mut coeff,tx,kind,model,(top+left).to_u64(),q,depth)?
-                    if count > 0 {
-                        any = true
-                        nz = 1
-                        n9_reconstruct(mut t.image.pixels,info,x,y,mut coeff,n,kind,count,t.h.lossless,depth)
+                    if defer_now {
+                        count = n9_tokens_sparse(mut r,mut t.p,mut t.tx_coeffs,mut t.cache,tx,kind,model,(top+left).to_u64(),q,depth)?
+                        if count > 0 { any = true; nz = 1 }
+                    } else {
+                        let count = n9_tokens(mut r,mut t.p,mut t.coeff,mut t.cache,tx,kind,model,(top+left).to_u64(),q,depth)?
+                        if count > 0 {
+                            any = true
+                            nz = 1
+                            n9_reconstruct_at(mut t.image.pixels,info,0,x,y,mut t.coeff,n,kind,count,t.h.lossless,depth)
+                        }
                     }
+                }
+                if defer_now && (!inter || t.tx_coeffs.len() != start.to_u64()) {
+                    if !inter && sb_row > 0 && (y&(63u64>>info.sy)) == 0 {
+                        let group = (x<<info.sx)/N9_GROUP
+                        let mask = 1u64<<group
+                        if (loc.left || i != 0) && (x<<info.sx)%N9_GROUP == 0 { mask |= mask>>1 }
+                        t.need_above[sb_row][plane] |= mask
+                    }
+                    t.pending_tx[3*sb_row+plane].push(N9PendingTx {
+                        x: x.to_u16(), y: y.to_u16(), tx: tx.to_u8(),
+                        kind: kind.to_u8(), count: count.to_u16(), start, nz_len: (t.tx_coeffs.len()-start.to_u64()).to_u16(),
+                        mode: if inter { 255u8 } else { mode }, left: loc.left || i != 0, right: i+1 < 1u64<<(wl-tx)
+                    })
                 }
                 for k in 0u64..step {
                     if x+4*k < info.stride { t.top[above+k] = nz }

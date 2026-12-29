@@ -46,9 +46,9 @@ priv fn test_clock() needs { std.sys.Process,std.sys.Fs } fails { wire.Error } {
 
 priv fn prepare_tests(project:str, product_name:str) needs { Hash,std.sys.Process,std.sys.Random,std.sys.Env,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
     if host.windows() { fail wire.bad("Build the Windows test bundle on Linux with windows and windows-test, then use --no-build.") }
-    if project == "native" && product_name != "server" {
+    if project == "native" {
         desktop(true)?
-        compile("installer.main","out/lumen-installer",false)?
+        if product_name != "server" { compile("installer.main","out/lumen-installer",false)? }
     }
     if product_name != "desktop" { web()? }
     if project != "api" && project != "native" { test_browser()? }
@@ -89,6 +89,9 @@ priv fn release_tree(side:str, dir:str) needs { std.sys.Process,std.sys.Fs,std.s
     // Releases through desktop 0.0.53 and server 0.0.51 own their Bun dependency tree.
     in_dir(dir,["bun","install","--frozen-lockfile"])?
     if side == "desktop" {
+        if !host.file(std.path.join(dir,"apps/desktop/node_modules/electron/path.txt")) {
+            in_dir(dir,["node","apps/desktop/node_modules/electron/install.js"])?
+        }
         in_dir(dir,["bun","run","--cwd","apps/desktop","build"])?
     } else { in_dir(dir,["bun","run","build:web"])? }
 }
@@ -101,7 +104,7 @@ priv fn scratch() -> str needs { std.sys.Random,std.sys.Fs,std.sys.Env } fails {
 }
 
 priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash,std.sys.Random } fails { wire.Error } {
-    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","player","app","metrics"]
+    let groups:Vec<str> = ["build","selection","signal","pw","wire","client","player","app","metrics","decoders"]
     if product_name != "desktop" { groups.append_move(["net","db","server","ctl","stream","bench"]) }
     if args.len() == 4 && args[3] == "--list" { host.output(std.text.join(groups,"\n")); return }
     let tests:Vec<str> = ["blood","test"]

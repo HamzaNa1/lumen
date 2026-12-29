@@ -427,7 +427,7 @@ priv fn shelf_page(a: App, mut v: ui.View<Msg>, key: str, items: [str], card_w: 
     let limit = if total > width + 18.0 { total - 18.0 - width } else { 0.0f32 }
     let pos = shelf_snap(starts.view_of(), a.shelf_offset(key).to_f32(), limit)
     let distance = (width + 2.0 * gutter) * 0.85
-    let at = if limit > 0.0 { v.spring("shelf_$key", pos.to_f32(), ui.motion.REFLOW) } else { 0.0f32 }
+    let at = if limit > 0.0 { v.spring("shelf_$key", pos.to_f32(), motion.REFLOW) } else { 0.0f32 }
     let first = 0u64
     while first + 1u64 < starts.len() && starts[first + 1u64] - 18.0 <= at - gutter { first += 1u64 }
     let end = first

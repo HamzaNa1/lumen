@@ -154,16 +154,24 @@ priv fn open_conversion(mut stream:Socket, lab:Lab, session:str) -> i64 needs { 
     std.num.parse_i64(head[9..12]) ?? { fail wire.bad("Missing response status.") }
 }
 
-priv fn wait_encoder(lab:Lab, session:str) needs { std.sys.Poll,std.sys.Net,std.sys.Clock } fails { wire.Error } {
+priv fn wait_encoder(lab:Lab, session:str) -> Socket needs { std.sys.Poll,std.sys.Net,std.sys.Clock } fails { wire.Error } {
     let until = pw.deadline(pw.TIMEOUT)
     loop {
         let stream = socket(lab)?
-        defer disconnect(move stream)
+        errdefer disconnect(move stream)
         let code = open_conversion(mut stream,lab,session)?
-        if code == 200 { return }
+        if code == 200 { return move stream }
         check(code == 503,"Unexpected response while waiting for an encoder ($code).")?
         pending(until,"a free encoder after closing a stream")?
+        disconnect(move stream)
     }
+}
+
+priv fn stop_and_drain(mut d:pw.Driver, lab:Lab, token:str, session:str, mut stream:Socket) needs { std.sys.Clock,std.sys.Poll,std.sys.Net } fails { wire.Error } {
+    // Stopping playback requests cancellation. The server releases the slot before it closes the stream.
+    stop_playback(mut d,lab,token,session)?
+    let until = pw.deadline(pw.TIMEOUT)
+    while receive(mut stream,until)? { stream.data.clear() }
 }
 
 priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Process,std.sys.Env,std.sys.Poll,std.sys.Net,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
@@ -191,9 +199,7 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
             let competing = socket(lab)?
             defer disconnect(move competing)
             check(open_conversion(mut competing,lab,second)? == 200,"Could not start an independent conversion.")?
-            stop_playback(mut d,lab,admin,first)?
-            let until = pw.deadline(pw.TIMEOUT)
-            while receive(mut stream,until)? { stream.data.clear() }
+            stop_and_drain(mut d,lab,admin,first,mut stream)?
             let _ = api(mut d,lab,admin,"PUT",ENCODING,wire.overlay(settings,r#"{"maxJobs":1}"#))?
             let pending = play(mut d,lab,admin,item)?
             let next = socket(lab)?
@@ -201,11 +207,14 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
             check(open_conversion(mut next,lab,pending)? == 503,"Reusing a request ID released an unrelated conversion slot.")?
             stop_playback(mut d,lab,admin,pending)?
         }
-        wait_encoder(lab,second)?
+        disconnect(wait_encoder(lab,second)?)
     }
-    let third = play(mut d,lab,admin,item)?
-    wait_encoder(lab,third)?
-    stop_playback(mut d,lab,admin,third)?
+    {
+        let third = play(mut d,lab,admin,item)?
+        let stream = wait_encoder(lab,third)?
+        defer disconnect(move stream)
+        stop_and_drain(mut d,lab,admin,third,mut stream)?
+    }
 
     let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find the encoder fixture.") }
     let stalled = wire.overlay(settings,"{\"maxJobs\":1,\"ffmpeg\":${wire.quote(exe)}}")
@@ -221,5 +230,5 @@ priv fn slots(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Random,std.sys.Proce
     stop_playback(mut d,lab,admin,film)?
     check(!receive(mut peer,pw.deadline(4000))?,"Encoder outlived its session after closing stdout.")?
     let _ = api(mut d,lab,admin,"PUT",ENCODING,settings)?
-    wait_encoder(lab,play(mut d,lab,admin,item)?)?
+    disconnect(wait_encoder(lab,play(mut d,lab,admin,item)?)?)
 }

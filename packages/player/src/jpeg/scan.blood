@@ -134,12 +134,121 @@ priv fn jpeg_progressive(mut p: JpegImage, mut b: JpegBits, mut s: JpegScan, k: 
     }
 }
 
-priv fn jpeg_scan(mut p: JpegImage, header: [u8], data: [u8], start: u64) -> u64 fails { Error } {
+@overflow(wrap)
+priv fn jpeg_decode_block(p: JpegImage, mut b: JpegBits, mut s: JpegScan, k: u64, mut dst: [i32;64], was_ac: bool) -> bool fails { Error } {
+    let c = p.components[k]
+    if was_ac { for i in 1u64..64 { dst[i] = 0 } }
+    s.prediction[k] = jpeg_dc(mut b,p.codes[c.dc],s.prediction[k])?
+    dst[0] = (s.prediction[k]*p.quant[c.q][0]).to_i32()
+    let pos = 1u64
+    while pos < 64 {
+        let symbol = jpeg_huff(mut b,p.codes[c.ac])?
+        if symbol == 0 { break }
+        if symbol == 240 {
+            pos += 16
+            if pos > 64 { fail .Video }
+            continue
+        }
+        let n = (symbol&15).to_u64()
+        pos += (symbol>>4).to_u64()
+        if n == 0 || n > 10 || pos >= 64 { fail .Video }
+        let index = SCAN8[pos].to_u64()
+        dst[index] = (jpeg_value(mut b,n)?*p.quant[c.q][index]).to_i32()
+        pos += 1
+    }
+    pos > 1
+}
+
+@overflow(wrap)
+priv fn jpeg_put_strip(mut dst: [u8], stride: u64, x: u64, y: u64, coeffs: [i32;64], ac: bool) {
+    let start = 8*(y*stride+x)
+    if ac {
+        let block = [0i64;64]
+        for i in 0u64..64 { block[i] = coeffs[i].to_i64() }
+        idct8(mut block)
+        for j in 0u64..8 {
+            let row = start+j*stride
+            let b = 8*j
+            for i in 0u64..8 { dst[row+i] = clip8(128+block[b+i]) }
+        }
+    } else {
+        let value = clip8(128+((coeffs[0].to_i64()+4)>>3))
+        for j in 0u64..8 {
+            let row = start+j*stride
+            for i in 0u64..8 { dst[row+i] = value }
+        }
+    }
+}
+
+priv fn jpeg_scan(mut p: JpegImage, header: [u8], data: [u8], start: u64) -> u64 needs { std.tasks.Tasks } fails { Error } {
     let s = jpeg_scan_header(mut p,header)?
     let first = p.planes[s.order[0]]
     let w = if s.count == 1 { (first.width+7)/8 } else { p.columns }
     let h = if s.count == 1 { (first.height+7)/8 } else { p.rows }
     let b = JpegBits { data, at: start }
+    if !p.progressive && p.restart == 0 && w*h >= 2048 && std.tasks.Tasks.width() > 1 {
+        let per_mcu = 0u64
+        let comp_off = [0u64;3]
+        for i in 0u64..s.count {
+            let k = s.order[i]
+            let cols = if s.count == 1 { 1u64 } else { p.components[k].h }
+            let rows = if s.count == 1 { 1u64 } else { p.components[k].v }
+            comp_off[i] = per_mcu
+            per_mcu += cols*rows
+        }
+        let strip_h = 16u64
+        let blocks = Vec.filled(strip_h*w*per_mcu,[0i32;64])
+        let has_ac = Vec.filled(strip_h*w*per_mcu,0u8)
+        let my0 = 0u64
+        while my0 < h {
+            let my1 = std.num.min(h,my0+strip_h)
+            let rows_in = my1-my0
+            for rel_my in 0u64..rows_in {
+                for mx in 0u64..w {
+                    let base = (rel_my*w+mx)*per_mcu
+                    for i in 0u64..s.count {
+                        let k = s.order[i]
+                        let cols = if s.count == 1 { 1u64 } else { p.components[k].h }
+                        let rows = if s.count == 1 { 1u64 } else { p.components[k].v }
+                        let off = base+comp_off[i]
+                        for j in 0u64..rows {
+                            for col in 0u64..cols {
+                                let idx = off+j*cols+col
+                                let ac = jpeg_decode_block(p,mut b,mut s,k,mut blocks[idx],has_ac[idx] != 0)?
+                                has_ac[idx] = if ac { 1u8 } else { 0u8 }
+                            }
+                        }
+                    }
+                }
+            }
+            let blk_view = blocks.view_of()
+            let ac_view = has_ac.view_of()
+            for i in 0u64..s.count {
+                let k = s.order[i]
+                let plane = p.planes[k]
+                let cols = if s.count == 1 { 1u64 } else { p.components[k].h }
+                let rows = if s.count == 1 { 1u64 } else { p.components[k].v }
+                let c_off = comp_off[i]
+                let mcu_row_span = rows*8*plane.stride
+                let s_off = plane.offset+my0*mcu_row_span
+                let e_off = plane.offset+my1*mcu_row_span
+                std.tasks.par_for_chunks_mut<u8>(mut p.pixels[s_off..e_off],mcu_row_span,|rel_my, mut dst| {
+                    for mx in 0u64..w {
+                        let off = (rel_my*w+mx)*per_mcu+c_off
+                        for j in 0u64..rows {
+                            for col in 0u64..cols {
+                                let idx = off+j*cols+col
+                                jpeg_put_strip(mut dst,plane.stride,mx*cols+col,j,blk_view[idx],ac_view[idx] != 0)
+                            }
+                        }
+                    }
+                })
+            }
+            my0 = my1
+        }
+        if s.eob != 0 || b.left >= 8 { fail .Video }
+        return b.at
+    }
     let next = 0u8
     for m in 0u64..w*h {
         if p.restart != 0 && m != 0 && m%p.restart == 0 {

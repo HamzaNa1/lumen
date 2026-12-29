@@ -1,8 +1,8 @@
 ARG TARGETARCH
 FROM scratch AS blood-amd64
-ADD --checksum=sha256:f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-x86_64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz /blood.tar.gz
 FROM scratch AS blood-arm64
-ADD --checksum=sha256:2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-linux-arm64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-arm64.tar.gz /blood.tar.gz
 FROM blood-${TARGETARCH} AS compiler
 
 FROM debian:bookworm-slim AS build
@@ -15,7 +15,8 @@ ENV PATH="/opt/blood:/usr/lib/llvm-19/bin:${PATH}"
 WORKDIR /src
 COPY . .
 RUN blood pkg fetch && blood build build.main --dev -o /usr/local/bin/lumen-build
-RUN lumen-build server
+# Avoid rotating the default Blood store across overlay layers. Only builds in /src can share this store.
+RUN BLOOD_DB=/tmp/lumen-build-store lumen-build server
 
 FROM scratch AS app
 COPY --from=build /src/out/lumen-server /bin/lumen-server
@@ -25,7 +26,7 @@ COPY LICENSE /LICENSE
 COPY packages/net/LICENSE.civetweb /licenses/civetweb
 
 FROM build AS service
-RUN lumen-build service
+RUN BLOOD_DB=/tmp/lumen-build-store lumen-build service
 
 FROM scratch AS linux-package
 COPY --from=app / /

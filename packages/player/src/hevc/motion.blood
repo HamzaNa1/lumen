@@ -46,7 +46,7 @@ priv fn h_vector(sh: HSlice, list: u64, index: u64) -> HVector {
     let poc = sh.list[list][index]
     let long = false
     for r in sh.refs { if r.long && sh.poc+r.delta == poc { long = true } }
-    HVector { index: index.to_i64(), poc, long }
+    HVector { index: index.to_i8(), poc, long }
 }
 
 priv fn h_scaled(value: i64, factor: i64) -> i64 {
@@ -66,8 +66,8 @@ priv fn h_scale_motion(target: HVector, source: HVector, now: i64, then: i64) ->
         let tb = std.num.clamp(dist,-128,127)
         let tx = (16384+(td.abs()>>1))/td
         let factor = std.num.clamp((tb*tx+32)>>6,-4096,4095)
-        result.x = h_scaled(source.x,factor)
-        result.y = h_scaled(source.y,factor)
+        result.x = h_scaled(source.x.to_i64(),factor).to_i16()
+        result.y = h_scaled(source.y.to_i64(),factor).to_i16()
     }
     result
 }
@@ -106,7 +106,7 @@ priv fn h_motion_neighbors(f: HFrame, s: HSequence, p: HParams, part: HPart, mer
                 if i == 1 && (part.shape == 1 || part.shape == 4 || part.shape == 5) { continue }
             }
         }
-        result[i] = f.vectors[h_neighbor(f,s,dx[i],dy[i]).motion]
+        result[i] = f.vectors[h_motion_id(h_neighbor(f,s,dx[i],dy[i]))]
     }
     result
 }
@@ -120,7 +120,16 @@ priv fn h_same_pair(a: [HVector;2], b: [HVector;2]) -> bool {
     true
 }
 
-priv fn h_merge(f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, idx: u64) -> [HVector;2] {
+priv fn h_merge(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, part: HPart, idx: u64, upper: u64 -> Option<HWppEdge>) -> [HVector;2] fails { Error } {
+    if idx == 0 && part.index == 0 {
+        let level = decoder.config.p.merge_level
+        let y = part.y+part.h-1
+        if part.x>>level != (part.x-1)>>level || part.y>>level != y>>level {
+            let left = f.vectors[h_motion_id(h_neighbor(f,decoder.config.s,part.x-1,y))]
+            if h_has_mv(left) { return left }
+        }
+    }
+    h_wait_right(mut f,mut c,decoder.config.s,part,upper)?
     let near = h_motion_neighbors(f,decoder.config.s,decoder.config.p,part,true)
     let choices = [[HVector {};2];5]
     let n = 0u64
@@ -232,8 +241,8 @@ priv fn h_vectors(mut c: Entropy, f: HFrame, decoder: Hevc, sh: HSlice, part: HP
         let diff = if list == 1 && mode == 2 && sh.zero_l1 { [0i64;2] } else { h_mvd(mut c)? }
         let second = bin(mut c,HC_MVP)? != 0
         let pred = h_mvp(f,decoder,sh,part,list,mv,second)
-        mv.x = ((pred.x+diff[0]+32768)&65535)-32768
-        mv.y = ((pred.y+diff[1]+32768)&65535)-32768
+        mv.x = (((pred.x.to_i64()+diff[0]+32768)&65535)-32768).to_i16()
+        mv.y = (((pred.y.to_i64()+diff[1]+32768)&65535)-32768).to_i16()
         pair[list] = mv
     }
     pair

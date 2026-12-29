@@ -67,7 +67,8 @@ priv fn th_vectors(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
         for i in 0u64..4 {
             let j = pos+i%2+i/2*w
             f.blocks[j].mode = mode
-            f.blocks[j].mv = v[i]
+            f.blocks[j].x = v[i].x.to_i8()
+            f.blocks[j].y = v[i].y.to_i8()
         }
         for i in 1u64..3 {
             let p = d.planes[i]
@@ -76,7 +77,9 @@ priv fn th_vectors(mut b: Bits, d: Theora, mut f: ThFrame) fails { Error } {
                 for x in 0u64..2-p.sx {
                     let j = base+y*(p.stride/8)+x
                     f.blocks[j].mode = mode
-                    f.blocks[j].mv = if mode == 7 { th_chroma_mv(v,x,y,p.sx,p.sy) } else { v[0] }
+                    let mv = if mode == 7 { th_chroma_mv(v,x,y,p.sx,p.sy) } else { v[0] }
+                    f.blocks[j].x = mv.x.to_i8()
+                    f.blocks[j].y = mv.y.to_i8()
                 }
             }
         }

@@ -63,7 +63,18 @@ priv fn a1_cfl(mut f: A1Frame, p: u64, x: u64, y: u64, w: u64, h: u64, alpha: i6
     }
 }
 
-priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
+// Each column in a tile is decoded top to bottom. Its first unfilled row bounds both predictors.
+priv fn a1_intra_edges(f: A1Frame, t: A1Tile, p: u64, x: u64, y: u64, w: u64, h: u64) -> u8 {
+    let info = f.pic.planes[p]
+    let stride = f.pic.h.cols
+    let right = y > (4*t.top)>>info.sy && x+w < (4*t.right)>>info.sx &&
+        t.above[p*stride+(x+w)/4].end_row.to_u64() >= y/4
+    let below = x > (4*t.left)>>info.sx && y+h < (4*t.bottom)>>info.sy &&
+        t.above[p*stride+x/4-1].end_row.to_u64() > (y+h)/4
+    (a1_num(right)+2*a1_num(below)).to_u8()
+}
+
+priv fn a1_intra(mut f: A1Frame, a: A1Block, p: u64, x: u64, y: u64, tx: u64, edges: u8) fails { Error } {
     let info = f.pic.planes[p]
     let w = A1_TW[tx]
     let h = A1_TH[tx]
@@ -75,17 +86,37 @@ priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, 
         a1_paint_palette(mut f,a,p,x,y,cw,ch)?
         return
     }
-    let stride = f.pic.h.cols
     let mid = 1i64<<(f.pic.h.s.depth-1)
-    let side = x > ((4*t.left)>>info.sx)
-    let above = y > ((4*t.top)>>info.sy)
-    let longer = mode != 0 && mode != 13
-    let right = above && longer && x+w < (4*t.right)>>info.sx &&
-        f.decoded[(y/4-1)*stride+(x+w)/4]&(1u8<<p.to_u8()) != 0
-    let below = side && longer && y+h < (4*t.bottom)>>info.sy &&
-        f.decoded[((y+h)/4)*stride+x/4-1]&(1u8<<p.to_u8()) != 0
+    let side = x > ((4*a.tile_left)>>info.sx)
+    let above = y > ((4*a.tile_top)>>info.sy)
+    let dc_mode = mode == 0 || mode == 13
+    let recursive = p == 0 && a.filter != 5
+    let right = !dc_mode && edges&1 != 0
+    let below = !dc_mode && edges&2 != 0
     let limit_x = std.num.min(a1_coded_extent(info.width,info.sx)-x,if right { 2*w } else { w })-1
     let limit_y = std.num.min(a1_coded_extent(info.height,info.sy)-y,if below { 2*h } else { h })-1
+    if dc_mode && !recursive {
+        let sum = 0i64
+        let n = 0i64
+        if above {
+            let start = at-info.stride
+            for i in 0u64..limit_x { sum += f.pic.pixels[start+i].to_i64() }
+            sum += f.pic.pixels[start+limit_x].to_i64()*(w-limit_x).to_i64()
+            n += w.to_i64()
+        }
+        if side {
+            for j in 0u64..limit_y { sum += f.pic.pixels[at-1+info.stride*j].to_i64() }
+            sum += f.pic.pixels[at-1+info.stride*limit_y].to_i64()*(h-limit_y).to_i64()
+            n += h.to_i64()
+        }
+        let dc = if n == 0 { mid } else { (sum+n/2)/n }
+        if mode == 13 && a.alpha[p] != 0 { a1_cfl(mut f,p,x,y,w,h,a.alpha[p],dc); return }
+        for j in 0u64..ch {
+            let at_row = at+j*info.stride
+            std.slice.fill(mut f.pic.pixels[at_row..at_row+cw],dc.to_i16())
+        }
+        return
+    }
     let top = A1Edge {}
     let left = A1Edge {}
     let first_x = if above { f.pic.pixels[at-info.stride].to_i64() } else { mid+1 }
@@ -97,27 +128,18 @@ priv fn a1_intra(mut f: A1Frame, t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, 
         top.v[2+k] = if above { f.pic.pixels[at-info.stride+std.num.min(k,limit_x)].to_i64() } else { first_y }
         left.v[2+k] = if side { f.pic.pixels[at-1+info.stride*std.num.min(k,limit_y)].to_i64() } else { first_x }
     }
-    if p == 0 && a.filter != 5 {
+    if recursive {
         a1_recursive(mut f.pic.pixels,info,x,y,w,h,a.filter,top,left,2*mid-1)
         return
     }
     if mode > 0 && mode <= 8 {
         let angle = A1_DIRECTION[mode]+3*(if p == 0 { a.y_angle } else { a.uv_angle })
-        a1_directional(mut f,t,a,p,x,y,w,h,mut top,mut left,angle,above,side)
+        a1_directional(mut f,a,p,x,y,w,h,mut top,mut left,angle,above,side)
         return
     }
-    let dc = mid
-    if (mode == 0 || mode == 13) && (above || side) {
-        let sum = 0i64
-        let n = 0i64
-        if above { for i in 0u64..w { sum += top.v[2+i] }; n += w.to_i64() }
-        if side { for i in 0u64..h { sum += left.v[2+i] }; n += h.to_i64() }
-        dc = (sum+n/2)/n
-    }
-    if mode == 13 && a.alpha[p] != 0 { a1_cfl(mut f,p,x,y,w,h,a.alpha[p],dc); return }
     for j in 0u64..ch {
         for i in 0u64..cw {
-            let v = dc
+            let v = mid
             if mode >= 9 && mode <= 11 {
                 let wx = A1_SMOOTH[w-4+i]
                 let wy = A1_SMOOTH[h-4+j]

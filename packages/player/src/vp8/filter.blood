@@ -2,7 +2,7 @@ namespace player
 
 @derive(Copy)
 priv struct VpFilter {
-    level: i64 = 0
+    level: u8 = 0
     inner: bool = false
 }
 
@@ -24,75 +24,352 @@ priv fn vp_strength(h: VpHeader, config: VpConfig, segment: u64, m: VpMode) -> i
     std.num.clamp(level,0,63)
 }
 
-@inline
-priv fn vp_signed(v: i64) -> i64 { std.num.clamp(v,-128,127) }
+@inline(always)
+@overflow(wrap)
+priv fn vp_signed(v: i32) -> i32 {
+    if v < -128 { -128i32 } else if v > 127 { 127i32 } else { v }
+}
 
-priv fn vp_filter_line(mut pix: [u8], at: u64, step: u64, limit: i64, inner: i64, threshold: i64, mb: bool, simple: bool) {
-    let p0 = pix[at-step].to_i64()
-    let p1 = pix[at-2*step].to_i64()
-    let q0 = pix[at].to_i64()
-    let q1 = pix[at+step].to_i64()
-    if 2*(p0-q0).abs()+(p1-q1).abs()/2 > limit { return }
-    let variance = std.num.max((p1-p0).abs(),(q0-q1).abs())
+@inline(always)
+@overflow(wrap)
+priv fn vp_abs(v: i32) -> i32 { if v < 0 { -v } else { v } }
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_filter_line(mut pix: [u8], at: u64, step: u64, limit: i32, inner: i32, threshold: i32, mb: bool, simple: bool) {
+    let p0 = pix[at-step].to_i32()
+    let q0 = pix[at].to_i32()
+    let p1 = pix[at-2*step].to_i32()
+    let q1 = pix[at+step].to_i32()
+    if p0 == q0 && p1 == q1 { return }
+    if 2*vp_abs(p0-q0)+(vp_abs(p1-q1)>>1) > limit { return }
+    let v0 = vp_abs(p1-p0)
+    let v1 = vp_abs(q0-q1)
+    let variance = if v0 > v1 { v0 } else { v1 }
     if !simple {
         if variance > inner { return }
-        for i in 1u64..3 {
-            if (pix[at-(i+2)*step].to_i64()-pix[at-(i+1)*step].to_i64()).abs() > inner ||
-                (pix[at+(i+1)*step].to_i64()-pix[at+i*step].to_i64()).abs() > inner { return }
+        let p2 = pix[at-3*step].to_i32()
+        let q2 = pix[at+2*step].to_i32()
+        if vp_abs(p2-p1) > inner || vp_abs(q2-q1) > inner { return }
+        let p3 = pix[at-4*step].to_i32()
+        let q3 = pix[at+3*step].to_i32()
+        if vp_abs(p3-p2) > inner || vp_abs(q3-q2) > inner { return }
+        let high = variance > threshold
+        let extra = if high || mb { vp_signed(p1-q1) } else { 0i32 }
+        let delta = vp_signed(extra+3*(q0-p0))
+        if mb && !high {
+            let c0 = (27*delta+63)>>7
+            let c1 = (18*delta+63)>>7
+            let c2 = (9*delta+63)>>7
+            pix[at-step] = vp_clamp_u8(p0+c0)
+            pix[at] = vp_clamp_u8(q0-c0)
+            pix[at-2*step] = vp_clamp_u8(p1+c1)
+            pix[at+step] = vp_clamp_u8(q1-c1)
+            pix[at-3*step] = vp_clamp_u8(p2+c2)
+            pix[at+2*step] = vp_clamp_u8(q2-c2)
+            return
         }
-    }
-    let high = simple || variance > threshold
-    let extra = if high || mb { vp_signed(p1-q1) } else { 0i64 }
-    let delta = vp_signed(extra+3*(q0-p0))
-    if mb && !high {
-        for i in 0u64..3 {
-            let change = ((27-9*i.to_i64())*delta+63)>>7
-            let a = at-(i+1)*step
-            let b = at+i*step
-            pix[a] = clip8(pix[a].to_i64()+change)
-            pix[b] = clip8(pix[b].to_i64()-change)
-        }
-    } else {
         let a = vp_signed(delta+4)>>3
-        pix[at] = clip8(q0-a)
-        pix[at-step] = clip8(p0+(vp_signed(delta+3)>>3))
+        pix[at] = vp_clamp_u8(q0-a)
+        pix[at-step] = vp_clamp_u8(p0+(vp_signed(delta+3)>>3))
         if !high {
-            pix[at+step] = clip8(q1-((a+1)>>1))
-            pix[at-2*step] = clip8(p1+((a+1)>>1))
+            let b = (a+1)>>1
+            pix[at+step] = vp_clamp_u8(q1-b)
+            pix[at-2*step] = vp_clamp_u8(p1+b)
+        }
+        return
+    }
+    let delta = vp_signed(vp_signed(p1-q1)+3*(q0-p0))
+    pix[at] = vp_clamp_u8(q0-(vp_signed(delta+4)>>3))
+    pix[at-step] = vp_clamp_u8(p0+(vp_signed(delta+3)>>3))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_diff8(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.max(a-b,b-a)
+}
+
+@inline(always)
+priv fn vp_signed8(v: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.min(std.simd.i16x8.splat(127),std.simd.i16x8.max(std.simd.i16x8.splat(-128),v))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_unpack_pair(values: [i16;8]) -> (simd<i16,8>,simd<i16,8>) {
+    let bits = std.simd.i16x8.from_array(values)
+    let mask = std.simd.i16x8.splat(255)
+    (bits&mask,(bits>>std.simd.i16x8.splat(8))&mask)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_read_pair(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>) {
+    if across == 1 { return (vp_load8(pix,at),vp_load8(pix,at+step)) }
+    let values = [0i16;8]
+    for k in 0u64..8 { values[k] = std.bytes.load_u16_le(pix,at+k*across).to_i16() }
+    vp_unpack_pair(values)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_read4(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>,simd<i16,8>,simd<i16,8>) {
+    if across == 1 { return (vp_load8(pix,at-2*step),vp_load8(pix,at-step),vp_load8(pix,at),vp_load8(pix,at+step)) }
+    let a = [0i16;8]
+    let b = [0i16;8]
+    for j in 0u64..8 {
+        let v = std.bytes.load_u32_le(pix,at-2+j*across)
+        a[j] = v.to_i16()
+        b[j] = (v>>16).to_i16()
+    }
+    let (p1,p0) = vp_unpack_pair(a)
+    let (q0,q1) = vp_unpack_pair(b)
+    (p1,p0,q0,q1)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_write_edge(mut pix: [u8], across: u64, at: u64, v: simd<i16,8>) {
+    if across == 1 { vp_store8(mut pix,at,v); return }
+    let a = std.simd.i16x8.to_array(vp_clip8(v))
+    for k in 0u64..8 { pix[at+k*across] = a[k].to_u8() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, inner: i32, threshold: i32, mb: bool) {
+    let (p1,p0,q0,q1) = vp_read4(pix,at,step,across)
+    if !std.simd.boolx8.any((p0 != q0)|(p1 != q1)) { return }
+    let one = std.simd.i16x8.splat(1)
+    let two = std.simd.i16x8.splat(2)
+    let three = std.simd.i16x8.splat(3)
+    let zero = std.simd.i16x8.splat(0)
+    let allowed = two*vp_diff8(p0,q0)+(vp_diff8(p1,q1)>>one) <= std.simd.i16x8.splat(limit.to_i16())
+    if !std.simd.boolx8.any(allowed) { return }
+    let var = std.simd.i16x8.max(vp_diff8(p1,p0),vp_diff8(q0,q1))
+    let high = var > std.simd.i16x8.splat(threshold.to_i16())
+    let side = vp_signed8(p1-q1)
+    let extra = if mb { side } else { std.simd.i16x8.select(high,side,zero) }
+    let delta = vp_signed8(extra+three*(q0-p0))
+    // Strong filtering rounds magnitudes through 2 to zero. The weak filter rounds through 3 to zero.
+    let changes = vp_diff8(delta,zero) > (if mb { two } else { three })
+    let permit = allowed & (var <= std.simd.i16x8.splat(inner.to_i16())) & changes
+    if !std.simd.boolx8.any(permit) { return }
+    let (p3,p2) = vp_read_pair(pix,at-4*step,step,across)
+    let (q2,q3) = vp_read_pair(pix,at+2*step,step,across)
+    let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
+        std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))
+    let pass = permit & (outer <= std.simd.i16x8.splat(inner.to_i16()))
+    if !std.simd.boolx8.any(pass) { return }
+    delta = std.simd.i16x8.select(pass,delta,zero)
+    let a = vp_signed8(delta+std.simd.i16x8.splat(4))>>three
+    let b = vp_signed8(delta+three)>>three
+    let c = zero
+    if mb {
+        let bias = std.simd.i16x8.splat(63)
+        let shift = std.simd.i16x8.splat(7)
+        let strong = std.simd.i16x8.select(high,zero,delta)
+        let d = (std.simd.i16x8.splat(27)*strong+bias)>>shift
+        a = std.simd.i16x8.select(high,a,d)
+        b = std.simd.i16x8.select(high,b,d)
+        c = (std.simd.i16x8.splat(18)*strong+bias)>>shift
+        let e = (std.simd.i16x8.splat(9)*strong+bias)>>shift
+        vp_write_edge(mut pix,across,at-3*step,p2+e)
+        vp_write_edge(mut pix,across,at+2*step,q2-e)
+    } else { c = std.simd.i16x8.select(high,zero,(a+one)>>one) }
+    if across == 1 {
+        vp_store8(mut pix,at-2*step,p1+c)
+        vp_store8(mut pix,at-step,p0+b)
+        vp_store8(mut pix,at,q0-a)
+        vp_store8(mut pix,at+step,q1-c)
+        return
+    }
+    let shift = std.simd.i16x8.splat(8)
+    let lo = std.simd.i16x8.to_array(vp_clip8(p1+c)|(vp_clip8(p0+b)<<shift))
+    let hi = std.simd.i16x8.to_array(vp_clip8(q0-a)|(vp_clip8(q1-c)<<shift))
+    for j in 0u64..8 {
+        std.bytes.store_u32_le_slice(mut pix,at-2+j*across,lo[j].to_u16().to_u32()|(hi[j].to_u32()<<16))
+    }
+}
+
+@overflow(wrap)
+priv fn vp_filter_top(mut pix: [u8], mut top: [u8], x: u64, stride: u64, n: u64,
+    limit: i32, inner: i32, threshold: i32, simple: bool) {
+    for j in 0u64..n/8 {
+        let i = x+j*8
+        if std.bytes.load_u64_le(top,3*stride+i) != std.bytes.load_u64_le(pix,i) ||
+            std.bytes.load_u64_le(top,2*stride+i) != std.bytes.load_u64_le(pix,i+stride) { break }
+    } else { return }
+    let patch = [0u8;128]
+    for k in 0u64..4 {
+        copy_motion_row(mut patch,k*n,top,k*stride+x,n)
+        copy_motion_row(mut patch,(k+4)*n,pix,k*stride+x,n)
+    }
+    if !simple {
+        for j in 0u64..n/8 { vp_filter8(mut patch,4*n+8*j,n,1,limit,inner,threshold,true) }
+    } else {
+        for i in 0u64..n { vp_filter_line(mut patch,4*n+i,n,limit,inner,threshold,true,simple) }
+    }
+    for k in 0u64..3 {
+        copy_motion_row(mut top,(k+1)*stride+x,patch,(k+1)*n,n)
+        copy_motion_row(mut pix,k*stride+x,patch,(k+4)*n,n)
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_filter_row(mut pix: [u8], mut top: [u8], row_off: u64, h: VpHeader, filters: [VpFilter],
+    w: u64, n: u64, y: u64, first: u64, last: u64) {
+    let stride = w*n
+    let sharp = h.sharpness
+    let sharp_shift = if sharp > 4 { 2i64 } else { 1i64 }
+    let sharp_max = 9-sharp
+    for x in first..last {
+        let f = filters[x]
+        if f.level == 0 { continue }
+        let inner = f.level.to_i64()
+        if sharp > 0 {
+            inner = std.num.clamp(inner>>sharp_shift,1,sharp_max)
+        }
+        let threshold = if f.level >= 40 { if h.key { 2i32 } else { 3i32 } }
+            else if !h.key && f.level >= 20 { 2i32 } else if f.level >= 15 { 1i32 } else { 0i32 }
+        let inner32 = inner.to_i32()
+        let base_limit = (2*f.level.to_i64()+inner).to_i32()
+        let start = row_off+x*n
+        let count = if f.inner { n/4 } else { 1u64 }
+        // Vertical edges (axis = 0, step = 1, across = stride)
+        for edge in 0u64..count {
+            if edge == 0 && x == 0 { continue }
+            let limit = base_limit+if edge == 0 { 4i32 } else { 0i32 }
+            let col_start = start+4*edge
+            if !h.simple {
+                for group in 0u64..n/8 {
+                    vp_filter8(mut pix,col_start+group*8*stride,1,stride,limit,inner32,threshold,edge==0)
+                }
+                continue
+            }
+            for i in 0u64..n {
+                vp_filter_line(mut pix,col_start+i*stride,1,limit,inner32,threshold,edge==0,h.simple)
+            }
+        }
+        // Horizontal edges (axis = 1, step = stride, across = 1)
+        for edge in 0u64..count {
+            if edge == 0 && y == 0 { continue }
+            let limit = base_limit+if edge == 0 { 4i32 } else { 0i32 }
+            let edge_start = start+stride*4*edge
+            if edge_start < 4*stride {
+                vp_filter_top(mut pix,mut top,x*n,stride,n,limit,inner32,threshold,h.simple)
+                continue
+            }
+            for group in 0u64..n/8 {
+                let at = edge_start+group*8
+                if std.bytes.load_u64_le(pix,at-stride) == std.bytes.load_u64_le(pix,at)
+                    && std.bytes.load_u64_le(pix,at-2*stride) == std.bytes.load_u64_le(pix,at+stride) { continue }
+                if !h.simple {
+                    vp_filter8(mut pix,at,stride,1,limit,inner32,threshold,edge==0)
+                    continue
+                }
+                for i in 0u64..8 {
+                    vp_filter_line(mut pix,at+i,stride,limit,inner32,threshold,edge==0,h.simple)
+                }
+            }
         }
     }
 }
 
-priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) {
-    if h.level == 0 || h.version >= 2 { return }
-    let planes = if h.simple { 1u64 } else { 3u64 }
-    for y in 0u64..rows {
-        for x in 0u64..w {
-            let f = filters[y*w+x]
-            if f.level == 0 { continue }
-            let pos = VpPos { x, y, w, h: rows }
-            let inner = f.level
-            if h.sharpness > 0 {
-                inner >>= if h.sharpness > 4 { 2i64 } else { 1i64 }
-                inner = std.num.clamp(inner,1,9-h.sharpness)
-            }
-            let threshold = if f.level >= 40 { if h.key { 2i64 } else { 3i64 } }
-                else if !h.key && f.level >= 20 { 2i64 } else if f.level >= 15 { 1i64 } else { 0i64 }
-            for plane in 0u64..planes {
-                let (_,stride,n,start) = vp_plane(pos,plane)
-                for axis in 0u64..2 {
-                    let step = if axis == 0 { 1u64 } else { stride }
-                    let across = if axis == 0 { stride } else { 1u64 }
-                    let count = if f.inner { n/4 } else { 1u64 }
-                    for edge in 0u64..count {
-                        if edge == 0 && ((axis == 0 && x == 0) || (axis == 1 && y == 0)) { continue }
-                        let limit = 2*f.level+inner+if edge == 0 { 4i64 } else { 0i64 }
-                        for i in 0u64..n {
-                            vp_filter_line(mut pix,start+step*4*edge+i*across,step,limit,inner,threshold,edge==0,h.simple)
-                        }
-                    }
-                }
+priv struct VpStrip {
+    offset: u64
+    top: Vec<u8>
+    start: u64
+    colors: Vec<u8>
+}
+
+priv const VP_STEP: u64 = 12
+
+// Each message packs the unfiltered bottom row, one color per block, then four filter rows.
+// The filter trails prediction by three blocks. Its range is in pixels.
+@inline(always)
+priv fn vp_boundary(g: u64, row: u64, w: u64, n: u64) -> (u64,u64,u64,u64) {
+    let first = wave_front(VP_STEP,g,row-1,w)
+    let count = wave_front(VP_STEP,g+1,row-1,w)-first
+    let x = wave_front(VP_STEP,g,row+2,w)*n
+    let span = wave_front(VP_STEP,g+1,row+2,w)*n-x
+    (first,count,x,span)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_wave(mut band: [u8], h: VpHeader, work: VpWork, w: u64, rows: u64, plane: u64, n: u64,
+    y: u64, at: u64, i: u64, edges: [std.sync.Channel<Vec<u8>>], complete: std.sync.Channel<VpStrip>, cache: [u8]) {
+    let stride = w*n
+    let height = band.len()/(n*stride)
+    let top = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride*4,0u8) }
+    let first = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride,0u8) }
+    let start = (plane*rows+y)*w
+    let reuse = if cache.len() == 3*w*rows { cache[start..start+height*w] } else { [] }
+    // The prefix holds colors from the preceding strip. Clear any that filtering may change.
+    let colors = Vec.filled((height+1)*w,0u8)
+    let filters = work.filters[y*w..(y+height)*w].to_vec()
+    let active = h.level != 0 && h.version < 2 && (!h.simple || plane == 0)
+    let below = y+height
+    let initial = if y == 0 { 0u64 } else { (y-1)/VP_STEP }
+    for g in initial..(w+below+2+VP_STEP-1)/VP_STEP {
+        if y != 0 && g*VP_STEP < w+y+2 {
+            if (try edges[i-1].recv()) is .Ok(edge) {
+                let (begin,size,x,span) = vp_boundary(g,y,w,n)
+                let split = size*(n+1)
+                first.copy_from_slice(begin*n,edge,0,size*n)
+                colors.copy_from_slice(begin,edge,size*n,size)
+                for k in 0u64..4 { top.copy_from_slice(k*stride+x,edge,split+k*span,span) }
             }
         }
+        for r in 0u64..height {
+            let lo = wave_front(VP_STEP,g,y+r,w)
+            let hi = wave_front(VP_STEP,g+1,y+r,w)
+            if lo == hi { continue }
+            vp_predict_row(mut band,work,w,rows,plane,n,y+r,r,r*n*stride,lo,hi,mut filters,mut colors,reuse,first)
+        }
+        let send = below < rows && g >= (below-1)/VP_STEP
+        let data: Vec<u8> = []
+        let (begin,size,x,span) = vp_boundary(g,below,w,n)
+        let split = size*(n+1)
+        if send {
+            data = Vec.filled(split+4*span,0u8)
+            data.copy_from_slice(0,band,band.len()-stride+begin*n,size*n)
+            data.copy_from_slice(size*n,colors,height*w+begin,size)
+        }
+        // Leave the bottom and upper-left predictors untouched until the next column has read them.
+        if active {
+            for r in 0u64..height {
+                let lo = wave_front(VP_STEP,g,y+r+2,w)
+                let hi = wave_front(VP_STEP,g+1,y+r+2,w)
+                if lo != hi { vp_filter_row(mut band,mut top,r*stride*n,h,filters[r*w..],w,n,y+r,lo,hi) }
+            }
+        }
+        if send {
+            for k in 0u64..4 { data.copy_from_slice(split+k*span,band,band.len()-(4-k)*stride+x,span) }
+            let _ = edges[i].send(move data)
+        }
+    }
+    if active {
+        for j in 0u64..filters.len() {
+            if filters[j].level != 0 {
+                colors[w+j] = 0
+                if j != 0 { colors[w+j-1] = 0 }
+                colors[j] = 0
+            }
+        }
+    }
+    let _ = complete.send(VpStrip { offset: at-top.len(), top: move top, start, colors: move colors })
+}
+
+priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64) needs { std.tasks.Tasks } {
+    if h.level == 0 || h.version >= 2 { return }
+    let top: Vec<u8> = []
+    for plane in 0u64..(if h.simple { 1u64 } else { 3u64 }) {
+        let n = if plane == 0 { 16u64 } else { 8u64 }
+        let start = if plane == 0 { 0u64 } else { (3+plane)*w*rows*64 }
+        for r in 0u64..rows { vp_filter_row(mut pix,mut top,start+r*n*n*w,h,filters[r*w..],w,n,r,0,w) }
     }
 }

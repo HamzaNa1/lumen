@@ -23,16 +23,16 @@ priv fn adjacent_mb(pos: MbPos, fields: [bool], dx: i64, y: i64, h: i64) -> AvcN
     AvcNeighbor { index: index+1, y: (if field { row/2 } else { row%h }).to_u64() }
 }
 
-priv fn mixed_left(meta: [Mb], fields: [bool], pos: MbPos, color: AvcColor) -> Mb {
+priv fn mixed_left(meta: AvcMetadata, fields: [bool], pos: MbPos, color: AvcColor) -> Mb {
     let first = adjacent_mb(pos,fields,-1,0,16).index
-    let a = meta[first]
+    let a = avc_mb(meta,first)
     if first == 0 || a.field == pos.field { return a }
     for plane in 0u64..color.planes {
         let w = if plane == 0 { 4u64 } else { 4>>color.sx }
         let h = if plane == 0 { 4u64 } else { 4>>color.sy }
         for y in 0u64..h {
             let at = adjacent_mb(pos,fields,-1,(y*4).to_i64(),(4*h).to_i64())
-            let other = meta[at.index]
+            let other = avc_mb(meta,at.index)
             let src = at.y/4*w+w-1
             let dst = y*w+w-1
             a.nz[plane*16+dst] = other.nz[plane*16+src]
@@ -50,21 +50,21 @@ priv fn mixed_left(meta: [Mb], fields: [bool], pos: MbPos, color: AvcColor) -> M
     a
 }
 
-priv fn adaptive_skip(mut c: Entropy, meta: [Mb], fields: [bool], pos: MbPos, kind: i64) -> bool fails { Error } {
+priv fn adaptive_skip(mut c: Entropy, meta: AvcMetadata, fields: [bool], pos: MbPos, kind: i64) -> bool fails { Error } {
     let left = adjacent_mb(pos,fields,-1,0,16).index
     let top = adjacent_mb(pos,fields,0,-1,16).index
     let ctx = if kind == 0 { 11u64 } else { 24u64 }
-    let a = yes(left != 0 && !meta[left].skipped)
-    let b = yes(top != 0 && top < meta.len() && !meta[top].skipped)
+    let a = yes(left != 0 && !avc_mb(meta,left).skipped)
+    let b = yes(top != 0 && top < meta.ids.len() && !avc_mb(meta,top).skipped)
     bin(mut c,ctx+a+b)? != 0
 }
 
-priv fn pair_mode(mut c: Entropy, meta: [Mb], mut pic: Picture, pos: MbPos, kind: i64,
+priv fn pair_mode(mut c: Entropy, meta: AvcMetadata, mut pic: Picture, pos: MbPos, kind: i64,
     mut mb: Mb, mut bottom_skip: bool, remaining: u64) -> bool fails { Error } {
     let pair = pos.addr/2
     if pos.addr&1 != 0 {
         if c.cabac && kind != 2 {
-            mb.skipped = if meta[pos.addr].skipped { bottom_skip } else { adaptive_skip(mut c,meta,pic.fields,pos,kind)? }
+            mb.skipped = if avc_mb(meta,pos.addr).skipped { bottom_skip } else { adaptive_skip(mut c,meta,pic.fields,pos,kind)? }
         }
         return pic.fields[pair]
     }

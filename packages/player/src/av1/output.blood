@@ -4,18 +4,25 @@ priv fn a1_open(config: [u8]) -> Av1 needs { std.tasks.Tasks } fails { Error } {
     let d = Av1 {}
     if config.is_empty() { return move d }
     if config.len() < 4 || config[0] != 0x81 { fail .Malformed }
-    if config.len() > 4 { let _ = a1_packet(mut d,config[4..])? }
+    if config.len() > 4 { let queue: Vec<QueuedFrame> = []; let _ = a1_packet(mut d,mut queue,config[4..])? }
     move d
 }
 
-priv fn a1_decode(mut decoder: Av1, data: [u8], display: bool) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    let index = a1_packet(mut decoder,data)?
+priv fn a1_decode(mut decoder: Av1, data: [u8], display: bool, mut queue: Vec<QueuedFrame>, ahead: [u8]) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    let index = a1_packet(mut decoder,mut queue,data,ahead)?
     if !display || index >= decoder.pictures.len() { return Frame {} }
     let pic = decoder.pictures[index]
     let h = pic.h
     let aspect = (h.render_w*h.height).to_f64()/(h.render_h*h.output_width).to_f64()
     let signal = video_signal(decoder.colors.container,h.s.primaries,h.s.transfer,h.s.matrix,h.s.full)
     if h.s.site == 2 { chroma_site(mut signal,2) }
+    if !pic.grain.apply && !h.s.mono && decoder.colors.deferred && signal.matrix != 0 &&
+        pic.planes[1].sx == 1 && pic.planes[1].sy == 1 && pic.planes[0].offset == 0 &&
+        pic.planes[1].offset == pic.planes[0].rows*pic.planes[0].stride && !pic.pixels.is_empty() {
+        let y = pic.planes[0]
+        let source = PlanarSource { flat: pic.flat.clone(), reference: index+1, pending_samples: pic.pixels.len(), signal, stride: y.stride, rows: y.rows }
+        return Frame { width: y.width, height: y.height, depth: h.s.depth, pixel_aspect: aspect, chroma: 420, source: move source }
+    }
     let frame = if pic.grain.apply {
         let surface = a1_grain_image(pic)
         planar_frame(mut decoder.colors,signal,surface,pic.planes,h.s.depth,aspect)

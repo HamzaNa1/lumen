@@ -51,7 +51,7 @@ priv fn a1_interp(h: A1Header, mut r: A1Reader, mut a: A1Block) fails { Error } 
 }
 
 priv fn a1_inter_modes(d: Av1, mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     if h.intra {
         let s = a1_mv_stack(f,t,a)
         let v = a1_displacement(h,t,a,s)

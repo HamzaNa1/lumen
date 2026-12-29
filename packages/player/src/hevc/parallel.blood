@@ -1,0 +1,981 @@
+namespace player
+
+priv struct HSliceUnit {
+    sh: HSlice
+    bytes: Vec<u8>
+}
+
+@derive(Copy)
+priv struct HTileJob {
+    tile: i64
+    left: i64
+    top: i64
+    right: i64
+    bottom: i64
+    slice_idx: u64
+    entry_idx: u64
+}
+
+priv enum HWppEdge {
+    Skip { cell: HCell, motion: [HVector;2], count: u8 }
+    Data { block: Vec<HWppCtu> }
+}
+
+priv struct HWppCtu {
+    col: i64 = 0
+    block: HCtb = HCtb {}
+    nc: u8 = 0
+    nmv: u8 = 0
+    cells: [HCell;16] = [HCell {};16]
+    mvs: [[HVector;2];16] = [[HVector {};2];16]
+    // Deferred rows send no pixels. Only the second CTU carries the next row's CABAC state.
+    y_edge: Vec<i16> = []
+    u_edge: Vec<i16> = []
+    v_edge: Vec<i16> = []
+    state: Vec<u8> = []
+}
+
+priv fn h_take_cells(mut pool: HPool, len: u64) -> Vec<HCell> {
+    let buf = std.mem.replace(mut pool.cells,[])
+    if buf.len() == len { return move buf }
+    Vec.filled(len,HCell {})
+}
+
+priv fn h_take_blocks(mut pool: HPool, len: u64) -> Vec<HCtb> {
+    let buf = std.mem.replace(mut pool.blocks,[])
+    if buf.len() == len { return move buf }
+    Vec.filled(len,HCtb {})
+}
+
+priv fn h_take_vectors(mut pool: HPool, cap: u64) -> Vec<[HVector;2]> {
+    let buf = std.mem.replace(mut pool.vectors,[])
+    buf.clear()
+    if buf.len() < cap { buf.reserve(cap) }
+    buf.push([HVector {};2])
+    move buf
+}
+
+priv fn h_reset_local_frame(mut f: HFrame, s: HSequence, ox: i64, oy: i64, bw: i64, bh: i64,
+    col0: i64, row0: i64, bcols: i64, brows: i64, border_y: i64, border_c: i64, border_b: i64,
+    deferred_mc: bool, wave: bool = false) {
+    f.ox = ox; f.oy = oy; f.bw = bw; f.bh = bh
+    f.col0 = col0; f.row0 = row0; f.bcols = bcols
+    f.border_y = border_y; f.border_c = border_c; f.border_b = border_b
+    f.count = 0
+    f.delta = false
+    f.adjusted = false
+    f.adjustment = [0i64;2]
+    f.vectors.clear()
+    f.vectors.push([HVector {};2])
+    f.spatial.clear()
+    if deferred_mc {
+        let nr = brows.to_u64()
+        if f.partitions.len() < nr {
+            f.partitions.reserve(nr-f.partitions.len())
+            while f.partitions.len() < nr { f.partitions.push([]) }
+        }
+        f.partitions.truncate(nr)
+        for i in 0u64..nr { f.partitions[i].clear() }
+    } else {
+        f.partitions.clear()
+    }
+    let need_yuv = h_yuv_base(f,s,h_planes(s))
+    let need_blocks = (bcols*(brows+border_b)).to_u64()
+    // A wavefront row stores only coded blocks, in transform order. Untouched samples need no clearing.
+    f.packed_residuals = wave && deferred_mc
+    if f.packed_residuals {
+        if f.pic.yuv.len() != need_yuv { f.pic.yuv = Vec.filled(need_yuv,0i16) }
+        f.coded_ctb.clear()
+        f.residual_end = 0
+        for plane in 0u64..3 { f.deltas[plane].clear() }
+    } else if f.pic.yuv.len() != need_yuv {
+        f.pic.yuv = Vec.filled(need_yuv,0i16)
+        if deferred_mc { f.coded_ctb = Vec.filled(need_blocks,0u8) }
+        else { f.coded_ctb.clear() }
+    } else if deferred_mc {
+        // Clear only CTBs that held residuals on the previous frame.
+        if f.coded_ctb.len() != need_blocks {
+            h_clear_i16(mut f.pic.yuv,need_yuv)
+            f.coded_ctb = Vec.filled(need_blocks,0u8)
+        } else {
+            let ctb_size = 1i64<<s.ctb
+            let planes = h_planes(s)
+            for br in 0i64..brows {
+                for bc in 0i64..bcols {
+                    let idx = ((br+border_b)*bcols+bc).to_u64()
+                    if f.coded_ctb[idx] == 0 { continue }
+                    f.coded_ctb[idx] = 0
+                    let gx = (col0+bc)<<s.ctb
+                    let gy = (row0+br)<<s.ctb
+                    let cw = std.num.min(ctb_size,ox+bw-gx)
+                    let ch = std.num.min(ctb_size,oy+bh-gy)
+                    for plane in 0u64..planes {
+                        let sx = h_sx(s,plane)
+                        let sy = h_sy(s,plane)
+                        let pw = (cw/sx).to_u64()
+                        let ph = (ch/sy).to_u64()
+                        let pitch = h_yuv_pitch(f,s,plane)
+                        let base = h_yuv_at(f,s,plane,gx/sx,gy/sy)
+                        for r in 0u64..ph { h_clear_i16(mut f.pic.yuv[base+r*pitch..base+r*pitch+pw],pw) }
+                    }
+                }
+            }
+        }
+    } else {
+        f.coded_ctb.clear()
+    }
+    let need_cells = ((bh>>2)+border_c).to_u64()*(bw>>2).to_u64()
+    if f.cells.len() != need_cells { f.cells = Vec.filled(need_cells,HCell {}) }
+    if f.blocks.len() != need_blocks { f.blocks = Vec.filled(need_blocks,HCtb {}) }
+    else { for i in 0u64..need_blocks { f.blocks[i].tile = -1 } }
+    let cap_v = ((bw*bh)/256+32).to_u64()
+    if f.vectors.len() < cap_v { f.vectors.reserve(cap_v) }
+}
+
+priv fn h_decode_tile_into(mut f: HFrame, decoder: Hevc, units: [HSliceUnit], job: HTileJob, deferred_mc: bool) -> Result<(), Error> {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    let unit = units[job.slice_idx]
+    let sh = unit.sh
+    let px0 = job.left<<s.ctb
+    let py0 = job.top<<s.ctb
+    let px1 = std.num.min(job.right<<s.ctb,s.width)
+    let py1 = std.num.min(job.bottom<<s.ctb,s.height)
+    h_reset_local_frame(mut f,s,px0,py0,px1-px0,py1-py0,job.left,job.top,job.right-job.left,job.bottom-job.top,0,0,0,deferred_mc)
+    f.tile = job.tile
+    f.slice = sh.first
+    f.qp = sh.qp
+    f.prev_qp = sh.qp
+    let c = match try h_entropy_at(unit.bytes,sh,sh.entries[job.entry_idx]) {
+        .Ok(v) => v
+        .Err(e) => return .Err(e)
+    }
+    for row in job.top..job.bottom {
+        for col in job.left..job.right {
+            let x = col<<s.ctb
+            let y = row<<s.ctb
+            let block = HCtb {
+                tile: f.tile, slice: f.slice, deblock: sh.deblock, beta: sh.beta,
+                tc: sh.tc, across: sh.across, chroma: sh.chroma
+            }
+            if sh.sao[0] || sh.sao[1] {
+                block.sao = match try h_sao_params(mut c,f,s,p,sh,x,y) {
+                    .Ok(v) => v
+                    .Err(e) => return .Err(e)
+                }
+            }
+            f.blocks[h_ctb_at(f,s,x,y)] = block
+            if (try h_tree(mut c,mut f,decoder,sh,x,y,s.ctb,|_| .None)) is .Err(e) { return .Err(e) }
+            f.count += 1
+            let term = match try terminate(mut c) {
+                .Ok(v) => v
+                .Err(e) => return .Err(e)
+            }
+            let last_in_tile = row+1 == job.bottom && col+1 == job.right
+            let last_in_slice = last_in_tile && job.entry_idx+1 == sh.entries.len()
+            if last_in_slice {
+                if !term { return .Err(.Video) }
+            } else {
+                if term { return .Err(.Video) }
+                if last_in_tile {
+                    let sub_end = match try terminate(mut c) {
+                        .Ok(v) => v
+                        .Err(e) => return .Err(e)
+                    }
+                    if !sub_end { return .Err(.Video) }
+                }
+            }
+        }
+    }
+    .Ok(())
+}
+
+priv fn h_build_tile_jobs(s: HSequence, p: HParams, units: [HSliceUnit]) -> Vec<HTileJob> {
+    let jobs: Vec<HTileJob> = []
+    if p.wpp { return jobs }
+    if units.len() == 1 {
+        if !p.tiles { return jobs }
+        let ntx = p.cols.len()-1
+        let nty = p.rows.len()-1
+        if ntx*nty <= 1 || units[0].sh.entries.len() != ntx*nty { return jobs }
+        for ty in 0u64..nty {
+            for tx in 0u64..ntx {
+                let tid = ty*ntx+tx
+                jobs.push(HTileJob {
+                    tile: tid.to_i64(), left: p.cols[tx], top: p.rows[ty],
+                    right: p.cols[tx+1], bottom: p.rows[ty+1], slice_idx: 0, entry_idx: tid
+                })
+            }
+        }
+        return jobs
+    }
+    for u in units {
+        if u.sh.dependent || u.sh.entries.len() != 1 { return [] }
+    }
+    if p.tiles {
+        let ntx = p.cols.len()-1
+        let nty = p.rows.len()-1
+        if units.len() != ntx*nty { return [] }
+        let seen = Vec.filled(ntx*nty,false)
+        for si in 0u64..units.len() {
+            let first = units[si].sh.first
+            let matched = false
+            for ty in 0u64..nty {
+                for tx in 0u64..ntx {
+                    let tid = ty*ntx+tx
+                    if !seen[tid] && p.rows[ty]*s.cols+p.cols[tx] == first {
+                        seen[tid] = true
+                        jobs.push(HTileJob {
+                            tile: tid.to_i64(), left: p.cols[tx], top: p.rows[ty],
+                            right: p.cols[tx+1], bottom: p.rows[ty+1], slice_idx: si, entry_idx: 0
+                        })
+                        matched = true
+                        break
+                    }
+                }
+                if matched { break }
+            }
+            if !matched { return [] }
+        }
+        return jobs
+    }
+    for si in 0u64..units.len() {
+        let first = units[si].sh.first
+        if first%s.cols != 0 { return [] }
+        let top = first/s.cols
+        let bottom = if si+1 < units.len() { units[si+1].sh.first/s.cols } else { s.rows }
+        if bottom <= top || (si+1 < units.len() && units[si+1].sh.first%s.cols != 0) { return [] }
+        jobs.push(HTileJob { tile: 0, left: 0, top, right: s.cols, bottom, slice_idx: si, entry_idx: 0 })
+    }
+    jobs
+}
+
+priv fn h_run_tiles(mut f: HFrame, mut pool: HPool, decoder: Hevc, units: [HSliceUnit], jobs: [HTileJob]) -> bool needs { std.tasks.Tasks } fails { Error } {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    while pool.tiles.len() < jobs.len() {
+        pool.tiles.push(HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] })
+    }
+    // When fewer tiles exist than CPU threads, defer inter MC so all threads run MC directly into f.pic.yuv.
+    let all_inter = !s.pcm && !s.implicit_dpcm && s.depth <= 12 && s.chroma_depth <= 12 && jobs.len() < std.tasks.Tasks.width()
+    if all_inter {
+        for u in units { if u.sh.kind == 2 { all_inter = false; break } }
+    }
+    let tiles_buf = std.mem.replace(mut pool.tiles,[])
+    std.tasks.par_for_chunks_mut<HFrame>(mut tiles_buf[..jobs.len()],1,|idx, mut slot| {
+        if (h_decode_tile_into(mut slot[0],decoder,units,jobs[idx],all_inter)) is .Err(_) {
+            slot[0].count = -1
+        }
+    })
+    let total = 0i64
+    for i in 0u64..jobs.len() {
+        if tiles_buf[i].count < 0 {
+            pool.tiles = move tiles_buf
+            fail .Video
+        }
+        total += tiles_buf[i].count
+    }
+    if total != s.cols*s.rows {
+        pool.tiles = move tiles_buf
+        fail .Truncated
+    }
+    let need_deblock = false
+    let need_sao = false
+    for u in units {
+        if u.sh.deblock { need_deblock = true }
+        if s.sao && (u.sh.sao[0] || u.sh.sao[1]) { need_sao = true }
+    }
+    f.count = total
+    let need_filter = need_deblock || need_sao
+    let tiles_view = tiles_buf[..jobs.len()]
+    let size = (s.width*s.height).to_u64()
+    if all_inter {
+        let chunk_rows = std.num.max(1u64,(s.rows.to_u64()+15)/16)
+        for plane in 0u64..h_planes(s) {
+            let sx = h_sx(s,plane).to_u64()
+            let sy = h_sy(s,plane).to_u64()
+            let factor = sx*sy
+            let base = h_base(s,plane)
+            let end = base+size/factor
+            let pitch = s.width.to_u64()/sx
+            let row_span = (s.width.to_u64()<<s.ctb.to_u64())/factor
+            let span = row_span*chunk_rows
+            let depth = h_depth(s,plane)
+            std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],span,|chunk_idx, mut pixels| {
+                let prediction = h_workspace()
+                let origin = base+chunk_idx*span
+                let r0 = chunk_idx*chunk_rows
+                let r1 = std.num.min(r0+chunk_rows,s.rows.to_u64())
+                let py_chunk = (r0<<s.ctb.to_u64())/sy
+                let rows_chunk = pixels.len()/pitch
+                for ctb_row in r0..r1 {
+                    let py0 = (ctb_row<<s.ctb.to_u64())/sy
+                    let py1 = std.num.min(py_chunk+rows_chunk,((ctb_row+1)<<s.ctb.to_u64())/sy)
+                    for ti in 0u64..tiles_view.len() {
+                        let tf = tiles_view[ti]
+                        let r_idx = ctb_row.to_i64()-tf.row0
+                        if r_idx < 0 || r_idx.to_u64() >= tf.partitions.len() { continue }
+                        let sh = units[jobs[ti].slice_idx].sh
+                        for job in tf.partitions[r_idx.to_u64()] {
+                            let part = HPart { x: job.x.to_i64(), y: job.y.to_i64(), w: job.w.to_i64(), h: job.h.to_i64() }
+                            h_compensate(mut pixels,mut prediction,decoder,sh,part,tf.vectors[job.motion],plane,plane+1,origin)
+                        }
+                        let ty0 = tf.oy.to_u64()/sy
+                        let ty1 = (tf.oy+tf.bh).to_u64()/sy
+                        let tx0 = tf.ox.to_u64()/sx
+                        let tw = tf.bw.to_u64()/sx
+                        let tbase = h_yuv_base(tf,s,plane)
+                        let y0 = std.num.max(py0,ty0)
+                        let y1 = std.num.min(py1,ty1)
+                        let ctb_w = (1u64<<s.ctb.to_u64())/sx
+                        let row_ctb_base = r_idx.to_u64()*tf.bcols.to_u64()
+                        for bc in 0u64..tf.bcols.to_u64() {
+                            if tf.coded_ctb[row_ctb_base+bc] == 0 { continue }
+                            let cx0 = bc*ctb_w
+                            let cw = std.num.min(ctb_w,tw-cx0)
+                            for y in y0..y1 {
+                                let dst_off = (y-py_chunk)*pitch+tx0+cx0
+                                h_add_residual(mut pixels[dst_off..dst_off+cw],tf.pic.yuv,tbase+(y-ty0)*tw+cx0,depth)
+                            }
+                        }
+                    }
+                }
+            })
+        }
+        // Complete any intra blocks inside each tile directly in f.pic.yuv.
+        let has_spatial = for ti in 0u64..tiles_view.len() {
+            if !tiles_view[ti].spatial.is_empty() { break true }
+        } else { false }
+        if has_spatial {
+            let uniform_bands = p.tiles && p.rows.len() >= 3
+            let band_ctb = if uniform_bands { p.rows[1]-p.rows[0] } else { 0i64 }
+            if uniform_bands {
+                let nty = p.rows.len()-1
+                for ty in 0u64..nty {
+                    let h_ty = p.rows[ty+1]-p.rows[ty]
+                    if (ty+1 < nty && h_ty != band_ctb) || (ty+1 == nty && h_ty > band_ctb) {
+                        uniform_bands = false
+                        break
+                    }
+                }
+            }
+            if uniform_bands {
+                for plane in 0u64..h_planes(s) {
+                    let sx = h_sx(s,plane).to_u64()
+                    let sy = h_sy(s,plane).to_u64()
+                    let factor = sx*sy
+                    let base = h_base(s,plane)
+                    let end = base+size/factor
+                    let pitch = s.width.to_u64()/sx
+                    let band_span = ((band_ctb.to_u64()<<s.ctb.to_u64())/sy)*pitch
+                    let depth = h_depth(s,plane)
+                    std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],band_span,|band, mut pixels| {
+                        let py0 = ((band.to_i64()*band_ctb)<<s.ctb)/sy.to_i64()
+                        let target_row0 = band.to_i64()*band_ctb
+                        for ti in 0u64..tiles_view.len() {
+                            let tf = tiles_view[ti]
+                            if tf.row0 != target_row0 || tf.spatial.is_empty() { continue }
+                            let tpitch = h_yuv_pitch(tf,s,plane)
+                            for job in tf.spatial {
+                                if job.plane != plane { continue }
+                                let fbase = (job.y-py0).to_u64()*pitch+job.x.to_u64()
+                                h_predict_band(mut pixels,pitch,fbase,s,plane,job.log,job.mode,job.available,false)
+                                if !job.coded { continue }
+                                let n = 1u64<<job.log
+                                let tbase = h_yuv_at(tf,s,plane,job.x,job.y)
+                                for row in 0u64..n {
+                                    let dst = fbase+row*pitch
+                                    h_add_residual(mut pixels[dst..dst+n],tf.pic.yuv,tbase+row*tpitch,depth)
+                                }
+                            }
+                        }
+                    })
+                }
+            } else {
+                for ti in 0u64..jobs.len() {
+                    let tf = tiles_buf[ti]
+                    for job in tf.spatial {
+                        h_predict(mut f,s,job.plane,job.x,job.y,job.log,job.mode,job.available)
+                        if !job.coded { continue }
+                        let n = 1u64<<job.log
+                        let fpitch = (s.width/h_sx(s,job.plane)).to_u64()
+                        let fbase = h_base(s,job.plane)+job.y.to_u64()*fpitch+job.x.to_u64()
+                        let tpitch = h_yuv_pitch(tf,s,job.plane)
+                        let tbase = h_yuv_at(tf,s,job.plane,job.x,job.y)
+                        let depth = h_depth(s,job.plane)
+                        for row in 0u64..n {
+                            let dst = fbase+row*fpitch
+                            h_add_residual(mut f.pic.yuv[dst..dst+n],tf.pic.yuv,tbase+row*tpitch,depth)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        for plane in 0u64..h_planes(s) {
+            let sx = h_sx(s,plane).to_u64()
+            let sy = h_sy(s,plane).to_u64()
+            let factor = sx*sy
+            let base = h_base(s,plane)
+            let end = base+size/factor
+            let pitch = s.width.to_u64()/sx
+            let span = (s.width.to_u64()<<s.ctb.to_u64())/factor
+            std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],span,|ctb_row, mut dst| {
+                let py0 = (ctb_row<<s.ctb.to_u64())/sy
+                let rows = dst.len()/pitch
+                let py1 = py0+rows
+                for ti in 0u64..tiles_view.len() {
+                    let tf = tiles_view[ti]
+                    let ty0 = tf.oy.to_u64()/sy
+                    let ty1 = (tf.oy+tf.bh).to_u64()/sy
+                    if py1 <= ty0 || py0 >= ty1 { continue }
+                    let tx0 = tf.ox.to_u64()/sx
+                    let tw = tf.bw.to_u64()/sx
+                    let tbase = h_yuv_base(tf,s,plane)
+                    let y0 = std.num.max(py0,ty0)
+                    let y1 = std.num.min(py1,ty1)
+                    for y in y0..y1 {
+                        copy_samples(mut dst,(y-py0)*pitch+tx0,tf.pic.yuv,tbase+(y-ty0)*tw,tw)
+                    }
+                }
+            })
+        }
+    }
+    if need_filter {
+        let area = (s.width*s.height).to_u64()
+        f.cells = h_take_cells(mut pool,area/16)
+        f.blocks = h_take_blocks(mut pool,(s.cols*s.rows).to_u64())
+        let f_cstride = (s.width>>2).to_u64()
+        for ti in 0u64..jobs.len() {
+            let tf = tiles_buf[ti]
+            let vec_off = (f.vectors.len()-1).to_u32()
+            for vi in 1u64..tf.vectors.len() { f.vectors.push(tf.vectors[vi]) }
+            let bx0 = tf.col0
+            let by0 = tf.row0
+            let bw_ctb = tf.bcols
+            let bh_ctb = tf.blocks.len().to_i64()/bw_ctb
+            for br in 0i64..bh_ctb {
+                for bc in 0i64..bw_ctb {
+                    f.blocks[((by0+br)*s.cols+bx0+bc).to_u64()] = tf.blocks[(br*bw_ctb+bc).to_u64()]
+                }
+            }
+            let cx0 = (tf.ox>>2).to_u64()
+            let cy0 = (tf.oy>>2).to_u64()
+            let cw = (tf.bw>>2).to_u64()
+            let ch = (tf.bh>>2).to_u64()
+            for cy in 0u64..ch {
+                let src_row = cy*cw
+                let dst_row = (cy0+cy)*f_cstride+cx0
+                for cx in 0u64..cw {
+                    let cell = tf.cells[src_row+cx]
+                    let id = h_motion_id(cell)
+                    if id != 0 { h_set_motion(mut cell,id+vec_off) }
+                    f.cells[dst_row+cx] = cell
+                }
+            }
+        }
+        pool.tiles = move tiles_buf
+        return true
+    }
+    if f.pic.reference {
+        let mw = ((s.width+15)/16).to_u64()
+        let mh = ((s.height+15)/16).to_u64()
+        f.pic.mv = Vec.filled(mw*mh,[HVector {};2])
+        for ti in 0u64..jobs.len() {
+            let tf = tiles_buf[ti]
+            let j0 = ((tf.oy+15)/16).to_u64()
+            let j1 = ((tf.oy+tf.bh+15)/16).to_u64()
+            let i0 = ((tf.ox+15)/16).to_u64()
+            let i1 = ((tf.ox+tf.bw+15)/16).to_u64()
+            for j in j0..j1 {
+                let py = (j*16).to_i64()
+                if py < tf.oy || py >= tf.oy+tf.bh { continue }
+                for i in i0..i1 {
+                    let px = (i*16).to_i64()
+                    if px < tf.ox || px >= tf.ox+tf.bw { continue }
+                    f.pic.mv[j*mw+i] = tf.vectors[h_motion_id(tf.cells[h_cell_at(tf,s,px,py)])]
+                }
+            }
+        }
+    }
+    pool.tiles = move tiles_buf
+    false
+}
+
+priv fn h_receive_top(mut rf: HFrame, mut c: Entropy, s: HSequence, common: HCtb, deferred_mc: bool, move edge: HWppEdge) {
+    let ctb_cells = (1u64<<s.ctb.to_u64())>>2
+    let planes = h_planes(s)
+    let sx1 = h_sx(s,1)
+    let sy1 = h_sy(s,1)
+    let oy = rf.oy
+    rf.upper_col += 1
+    let full = match move edge {
+        .Skip { cell, motion, count } => {
+            let at = rf.upper_col.to_u64()
+            h_set_motion(mut cell,rf.vectors.len().to_u32())
+            rf.vectors.push(motion)
+            let rest = cell
+            rest.flags &= ~(H_X_EDGE|H_Y_EDGE)
+            for i in at..at+count.to_u64() {
+                rf.blocks[i] = common
+                let start = i*ctb_cells
+                rf.cells[start] = cell
+                for ci in 1u64..ctb_cells { rf.cells[start+ci] = rest }
+            }
+            rf.upper_col += count.to_i64()-1
+            return
+        }
+        .Data { block } => move block
+    }
+    let msg = full[0]
+    rf.blocks[msg.col.to_u64()] = msg.block
+    let mv_base = rf.vectors.len().to_u32()
+    for mi in 0u64..msg.nmv.to_u64() {
+        rf.vectors.push(msg.mvs[mi])
+    }
+    let cell_x0 = msg.col.to_u64()*ctb_cells
+    for ci in 0u64..msg.nc.to_u64() {
+        let cell = msg.cells[ci]
+        let id = h_motion_id(cell)
+        if id != 0 { h_set_motion(mut cell,id+mv_base-1) }
+        rf.cells[cell_x0+ci] = cell
+    }
+    if !deferred_mc {
+        let px = msg.col<<s.ctb
+        let dst_y = h_yuv_at(rf,s,0,px,oy-1)
+        copy_samples(mut rf.pic.yuv,dst_y,msg.y_edge,0,msg.y_edge.len())
+        if planes > 1 {
+            let dst_u = h_yuv_at(rf,s,1,px/sx1,oy/sy1-1)
+            let dst_v = h_yuv_at(rf,s,2,px/sx1,oy/sy1-1)
+            let ccw = msg.u_edge.len()
+            copy_samples(mut rf.pic.yuv,dst_u,msg.u_edge,0,ccw)
+            copy_samples(mut rf.pic.yuv,dst_v,msg.v_edge,0,ccw)
+        }
+    }
+    if msg.col == 1 {
+        for i in 0u64..HC_RICE+4 { c.state[i] = msg.state[i] }
+    }
+}
+
+@inline
+priv fn h_wait_right(mut f: HFrame, mut c: Entropy, s: HSequence, part: HPart, upper: u64 -> Option<HWppEdge>) fails { Error } {
+    if !f.defer_right || part.y != f.oy || f.upper_col != f.count || f.count+1 >= s.cols || part.x+part.w != (f.count+1)<<s.ctb { return }
+    let edge = upper(f.row0.to_u64()-1) ?? { fail .Video }
+    let block = f.blocks[0]
+    h_receive_top(mut f,mut c,s,block,true,move edge)
+}
+
+// Try no split, skip and first merge candidate together. A single bound tests all three intervals.
+@inline(always)
+@overflow(wrap)
+priv fn h_skip_merge(mut c: Entropy, split: u64, skip: u64) -> bool {
+    let a = c.state[split]
+    let b = c.state[skip]
+    let d = c.state[HC_MERGE_IDX]
+    if (a|d)&1 != 0 || b&1 == 0 { return false }
+    let range = c.range
+    let bits = 0i64
+    let pa = cabac_mps(mut range,mut bits,a)
+    let pb = cabac_mps(mut range,mut bits,b)
+    let pd = cabac_mps(mut range,mut bits,d)
+    if c.avail < bits.to_u64() || c.offset >= (range<<(48-bits)) { return false }
+    c.range = range
+    c.offset <<= bits
+    c.avail -= bits.to_u64()
+    c.state[split] = pa
+    c.state[skip] = pb
+    c.state[HC_MERGE_IDX] = pd
+    true
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn h_same_ctu(mut c: Entropy, mut rf: HFrame, s: HSequence, p: HParams, x: i64, y: i64) -> bool {
+    let size = 1i64<<s.ctb
+    if x == 0 || x+size > s.width { return false }
+    let at = h_cell_at(rf,s,x,y)
+    let left = rf.cells[at-1]
+    if left.flags&H_SKIP == 0 || left.depth != 0 { return false }
+    let stride = h_cell_stride(rf,s)
+    let top = if y == 0 { HCell {} } else { rf.cells[at-stride] }
+    let split = HC_SPLIT+yes(top.depth > 0)
+    let skip = HC_SKIP+1+yes(top.flags&H_SKIP != 0)
+    if !h_skip_merge(mut c,split,skip) { return false }
+    let mv = h_motion_id(left)
+    if p.delta {
+        rf.qp = rf.prev_qp
+        rf.delta = false
+    }
+    rf.partitions[0].push(HMotionBlock {
+        x: x.to_u16(), y: y.to_u16(), w: size.to_u8(), h: size.to_u8(), motion: mv
+    })
+    let cell = HCell { depth: 0, qp: rf.qp.to_i8() }
+    h_write_skip(mut rf,at,stride,(size>>2).to_u64(),cell,H_READY|H_SKIP|(mv<<10))
+    true
+}
+
+priv fn h_decode_wpp_row_into(
+    mut rf: HFrame, decoder: Hevc, sh: HSlice, bytes: [u8], init: [u8;1024], row: i64, deferred_mc: bool,
+    chans: [std.sync.Channel<HWppEdge>], recycled: [u32], certify: bool, mut pixels: [i16], alternating: bool
+) fails { Error } {
+    let s = decoder.config.s
+    let p = decoder.config.p
+    let oy = row<<s.ctb
+    let bh = std.num.min(1i64<<s.ctb,s.height-oy)
+    let has_prev = row > 0
+    let by = if has_prev && !deferred_mc { 4i64 } else { 0i64 }
+    let bc = if has_prev { 1i64 } else { 0i64 }
+    let bb = if has_prev { 1i64 } else { 0i64 }
+    h_reset_local_frame(mut rf,s,0,oy,s.width,bh,0,row,s.cols,1,by,bc,bb,deferred_mc,true)
+    if rf.clean.len() != s.cols.to_u64() { rf.clean = Vec.filled(s.cols.to_u64(),0u8) }
+    if certify {
+        if rf.pic.tags.len() != s.cols.to_u64() { rf.pic.tags = Vec.filled(s.cols.to_u64(),0u32) }
+        else { std.slice.fill(mut rf.pic.tags,0u32) }
+    } else { rf.pic.tags.clear() }
+    rf.tile = 0
+    rf.slice = sh.first
+    rf.qp = sh.qp
+    rf.prev_qp = sh.qp
+
+    let c = Entropy { b: Bits { data: bytes, pos: sh.entries[row.to_u64()] }, cabac: true }
+    cabac_start(mut c)?
+    c.state = init
+    let common = HCtb {
+        tile: 0, slice: sh.first, deblock: sh.deblock, beta: sh.beta,
+        tc: sh.tc, across: sh.across, chroma: sh.chroma
+    }
+    let predicted = 0u64
+    let chunk = 4u64
+    let origin = oy.to_u64()*h_surface_pitch(s,0,alternating)
+    rf.upper_col = -1
+    // The second CTU supplies the initial CABAC state. Later CTUs only need the upper right for some motion candidates.
+    rf.defer_right = has_prev && deferred_mc && !p.constrained
+    let planes = h_planes(s)
+    let sx1 = h_sx(s,1)
+    let sy1 = h_sy(s,1)
+    let repeat = 0u8
+    // A skipped CTU to the left supplies merge candidate zero when both are in separate merge regions.
+    let shortcut = deferred_mc && sh.merge > 1 && s.ctb > s.min_cu && p.merge_level <= s.ctb && !p.bypass && !sh.adjust && bh == 1i64<<s.ctb
+    let run_cell = HCell {}
+    let run_motion = [HVector {};2]
+    let ctb_size = 1i64<<s.ctb
+    for col in 0i64..s.cols {
+        if row > 0 {
+            let need = if rf.defer_right && col != 0 { col } else { std.num.min(col+1,s.cols-1) }
+            while rf.upper_col < need {
+                let channel = chans[row.to_u64()-1]
+                let edge = if deferred_mc && rf.partitions[0].len()-predicted >= chunk {
+                    match channel.try_recv() {
+                        .Ok(message) => move message
+                        .Err(_) => {
+                            // Check the upper row again after each chunk so a backlog cannot stall the wavefront.
+                            let end = predicted+chunk
+                            h_predict_row(mut pixels,mut rf.prediction,decoder,sh,rf.partitions[0][predicted..end],rf.vectors,0,origin,alternating)
+                            predicted = end
+                            continue
+                        }
+                    }
+                } else { channel.recv() ?? { fail .Video } }
+                h_receive_top(mut rf,mut c,s,common,deferred_mc,move edge)
+            }
+        }
+        let x = col<<s.ctb
+        let y = row<<s.ctb
+        let block = common
+        if sh.sao[0] || sh.sao[1] {
+            block.sao = h_sao_params(mut c,rf,s,p,sh,x,y)?
+        }
+        rf.blocks[h_ctb_at(rf,s,x,y)] = block
+        if !shortcut || !h_same_ctu(mut c,mut rf,s,p,x,y) {
+            h_tree(mut c,mut rf,decoder,sh,x,y,s.ctb,|r| {
+                match try chans[r].recv() {
+                    .Ok(edge) => .Some(move edge)
+                    .Err(_) => .None
+                }
+            })?
+        }
+        let at = h_cell_at(rf,s,x,y)
+        let cell = rf.cells[at]
+        rf.clean[col.to_u64()] = 0
+        if cell.flags&H_SKIP != 0 && cell.depth == 0 {
+            let pair = rf.vectors[h_motion_id(cell)]
+            let left = h_neighbor(rf,s,x-1,y)
+            let top = h_neighbor(rf,s,x,y-1)
+            let clean = 4u8
+            if x == 0 || (left.flags&H_SKIP != 0 && left.depth == 0 && h_same_pair(pair,rf.vectors[h_motion_id(left)])) { clean |= 1 }
+            if y == 0 || (top.flags&H_SKIP != 0 && top.depth == 0 && h_same_pair(pair,rf.vectors[h_motion_id(top)])) { clean |= 2 }
+            rf.clean[col.to_u64()] = clean
+            if certify && deferred_mc && !sh.weighted {
+                let list = yes(pair[0].index < 0)
+                let mv = pair[list]
+                let ref = decoder.dpb[sh.dpb[list][mv.index.to_u64()]]
+                let tag = h_prediction_tag(ref.tags,s,mv,x,y)
+                // Averaging two identical unweighted predictions preserves every sample.
+                if tag != 0 && pair[1-list].index >= 0 {
+                    let other = pair[1-list]
+                    let second = decoder.dpb[sh.dpb[1-list][other.index.to_u64()]]
+                    let prev = h_prediction_tag(second.tags,s,other,x,y)
+                    if tag != prev { tag = 0 }
+                }
+                rf.pic.tags[col.to_u64()] = tag
+                if tag != 0 {
+                    let last = rf.partitions[0].len()-1
+                    if !recycled.is_empty() && recycled[(row*s.cols+col).to_u64()] == tag {
+                        rf.partitions[0][last].tag = H_POSITION
+                    } else if tag&H_POSITION == 0 { rf.partitions[0][last].tag = tag }
+                }
+            }
+        }
+        rf.count += 1
+        let term = terminate(mut c)?
+        let last = col+1 == s.cols
+        if term != (last && row+1 == s.rows) { fail .Video }
+        if !term && last && !terminate(mut c)? { fail .Video }
+        if row+1 == s.rows { continue }
+        let cw = std.num.min(ctb_size,s.width-x).to_u64()
+        let nc = cw>>2
+        let bot_cell = h_cell_at(rf,s,x,oy+bh-4)
+        let first = rf.cells[bot_cell]
+        let skip = deferred_mc && !sh.sao[0] && !sh.sao[1] && col != 1 && first.flags&H_SKIP != 0 && first.depth == 0
+        let channel = chans[row.to_u64()]
+        if repeat != 0 && (!skip || run_cell.qp != first.qp || run_cell.mode != first.mode || run_cell.chroma != first.chroma ||
+            (run_cell.flags^first.flags)&1023 != 0 || !h_same_pair(run_motion,rf.vectors[h_motion_id(first)])) {
+            let _ = channel.send(.Skip { cell: run_cell, motion: run_motion, count: repeat })
+            repeat = 0
+        }
+        if skip {
+            if repeat == 0 {
+                run_cell = first
+                run_motion = rf.vectors[h_motion_id(first)]
+            }
+            repeat += 1
+            // Deliver the first two CTUs immediately for CABAC. Limit later runs so the next row can keep up.
+            if !last && col >= 2 && repeat < 6 { continue }
+            let _ = channel.send(.Skip { cell: run_cell, motion: run_motion, count: repeat })
+            repeat = 0
+            continue
+        }
+        let msg = HWppCtu { col, block, nc: nc.to_u8() }
+        let nmv = 0u64
+        let last = 0u32
+        for ci in 0u64..nc {
+            let cell = rf.cells[bot_cell+ci]
+            if h_motion_id(cell) != 0 {
+                if last != h_motion_id(cell) {
+                    last = h_motion_id(cell)
+                    msg.mvs[nmv] = rf.vectors[last]
+                    nmv += 1
+                }
+                h_set_motion(mut cell,nmv.to_u32())
+            }
+            msg.cells[ci] = cell
+        }
+        msg.nmv = nmv.to_u8()
+        if !deferred_mc {
+            let sy_at = h_yuv_at(rf,s,0,x,oy+bh-1)
+            msg.y_edge = rf.pic.yuv[sy_at..sy_at+cw].to_vec()
+            if planes > 1 {
+                let ccw = cw/sx1.to_u64()
+                let su_at = h_yuv_at(rf,s,1,x/sx1,(oy+bh)/sy1-1)
+                let sv_at = h_yuv_at(rf,s,2,x/sx1,(oy+bh)/sy1-1)
+                msg.u_edge = rf.pic.yuv[su_at..su_at+ccw].to_vec()
+                msg.v_edge = rf.pic.yuv[sv_at..sv_at+ccw].to_vec()
+            }
+        }
+        if col == 1 {
+            msg.state = c.state[..HC_RICE+4].to_vec()
+        }
+        let _ = chans[row.to_u64()].send(.Data { block: [move msg] })
+    }
+    if deferred_mc {
+        h_predict_row(mut pixels,mut rf.prediction,decoder,sh,rf.partitions[0][predicted..],rf.vectors,0,origin,alternating)
+    }
+}
+
+priv fn h_predict_wpp(mut pixels: [i16], rf: HFrame, decoder: Hevc, sh: HSlice, plane: u64,
+    r: u64, need_top: bool, send_edge: bool, edges: [std.sync.Channel<Vec<i16>>], alternating: bool = false) -> bool {
+    let s = decoder.config.s
+    let sx = h_sx(s,plane).to_u64()
+    let sy = h_sy(s,plane).to_u64()
+    let base = h_surface_base(s,plane,alternating)
+    let width = s.width.to_u64()/sx
+    let pitch = h_surface_pitch(s,plane,alternating)
+    let height = rf.bh.to_u64()/sy
+    let span = (pitch<<s.ctb.to_u64())/sy
+    let depth = h_depth(s,plane)
+    if plane != 0 && !alternating {
+        let prediction = if sh.list[1].is_empty() { [] } else { h_workspace() }
+        h_predict_row(mut pixels,mut prediction,decoder,sh,rf.partitions[0],rf.vectors,plane,base+r*span)
+    }
+    for job in rf.deltas[plane] {
+        let n = 1u64<<job.log.to_u64()
+        let at = job.y.to_u64()*pitch+job.x.to_u64()
+        h_add_block(mut pixels,at,pitch,rf.pic.yuv,job.start.to_u64(),n,depth)
+    }
+    let top = if need_top { edges[r-1].recv() ?? { return false } } else { [] }
+    for job in rf.spatial {
+        if job.plane != plane { continue }
+        let y0 = job.y.to_u64()-rf.oy.to_u64()/sy
+        let at = y0*pitch+job.x.to_u64()
+        h_predict_band(mut pixels,pitch,at,s,plane,job.log,job.mode,job.available,false,top)
+        if !job.coded { continue }
+        let n = 1u64<<job.log
+        h_add_block(mut pixels,at,pitch,rf.pic.yuv,job.start.to_u64(),n,depth)
+    }
+    if send_edge { let _ = edges[r].send(pixels[(height-1)*pitch..(height-1)*pitch+width].to_vec()) }
+    if sh.deblock { h_filter_band(mut pixels,rf,s,decoder.config.p,plane,true,rf.oy.to_u64()/sy,[],alternating) }
+    true
+}
+
+priv fn h_finish_row(mut pixels: [i16], rf: HFrame, decoder: Hevc, sh: HSlice, r: u64,
+    nrows: u64, edges: [std.sync.Channel<Vec<i16>>], alternating: bool) -> bool {
+    let count = if alternating { 3u64 } else { 1u64 }
+    for plane in 0u64..count {
+        let start = if plane == 0 { 0u64 } else { h_surface_base(decoder.config.s,plane,true) }
+        if !h_predict_wpp(mut pixels[start..],rf,decoder,sh,plane,r,r>0,r+1<nrows,edges,alternating) { return false }
+    }
+    true
+}
+
+priv fn h_run_wpp(mut f: HFrame, mut pool: HPool, decoder: Hevc, sh: HSlice, bytes: [u8]) needs { std.tasks.Tasks } fails { Error } {
+    let s = decoder.config.s
+    let init_c = h_entropy_at(bytes,sh,sh.entries[0])?
+    let init = init_c.state
+    let nrows = s.rows.to_u64()
+    if pool.wpp.len() < nrows {
+        pool.wpp.reserve(nrows-pool.wpp.len())
+        while pool.wpp.len() < nrows {
+            pool.wpp.push(HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] })
+        }
+    }
+    let chans = Vec.new_linear<std.sync.Channel<HWppEdge>>()
+    for _ in 1u64..nrows { chans.push_linear(std.sync.Channel.new<HWppEdge>(s.cols.to_u64())) }
+    let deferred_mc = !s.pcm && !s.implicit_dpcm && s.depth <= 12 && s.chroma_depth <= 12 && sh.kind != 2
+    let chan_view = chans.view_of()
+    let rows_buf = std.mem.replace(mut pool.wpp,[])
+    let certify = s.format == 1 && s.depth == s.chroma_depth && s.depth <= 10 && s.ctb >= 4 &&
+        !sh.sao[0] && !sh.sao[1]
+    let recycled = std.mem.replace(mut f.pic.tags,[])
+    let alternating = f.pic.alternating
+    let size = s.height.to_u64()*h_surface_pitch(s,0,alternating)
+    let channels = Vec.new_linear<std.sync.Channel<Vec<i16>>>()
+    // Each row publishes unfiltered bottom edges in plane order before filtering its own pixels.
+    let lanes = if alternating { 3u64 } else { 1u64 }
+    for _ in 1u64..nrows { channels.push_linear(std.sync.Channel.new<Vec<i16>>(lanes)) }
+    let edges = channels.view_of()
+    let slots = Vec.new_linear<std.sync.Mutex<HFrame>>()
+    for row in move rows_buf {
+        slots.push_linear(std.sync.Mutex.new<HFrame>(move row))
+    }
+    let work = slots.view_of()
+    let span = h_surface_pitch(s,0,alternating)<<s.ctb.to_u64()
+    std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[..size],span,|r, mut pixels| {
+        let row = work[r].with(|mut slot| {
+            // The worker owns the scratch buffers until it puts this row back.
+            std.mem.replace(mut slot,HFrame {
+                pic: HPicture { yuv: [] }, cells: [], blocks: [], prediction: [], vectors: [], coeff16: [], temp16: []
+            })
+        })
+        let decoded = try h_decode_wpp_row_into(mut row,decoder,sh,bytes,init,r.to_i64(),deferred_mc,chan_view,recycled,certify,mut pixels,alternating)
+        if decoded is .Err(_) || (deferred_mc && !h_finish_row(mut pixels,row,decoder,sh,r,nrows,edges,alternating)) {
+            row.count = -1
+            for ch in chan_view { std.sync.Channel.close(ch) }
+            for ch in edges { std.sync.Channel.close(ch) }
+        } else if alternating && certify {
+            h_row_tags(mut row,s,pixels,sh.deblock)
+        } else if !deferred_mc {
+            let at = row.border_y.to_u64()*s.width.to_u64()
+            copy_samples(mut pixels,0,row.pic.yuv,at,pixels.len())
+        }
+        work[r].with(|mut slot| { slot = move row })
+    })
+    let rows_buf = Vec.with_capacity<HFrame>(work.len())
+    slots.drain_with(|move m| { rows_buf.push(std.sync.Mutex.into_inner(move m)) })
+    chans.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    let total = 0i64
+    for r in 0u64..nrows {
+        if rows_buf[r].count < 0 { total = -1; break }
+        total += rows_buf[r].count
+    }
+    if total != s.cols*s.rows {
+        pool.wpp = move rows_buf
+        channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+        if total < 0 { fail .Video }
+        fail .Truncated
+    }
+    f.count = total
+    let r_view = rows_buf[..nrows]
+    for plane in lanes..h_planes(s) {
+        let sx = h_sx(s,plane).to_u64()
+        let sy = h_sy(s,plane).to_u64()
+        let base = h_base(s,plane)
+        let end = base+size/(sx*sy)
+        let pitch = s.width.to_u64()/sx
+        let span = (pitch<<s.ctb.to_u64())/sy
+        let need = Vec.filled(nrows+1,false)
+        for r in 1u64..nrows {
+            let top = (r<<s.ctb.to_u64())/sy
+            for job in r_view[r].spatial {
+                if job.plane == plane && job.y.to_u64() == top && (job.available[1]|job.available[2]) != 0 {
+                    need[r] = true
+                    break
+                }
+            }
+        }
+        std.tasks.par_for_chunks_mut<i16>(mut f.pic.yuv[base..end],span,|r, mut pixels| {
+            let rf = r_view[r]
+            if deferred_mc {
+                let _ = h_predict_wpp(mut pixels,rf,decoder,sh,plane,r,need[r],need[r+1],edges)
+            } else {
+                let skip = (rf.border_y.to_u64()/sy)*pitch
+                copy_samples(mut pixels,0,rf.pic.yuv,h_yuv_base(rf,s,plane)+skip,pixels.len())
+            }
+        })
+    }
+    channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    // Each wavefront row already has the preceding edge cells, including their local motion indices.
+    let p = decoder.config.p
+    if sh.deblock { h_deblock(mut f,s,p,r_view,deferred_mc) }
+    if s.sao && (sh.sao[0] || sh.sao[1]) {
+        let cols = s.cols.to_u64()
+        f.blocks = h_take_blocks(mut pool,nrows*cols)
+        for r in 0u64..nrows {
+            let rf = r_view[r]
+            let base = rf.border_b.to_u64()*cols
+            for col in 0u64..cols { f.blocks[r*cols+col] = rf.blocks[base+col] }
+        }
+        h_sao(mut f,s,p,r_view)
+    }
+    if f.pic.reference {
+        let mw = ((s.width+15)/16).to_u64()
+        let mh = ((s.height+15)/16).to_u64()
+        f.pic.mv = if pool.collocated.len() == mw*mh { std.mem.replace(mut pool.collocated,[]) }
+            else { Vec.filled(mw*mh,[HVector {};2]) }
+        let group = 2u64
+        std.tasks.par_for_chunks_mut<[HVector;2]>(mut f.pic.mv,mw*group,|i, mut band| {
+            for j in 0u64..band.len()/mw {
+                let y = (i*group+j).to_i64()*16
+                let rf = r_view[(y>>s.ctb).to_u64()]
+                let at = h_cell_at(rf,s,0,y)
+                for x in 0u64..mw { band[j*mw+x] = rf.vectors[h_motion_id(rf.cells[at+x*4])] }
+            }
+        })
+    }
+    if certify {
+        let pixels = f.pic.yuv.view_of()
+        let n = (s.cols*s.rows).to_u64()
+        let frame_tags = if recycled.len() == n { move recycled } else { Vec.filled(n,0u32) }
+        let id = std.sync.next_unique_id()
+        // Stop assigning position tags when the ID no longer fits. A wrapped ID could match a recycled surface.
+        let fresh = if id < H_POSITION.to_u64() { id.to_u32()|H_POSITION } else { 0u32 }
+        std.tasks.par_for_chunks_mut<u32>(mut frame_tags,s.cols.to_u64(),|row, mut tags| {
+            for x in 0u64..tags.len() {
+                tags[x] = if alternating { h_stable_tag(r_view,row,x,sh.deblock) }
+                    else { h_flat_ctu(pixels,s,x<<s.ctb.to_u64(),row<<s.ctb.to_u64(),false) }
+                if tags[x] == 0 { tags[x] = fresh }
+            }
+        })
+        f.pic.tags = move frame_tags
+    }
+    pool.wpp = move rows_buf
+}

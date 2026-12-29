@@ -15,20 +15,21 @@ priv struct HBlend {
     combine: bool
 }
 
+@overflow(wrap)
 priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, data: [i16], part: HPart,
-    plane: u64, mv: HVector, blend: HBlend, origin: u64) {
+    plane: u64, mv: HVector, blend: HBlend, dest: u64, dst_pitch: u64, alternating: bool) {
     let chroma = plane != 0
     let sx = h_sx(s,plane)
     let sy = h_sy(s,plane)
     let bits = if chroma { 3i64 } else { 2i64 }
-    let pitch = (s.width/sx).to_u64()
+    let width = (s.width/sx).to_u64()
+    let pitch = h_surface_pitch(s,plane,alternating)
     let height = s.height/sy
     let w = (part.w/sx).to_u64()
     let h = (part.h/sy).to_u64()
-    let start = h_base(s,plane)
-    let dest = start+(part.y/sy).to_u64()*pitch+(part.x/sx).to_u64()-origin
-    let mx = if chroma && sx == 1 { mv.x*2 } else { mv.x }
-    let my = if chroma && sy == 1 { mv.y*2 } else { mv.y }
+    let start = h_surface_base(s,plane,alternating)
+    let mx = if chroma && sx == 1 { mv.x.to_i64()*2 } else { mv.x.to_i64() }
+    let my = if chroma && sy == 1 { mv.y.to_i64()*2 } else { mv.y.to_i64() }
     let left = part.x/sx+(mx>>bits)
     let top = part.y/sy+(my>>bits)
     let fx = mx&((1i64<<bits)-1)
@@ -42,32 +43,204 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
     let first = top-(extra/2).to_i64()
     let multiply = std.simd.i32x4.splat(blend.weight)
     let peak = ((1i64<<depth)-1).to_i32()
-    let line = [std.simd.i16x8.splat(0);71]
+    let y_in = first >= 0 && first+(h+extra).to_i64() <= height
+    let margin = if chroma { 1i64 } else { 3i64 }
+    let off_v = std.simd.i32x4.splat(blend.offset)
+    let sh_v = std.simd.i32x4.splat(blend.shift)
+    let sh_h = std.simd.i32x4.splat(shift)
     let x = 0u64
-    while x < w {
-        let pos = left+x.to_i64()
-        for j in 0u64..h+extra {
-            let at = start+std.num.clamp(first+j.to_i64(),0,height-1).to_u64()*pitch
-            if fx == 0 && pos >= 0 && pos.to_u64()+8 <= pitch {
-                line[j] = std.simd.i16x8.load_slice(data,at+pos.to_u64())<<std.simd.i16x8.splat((14-depth).to_i16())
+    if fy == 0 {
+        let up = (14-depth).to_i32()
+        let up_v = std.simd.i32x4.splat(up)
+        while x < w {
+            let rem = w-x
+            let pos = left+x.to_i64()
+            let narrow4 = rem <= 4
+            let x_ok = if fx == 0 {
+                pos >= 0 && pos.to_u64()+(if narrow4 { 4u64 } else { 8u64 }) <= width
             } else {
-                let v = fir_input(data,at,pos,pitch,kx,chroma,fx == 0)
-                if fx == 0 { v = Sum8 { lo: v.lo<<std.simd.i32x4.splat(6), hi: v.hi<<std.simd.i32x4.splat(6) } }
-                line[j] = fir_narrow(fir_shift(v,0,shift))
+                let x0 = pos-margin
+                x0 >= 0 && x0.to_u64()+(if narrow4 { (if chroma { 7u64 } else { 11u64 }) } else { (if chroma { 11u64 } else { 15u64 }) }) <= width
+            }
+            if narrow4 && x_ok && y_in && blend.weight == 1 {
+                let base_at = start+top.to_u64()*pitch+(if fx == 0 { pos.to_u64() } else { (pos-margin).to_u64() })
+                let col_idx = x>>3
+                for y in 0u64..h {
+                    let at = base_at+y*pitch
+                    let lo = if fx == 0 {
+                        std.simd.i32x4.from_array([data[at].to_i32(),data[at+1].to_i32(),data[at+2].to_i32(),data[at+3].to_i32()])<<up_v
+                    } else {
+                        fir_row4(data,at,kx,chroma)>>sh_h
+                    }
+                    let slot = y*8+col_idx
+                    if blend.first { prediction[slot].lo = lo }
+                    else {
+                        if blend.combine { lo += prediction[slot].lo }
+                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                    }
+                }
+            } else if !narrow4 && x_ok && y_in && blend.weight == 1 {
+                let base_at = start+top.to_u64()*pitch+(if fx == 0 { pos.to_u64() } else { (pos-margin).to_u64() })
+                let col_idx = x>>3
+                for y in 0u64..h {
+                    let at = base_at+y*pitch
+                    let sums = if fx == 0 {
+                        let v = fir_widen(std.simd.i16x8.load_slice(data,at))
+                        Sum8 { lo: v.lo<<up_v, hi: v.hi<<up_v }
+                    } else {
+                        let v = fir_row(data,at,kx,chroma)
+                        Sum8 { lo: v.lo>>sh_h, hi: v.hi>>sh_h }
+                    }
+                    let slot = y*8+col_idx
+                    if blend.first { prediction[slot] = sums }
+                    else {
+                        if blend.combine { sums = fir_sum(sums,prediction[slot]) }
+                        let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                        fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
+                    }
+                }
+            } else {
+                for y in 0u64..h {
+                    let at = start+std.num.clamp(top+y.to_i64(),0,height-1).to_u64()*pitch
+                    let sums = if fx == 0 {
+                        let v = fir_input(data,at,pos,width,kx,chroma,true)
+                        Sum8 { lo: v.lo<<up_v, hi: v.hi<<up_v }
+                    } else {
+                        fir_shift(fir_input(data,at,pos,width,kx,chroma,false),0,shift)
+                    }
+                    if blend.weight != 1 {
+                        sums.lo *= multiply
+                        sums.hi *= multiply
+                    }
+                    let slot = y*8+x/8
+                    if blend.first { prediction[slot] = sums }
+                    else {
+                        if blend.combine { sums = fir_sum(sums,prediction[slot]) }
+                        let v = fir_shift(sums,blend.offset,blend.shift)
+                        fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
+                    }
+                }
+            }
+            x += 8
+        }
+        return
+    }
+    if fx == 0 && y_in && depth >= 8 && depth <= 14 && blend.weight == 1 {
+        let base_y = start+first.to_u64()*pitch
+        let direct_ok = true
+        while x < w {
+            let rem = w-x
+            let pos = left+x.to_i64()
+            let narrow4 = rem <= 4
+            let x_ok = pos >= 0 && pos.to_u64()+(if narrow4 { 4u64 } else { 8u64 }) <= width
+            if !x_ok { direct_ok = false; break }
+            let col_idx = x>>3
+            let base_at = base_y+pos.to_u64()
+            if narrow4 {
+                for y in 0u64..h {
+                    let lo = fir_column4_direct(data,base_at+y*pitch,pitch,ky,chroma)>>sh_h
+                    let slot = y*8+col_idx
+                    if blend.first { prediction[slot].lo = lo }
+                    else {
+                        if blend.combine { lo += prediction[slot].lo }
+                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                    }
+                }
+            } else {
+                for y in 0u64..h {
+                    let raw = fir_column_direct(data,base_at+y*pitch,pitch,ky,chroma)
+                    let sums = Sum8 { lo: raw.lo>>sh_h, hi: raw.hi>>sh_h }
+                    let slot = y*8+col_idx
+                    if blend.first { prediction[slot] = sums }
+                    else {
+                        if blend.combine { sums = fir_sum(sums,prediction[slot]) }
+                        let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                        fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
+                    }
+                }
+            }
+            x += 8
+        }
+        if direct_ok { return }
+    }
+    let line = [std.simd.i16x8.splat(0);71]
+    let sh6 = std.simd.i32x4.splat(6)
+    while x < w {
+        let rem = w-x
+        let pos = left+x.to_i64()
+        let narrow4 = rem <= 4
+        let x_ok = if fx == 0 {
+            pos >= 0 && pos.to_u64()+8 <= width
+        } else {
+            let x0 = pos-margin
+            x0 >= 0 && x0.to_u64()+(if narrow4 { (if chroma { 7u64 } else { 11u64 }) } else { (if chroma { 11u64 } else { 15u64 }) }) <= width
+        }
+        if x_ok && y_in {
+            let base_at = start+first.to_u64()*pitch+(if fx == 0 { pos.to_u64() } else { (pos-margin).to_u64() })
+            if fx == 0 {
+                let up16 = std.simd.i16x8.splat((14-depth).to_i16())
+                for j in 0u64..h+extra {
+                    line[j] = std.simd.i16x8.load_slice(data,base_at+j*pitch)<<up16
+                }
+            } else if narrow4 {
+                for j in 0u64..h+extra {
+                    line[j] = fir_narrow4(fir_row4(data,base_at+j*pitch,kx,chroma)>>sh_h)
+                }
+            } else {
+                for j in 0u64..h+extra {
+                    let v = fir_row(data,base_at+j*pitch,kx,chroma)
+                    line[j] = fir_narrow(Sum8 { lo: v.lo>>sh_h, hi: v.hi>>sh_h })
+                }
+            }
+        } else {
+            for j in 0u64..h+extra {
+                let at = start+std.num.clamp(first+j.to_i64(),0,height-1).to_u64()*pitch
+                if fx == 0 && pos >= 0 && pos.to_u64()+8 <= width {
+                    line[j] = std.simd.i16x8.load_slice(data,at+pos.to_u64())<<std.simd.i16x8.splat((14-depth).to_i16())
+                } else {
+                    let v = fir_input(data,at,pos,width,kx,chroma,fx == 0)
+                    if fx == 0 { v = Sum8 { lo: v.lo<<sh6, hi: v.hi<<sh6 } }
+                    line[j] = fir_narrow(fir_shift(v,0,shift))
+                }
             }
         }
-        for y in 0u64..h {
-            let sums = if fy == 0 { fir_widen(line[y]) } else { fir_shift(fir_column(line,y,ky,chroma),0,6) }
-            if blend.weight != 1 {
-                sums.lo *= multiply
-                sums.hi *= multiply
+        let col_idx = x>>3
+        if narrow4 && blend.weight == 1 {
+            for y in 0u64..h {
+                let lo = fir_column4(line,y,ky,chroma)>>sh6
+                let slot = y*8+col_idx
+                if blend.first { prediction[slot].lo = lo }
+                else {
+                    if blend.combine { lo += prediction[slot].lo }
+                    fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                }
             }
-            let at = y*8+x/8
-            if blend.first { prediction[at] = sums }
-            else {
-                if blend.combine { sums = fir_sum(sums,prediction[at]) }
-                let v = fir_shift(sums,blend.offset,blend.shift)
-                fir_store(mut output,dest+y*pitch+x,v,peak,w-x)
+        } else if !narrow4 && blend.weight == 1 {
+            for y in 0u64..h {
+                let raw = fir_column(line,y,ky,chroma)
+                let sums = Sum8 { lo: raw.lo>>sh6, hi: raw.hi>>sh6 }
+                let slot = y*8+col_idx
+                if blend.first { prediction[slot] = sums }
+                else {
+                    if blend.combine { sums = fir_sum(sums,prediction[slot]) }
+                    let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                    fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
+                }
+            }
+        } else {
+            for y in 0u64..h {
+                let sums = fir_shift(fir_column(line,y,ky,chroma),0,6)
+                if blend.weight != 1 {
+                    sums.lo *= multiply
+                    sums.hi *= multiply
+                }
+                let at = y*8+col_idx
+                if blend.first { prediction[at] = sums }
+                else {
+                    if blend.combine { sums = fir_sum(sums,prediction[at]) }
+                    let v = fir_shift(sums,blend.offset,blend.shift)
+                    fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
+                }
             }
         }
         x += 8
@@ -76,12 +249,14 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
 
 // A whole luma sample can still be a half step on the subsampled chroma plane.
 @inline
+@overflow(wrap)
 priv fn h_half(v: [i16], at: u64, step: u64) -> i64 {
     if step == 0 { return 16*v[at].to_i64() }
     9*(v[at].to_i64()+v[at+step].to_i64())-v[at-step].to_i64()-v[at+2*step].to_i64()
 }
 
 @inline
+@overflow(wrap)
 priv fn h_half_row(v: [i16], at: u64, step: u64) -> simd<i16,8> {
     let a = std.simd.i16x8.load_slice(v,at)
     if step == 0 { return a<<std.simd.i16x8.splat(4) }
@@ -90,6 +265,7 @@ priv fn h_half_row(v: [i16], at: u64, step: u64) -> simd<i16,8> {
     (a+b)*std.simd.i16x8.splat(9)-sides
 }
 
+@overflow(wrap)
 priv fn h_chroma_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], i: u64, j: u64, both: bool, left: u64, right: u64, depth: i64) {
     let k = 0u64
     let max = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
@@ -113,8 +289,35 @@ priv fn h_chroma_row(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], i: 
     }
 }
 
+@derive(Copy)
+priv struct HOutLayout {
+    alternating: bool = false
+    ox: i64 = 0
+    oy: i64 = 0
+    bw: i64 = 0
+    bh: i64 = 0
+    border_y: i64 = 0
+    origin: u64 = 0
+}
+
+@inline
+priv fn h_out_dest(layout: HOutLayout, s: HSequence, plane: u64, part: HPart) -> (u64,u64) {
+    let sx = h_sx(s,plane)
+    let sy = h_sy(s,plane)
+    if layout.bw == 0 {
+        let pitch = h_surface_pitch(s,plane,layout.alternating)
+        let dest = h_surface_base(s,plane,layout.alternating)+(part.y/sy).to_u64()*pitch+(part.x/sx).to_u64()-layout.origin
+        return (dest,pitch)
+    }
+    let pitch = (layout.bw/sx).to_u64()
+    let count = (layout.bw*(layout.bh+layout.border_y)).to_u64()
+    let base = if plane == 0 { 0u64 } else { count+(plane-1)*(count/(h_sx(s,1)*h_sy(s,1)).to_u64()) }
+    let dest = base+(part.y/sy-layout.oy/sy+layout.border_y/sy).to_u64()*pitch+(part.x/sx-layout.ox/sx).to_u64()
+    (dest,pitch)
+}
+
 priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart, pair: [HVector;2],
-    begin: u64, end: u64, origin: u64) -> bool {
+    begin: u64, end: u64, layout: HOutLayout) -> bool {
     let s = decoder.config.s
     let pos = [0u64;2]
     let sx = [0u64;2]
@@ -123,9 +326,11 @@ priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart,
     for list in 0u64..2 {
         let mv = pair[list]
         if mv.index < 0 { continue }
-        if (mv.x|mv.y)&3 != 0 { return false }
-        let x = part.x+(mv.x>>2)
-        let y = part.y+(mv.y>>2)
+        let index = mv.index.to_u64()
+        if index >= sh.list[list].len() { return false }
+        if (mv.x.to_i64()|mv.y.to_i64())&3 != 0 { return false }
+        let x = part.x+(mv.x.to_i64()>>2)
+        let y = part.y+(mv.y.to_i64()>>2)
         if x < 0 || y < 0 || x+part.w > s.width || y+part.h > s.height { return false }
         let horizontal = h_sx(s,1) == 2 && x&1 != 0
         let vertical = h_sy(s,1) == 2 && y&1 != 0
@@ -135,10 +340,8 @@ priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart,
             half[list] = 1
         } else if vertical {
             if y < 3 || y+part.h+3 > s.height { return false }
-            half[list] = s.width.to_u64()/2
+            half[list] = h_surface_pitch(s,1,decoder.dpb[sh.dpb[list][index]].alternating)
         }
-        let index = mv.index.to_u64()
-        if index >= sh.list[list].len() { return false }
         if sh.weighted {
             let weight = sh.weights[list][index]
             for c in 0u64..h_planes(s) {
@@ -151,40 +354,46 @@ priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart,
     }
     let first = yes(pair[0].index < 0)
     let both = pair[0].index >= 0 && pair[1].index >= 0
+    let alt_a = decoder.dpb[pos[first]].alternating
+    let alt_b = decoder.dpb[pos[1]].alternating
     let a = decoder.dpb[pos[first]].yuv
     let b = decoder.dpb[pos[1]].yuv
     for plane in begin..end {
         let dx = h_sx(s,plane).to_u64()
         let dy = h_sy(s,plane).to_u64()
-        let pitch = s.width.to_u64()/dx
+        let pitch = h_surface_pitch(s,plane,alt_a)
+        let pitch_b = h_surface_pitch(s,plane,alt_b)
         let w = part.w.to_u64()/dx
         let h = part.h.to_u64()/dy
-        let base = h_base(s,plane)
-        let out = base+part.y.to_u64()/dy*pitch+part.x.to_u64()/dx-origin
+        let base = h_surface_base(s,plane,alt_a)
+        let (out,dst_pitch) = h_out_dest(layout,s,plane,part)
         let left = base+sy[first]/dy*pitch+sx[first]/dx
-        let right = base+sy[1]/dy*pitch+sx[1]/dx
+        let right = h_surface_base(s,plane,alt_b)+sy[1]/dy*pitch_b+sx[1]/dx
         for row in 0u64..h {
-            let start = out+row*pitch
+            let start = out+row*dst_pitch
             let i = left+row*pitch
-            let j = right+row*pitch
+            let j = right+row*pitch_b
             if plane != 0 && half[0]+half[1] > 0 {
                 h_chroma_row(mut output,start,w,a,b,i,j,both,half[first],half[1],s.chroma_depth)
+            } else if !both {
+                copy_samples(mut output,start,a,i,w)
             } else {
-                blend_samples(mut output,start,w,a[i..i+w],b[j..j+w],both)
+                blend_samples(mut output,start,w,a[i..i+w],b[j..j+w],true)
             }
         }
     }
     true
 }
 
-priv fn h_compensate(mut output: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice,
-    part: HPart, pair: [HVector;2], begin: u64, end: u64, origin: u64) {
+priv fn h_compensate_at(mut output: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice,
+    part: HPart, pair: [HVector;2], begin: u64, end: u64, layout: HOutLayout) {
     let s = decoder.config.s
-    if h_copy_motion(mut output,decoder,sh,part,pair,begin,end,origin) { return }
+    if h_copy_motion(mut output,decoder,sh,part,pair,begin,end,layout) { return }
     let both = pair[0].index >= 0 && pair[1].index >= 0
     for plane in begin..end {
         let depth = h_depth(s,plane)
         let shift = 14-depth+sh.denom[plane]
+        let (dest,dst_pitch) = h_out_dest(layout,s,plane,part)
         let add = 0i64
         for list in 0u64..2 {
             let mv = pair[list]
@@ -202,12 +411,17 @@ priv fn h_compensate(mut output: [i16], mut prediction: [Sum8], decoder: Hevc, s
                 first: both && list == 0, combine: both && list == 1, weight: gain.to_i32(),
                 offset: offset.to_i32(), shift: shift.to_i32()+yes(both).to_i32()
             }
-            h_interpolate(mut output,mut prediction,s,pic.yuv,part,plane,mv,blend,origin)
+            h_interpolate(mut output,mut prediction,s,pic.yuv,part,plane,mv,blend,dest,dst_pitch,pic.alternating)
         }
     }
 }
 
-priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64, skip: bool, split: bool) -> bool fails { Error } {
+priv fn h_compensate(mut output: [i16], mut prediction: [Sum8], decoder: Hevc, sh: HSlice,
+    part: HPart, pair: [HVector;2], begin: u64, end: u64, origin: u64, alternating: bool = false) {
+    h_compensate_at(mut output,mut prediction,decoder,sh,part,pair,begin,end,HOutLayout { origin, alternating })
+}
+
+priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64, y: i64, log: i64, skip: bool, split: bool, upper: u64 -> Option<HWppEdge>) -> bool fails { Error } {
     let s = decoder.config.s
     let size = 1i64<<log
     let shape = if split { h_shape(mut c,s,log)? } else { 0i64 }
@@ -222,26 +436,34 @@ priv fn h_inter(mut c: Entropy, mut f: HFrame, decoder: Hevc, sh: HSlice, x: i64
             if sh.merge > 1 && bin(mut c,HC_MERGE_IDX)? != 0 { index = 1+h_unary(mut c,sh.merge-2)? }
             let full = decoder.config.p.merge_level > 2 && size == 8
             let source = if full { h_part(x,y,size,0,0) } else { part }
-            pair = h_merge(f,decoder,sh,source,index.to_u64())
+            pair = h_merge(mut c,mut f,decoder,sh,source,index.to_u64(),upper)?
             if part.w+part.h == 12 && pair[0].index >= 0 { pair[1] = HVector {} }
-        } else { pair = h_vectors(mut c,f,decoder,sh,part,(s.ctb-log).to_u64())? }
-        if !h_has_mv(pair) { fail .Video }
-        for list in 0u64..2 { if pair[list].index >= sh.list[list].len().to_i64() { fail .Video } }
-        if f.partitions.is_empty() {
-            h_compensate(mut f.pic.yuv,mut f.prediction,decoder,sh,part,pair,0,h_planes(s),0)
         } else {
-            let row = (part.y>>s.ctb).to_u64()
+            h_wait_right(mut f,mut c,s,part,upper)?
+            pair = h_vectors(mut c,f,decoder,sh,part,(s.ctb-log).to_u64())?
+        }
+        if !h_has_mv(pair) { fail .Video }
+        for list in 0u64..2 { if pair[list].index.to_i64() >= sh.list[list].len().to_i64() { fail .Video } }
+        if f.partitions.is_empty() {
+            let layout = HOutLayout { ox: f.ox, oy: f.oy, bw: f.bw, bh: f.bh, border_y: f.border_y }
+            h_compensate_at(mut f.pic.yuv,mut f.prediction,decoder,sh,part,pair,0,h_planes(s),layout)
+        } else {
+            let row = ((part.y>>s.ctb)-f.row0).to_u64()
             f.partitions[row].push(HMotionBlock {
                 x: part.x.to_u16(), y: part.y.to_u16(), w: part.w.to_u8(), h: part.h.to_u8(), motion: f.vectors.len().to_u32()
             })
         }
-        h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
         let index = f.vectors.len().to_u32()
         f.vectors.push(pair)
-        for row in 0i64..part.h/4 {
-            for col in 0i64..part.w/4 {
-                f.cells[h_cell(s,part.x+col*4,part.y+row*4)].motion = index
-            }
+        if skip { return false }
+        h_mark(mut f,s,part.x,part.y,part.w,part.h,false)
+        let stride = h_cell_stride(f,s)
+        let base = h_cell_at(f,s,part.x,part.y)
+        let rows = (part.h>>2).to_u64()
+        let cols = (part.w>>2).to_u64()
+        for row in 0u64..rows {
+            let at = base+row*stride
+            for col in 0u64..cols { h_set_motion(mut f.cells[at+col],index) }
         }
     }
     !skip && ((!split && merged) || bin(mut c,HC_ROOT)? != 0)

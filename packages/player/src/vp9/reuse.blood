@@ -1,0 +1,75 @@
+namespace player
+
+@overflow(wrap)
+priv fn n9_known(d: Vp9, h: N9Header, mut jobs: [Vec<N9PendingInter>], old: [u32], mut known: [u32]) {
+    let stride = h.cols/2
+    for row in 0u64..jobs.len() {
+        for j in 0u64..jobs[row].len() {
+            let job = jobs[row][j]
+            let c = job.c
+            if c.wl < 2 || c.hl < 2 || c.refs[1] != 0 || c.mv[3][0].x != 0 || c.mv[3][0].y != 0 { continue }
+            let pic = d.pictures[h.references[c.refs[0].to_u64()]]
+            if pic.format.width != h.format.width || pic.format.height != h.format.height || pic.flat.len() != known.len() { continue }
+            let x = job.x.to_u64()/2
+            let y = job.y.to_u64()/2
+            let w = 1u64<<(c.wl.to_u64()-2)
+            let height = 1u64<<(c.hl.to_u64()-2)
+            if x+w > stride || y+height > h.rows/2 { continue }
+            let copy = 0u64
+            let same = false
+            for r in 0u64..height {
+                for col in 0u64..w {
+                    let i = (y+r)*stride+x+col
+                    let tag = pic.flat[i]
+                    if c.skip { known[i] = tag }
+                    if tag == 0 || old.len() != known.len() || old[i] != tag {
+                        copy |= 1u64<<(r*8+col)
+                    } else { same = true }
+                }
+            }
+            if same { jobs[row][j].copy = copy }
+        }
+    }
+}
+
+priv fn n9_reuse(d: Vp9, mut t: N9Tile, mut parts: [N9Tile]) {
+    let h = t.h
+    let f = h.format
+    let old = std.mem.replace(mut t.image.flat,[])
+    if f.sx != 1 || f.sy != 1 || f.depth > 10 || (f.width|f.height)&15 != 0 { return }
+    let known = Vec.filled(h.rows*h.cols/4,0u32)
+    n9_known(d,h,mut t.pending_inter,old,mut known)
+    for i in 0u64..parts.len() { n9_known(d,h,mut parts[i].pending_inter,old,mut known) }
+    t.image.flat = stable_regions(known,h.cols/2)
+}
+
+// A displayed golden picture can remain a reference for many frames. Reuse equal blocks in the display copy.
+priv fn n9_snapshot(pic: N9Picture, mut pool: Vec<VideoBuffer>) -> Vec<i16> needs { std.tasks.Tasks } {
+    let dst = take_wide(mut pool,pic.pixels.len())
+    let w = pic.planes[0].stride
+    let size = pic.planes[1].offset
+    let band_size = w*16
+    if pic.flat.is_empty() || dst.flat.len() != pic.flat.len() || dst.stride != w || size%(4*band_size) != 0 {
+        return copy_reference(pic.pixels,move dst.samples)
+    }
+    let old = dst.flat
+    std.tasks.par_for_chunks_mut<i16>(mut dst.samples,band_size,|i, mut band| {
+        let from = i*band_size
+        let plane = if from < size { 0u64 } else if from < size+size/4 { 1u64 } else { 2u64 }
+        let info = pic.planes[plane]
+        let n = if plane == 0 { 16u64 } else { 8u64 }
+        let row = (from-info.offset)/info.stride
+        for r in 0u64..band.len()/(n*info.stride) {
+            if row+r*n >= info.height { break }
+            let start = (row/n+r)*(w/16)
+            for x in 0u64..w/16 {
+                if pic.flat[start+x] != 0 && pic.flat[start+x] == old[start+x] { continue }
+                for j in 0u64..n {
+                    let at = (r*n+j)*info.stride+x*n
+                    copy_samples(mut band,at,pic.pixels,from+at,n)
+                }
+            }
+        }
+    })
+    move dst.samples
+}

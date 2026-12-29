@@ -38,6 +38,7 @@ priv struct M4Layer {
     inter: [u8;64] = M4_QUANT_INTER
 }
 
+@derive(Copy)
 priv struct M4Header {
     kind: i64
     time: i64
