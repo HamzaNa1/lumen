@@ -308,9 +308,10 @@ priv fn transpose_samples(mut v: [simd<i16,8>;8]) {
     v[7] = std.simd.i16x8.from_array([r0[7],r1[7],r2[7],r3[7],r4[7],r5[7],r6[7],r7[7]])
 }
 
+// A nonnegative DC predictor replaces the pixels normally read from the destination.
 @inline(always)
 @overflow(wrap)
-priv fn inverse_dct8(mut dst: [i16], at: u64, pitch: u64, coeffs: [TransformCoeff], depth: i64, av1: bool) -> bool {
+priv fn inverse_dct8(mut dst: [i16], at: u64, pitch: u64, coeffs: [TransformCoeff], depth: i64, av1: bool, dc: i16 = -1) -> bool {
     let matrix = [0i16;64]
     let magnitude = 0i32
     for e in coeffs {
@@ -318,8 +319,9 @@ priv fn inverse_dct8(mut dst: [i16], at: u64, pitch: u64, coeffs: [TransformCoef
         let i = coeff_index(e)
         matrix[(i&7)*8+(i>>3)] = coeff_level(e).to_i16()
     }
-    // Leave headroom for the butterflies and rounding in both 16-bit passes.
-    if magnitude > 15000 { return false }
+    // A pass adds at most 3 units of rounding to the sum of absolute inputs.
+    // Leave room for eight row errors, one column error and the final rounding bias.
+    if magnitude > 32700 { return false }
     let v = [std.simd.i16x8.splat(0);8]
     for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(matrix,i*8) }
     idct8_lanes(mut v,av1)
@@ -335,7 +337,7 @@ priv fn inverse_dct8(mut dst: [i16], at: u64, pitch: u64, coeffs: [TransformCoef
     let zero = std.simd.i16x8.splat(0)
     for i in 0u64..8 {
         let start = at+i*pitch
-        let pixels = std.simd.i16x8.load_slice(dst,start)
+        let pixels = if dc >= 0 { std.simd.i16x8.splat(dc) } else { std.simd.i16x8.load_slice(dst,start) }
         let sum = pixels+((v[i]+half)>>shift)
         std.simd.i16x8.store_slice(std.simd.i16x8.min(top,std.simd.i16x8.max(zero,sum)),mut dst,start)
     }

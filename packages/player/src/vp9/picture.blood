@@ -244,17 +244,29 @@ priv fn n9_inter_row(d: Vp9, h: N9Header, info: VideoPlane, plane: u64, origin: 
     }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn n9_full_dct8(info: VideoPlane, job: N9PendingTx, lossless: bool) -> bool {
+    job.tx == 1 && job.kind == 0 && job.count > 1 && !lossless &&
+        job.x.to_u64()+8 <= info.stride && job.y.to_u64()+8 <= info.rows
+}
+
 @inline
-priv fn n9_run_tx(mut dst: [i16], info: VideoPlane, origin: u64, h: N9Header, job: N9PendingTx, coeffs: [TransformCoeff], mut coeff: [i64]) {
+priv fn n9_run_tx(mut dst: [i16], info: VideoPlane, origin: u64, h: N9Header, dc: i16,
+    job: N9PendingTx, coeffs: [TransformCoeff], mut coeff: [i64]) {
     let depth = h.format.depth
     let n = 4u64<<job.tx.to_u64()
-    if n == 8 && job.kind == 0 && job.count > 1 && !h.lossless {
+    if n9_full_dct8(info,job,h.lossless) {
         let x = job.x.to_u64()
         let y = job.y.to_u64()
         let at = info.offset+y*info.stride+x-origin
         let start = job.start.to_u64()
-        if x+8 <= info.stride && y+8 <= info.rows &&
-            inverse_dct8(mut dst,at,info.stride,coeffs[start..start+job.nz_len.to_u64()],depth,false) { return }
+        if inverse_dct8(mut dst,at,info.stride,coeffs[start..start+job.nz_len.to_u64()],depth,false,dc) { return }
+    }
+    if dc >= 0 {
+        let at = info.offset+job.y.to_u64()*info.stride+job.x.to_u64()-origin
+        let fill = std.simd.i16x8.splat(dc)
+        for i in 0u64..8 { std.simd.i16x8.store_slice(fill,mut dst,at+i*info.stride) }
     }
     if job.count == 1 && job.kind == 0 && !h.lossless {
         coeff[0] = if job.nz_len > 0 { coeff_level(coeffs[job.start.to_u64()]).to_i64() } else { 0i64 }
@@ -280,11 +292,18 @@ priv fn n9_transform_row(mut dst: [i16], info: VideoPlane, origin: u64, h: N9Hea
         let job = txs[first]
         if job.x.to_u64() >= end { break }
         first += 1
+        let dc = -1i16
         if job.mode != 255 {
             let n = 4u64<<job.tx.to_u64()
-            n9_intra(mut dst,info,job.x.to_u64(),job.y.to_u64(),n,job.left,job.right,job.mode,h.format.depth,origin,prior)
+            let x = job.x.to_u64()
+            let y = job.y.to_u64()
+            if job.mode == 0 && n9_full_dct8(info,job,h.lossless) {
+                let at = info.offset+y*info.stride+x-origin
+                let row = n9_above_row(dst,prior,at,info.stride,x,y != 0)
+                dc = n9_dc(dst,at,info.stride,row,x,8,job.left,y != 0,1i64<<(h.format.depth-1))
+            } else { n9_intra(mut dst,info,x,y,n,job.left,job.right,job.mode,h.format.depth,origin,prior) }
         }
-        if job.count != 0 { n9_run_tx(mut dst,info,origin,h,job,coeffs,mut coeff) }
+        if job.count != 0 { n9_run_tx(mut dst,info,origin,h,dc,job,coeffs,mut coeff) }
     }
 }
 

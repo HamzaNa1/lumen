@@ -94,6 +94,51 @@ test "VP9 preserves 10-bit picture precision, Opus timing and seeks between keyf
     }
 }
 
+test "VP9 DC prediction and 8x8 residuals agree with separate scalar reconstruction at strip boundaries" {
+    let plane = VideoPlane { stride: 24, rows: 16, width: 24, height: 16 }
+    for depth in [8i64,10,12] {
+        let h = N9Header { format: N9Format { depth } }
+        let top = (1i64<<depth)-1
+        for y in [0u64,8] {
+            for x in [0u64,8] {
+                for level in [0i64,-511,3600,-18400,65000] {
+                    let before = Vec.from_fn(384,|i| ((i.to_i64()*167+91)&top).to_i16())
+                    let actual = before.clone()
+                    let expected = before.clone()
+                    let origin = y*plane.stride
+                    let prior: [i16] = if y == 0 { [] } else { before[origin-plane.stride..origin] }
+                    let coeffs: Vec<TransformCoeff> = []
+                    if level != 0 { coeffs.push(transform_coeff(0,level)) }
+                    if level.abs() > 511 { coeffs.push(transform_coeff(34,-level/2)) }
+                    let count = if coeffs.len() == 2 { 64u16 } else { coeffs.len().to_u16() }
+                    let job = N9PendingTx { x: x.to_u16(), y: y.to_u16(), mode: 0, left: x != 0,
+                        tx: 1, kind: 0, count, start: 0, nz_len: coeffs.len().to_u16() }
+                    let first = 0u64
+                    let work = [0i64;1024]
+                    n9_transform_row(mut actual[origin..],plane,origin,h,prior,x+8,[job],coeffs,mut first,mut work)
+                    let sum = 0i64
+                    for i in 0u64..8 {
+                        if x != 0 { sum += before[origin+i*plane.stride+x-1].to_i64() }
+                        if y != 0 { sum += before[origin-plane.stride+x+i].to_i64() }
+                    }
+                    let n = 8*(n9_num(x != 0)+n9_num(y != 0)).to_i64()
+                    let dc = if n == 0 { 1i64<<(depth-1) } else { (sum+n/2)/n }
+                    for row in 0u64..8 {
+                        let at = origin+row*plane.stride+x
+                        std.slice.fill(mut expected[at..at+8],dc.to_i16())
+                    }
+                    if count != 0 {
+                        let dense = [0i64;64]
+                        for c in coeffs { dense[coeff_index(c)] = coeff_level(c).to_i64() }
+                        n9_reconstruct_at(mut expected,plane,0,x,y,mut dense,8,0,count.to_u64(),false,depth)
+                    }
+                    for i in 0u64..actual.len() { assert actual[i] == expected[i] }
+                }
+            }
+        }
+    }
+}
+
 test "VP9 row padding keeps valid 4:4:4 pictures within the decoded sample limit" {
     let h = N9Header {
         format: N9Format { width: 4000, height: 2096, sx: 0, sy: 0 },

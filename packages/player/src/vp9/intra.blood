@@ -13,21 +13,38 @@ priv fn n9_diagonal(edges: [i64], distance: i64, sign: i64) -> i64 {
     n9_mix3(edges[index-1],edges[index],edges[index+1])
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn n9_above_row(pixels: [i16], prior: [i16], at: u64, pitch: u64, x: u64, above: bool) -> [i16] from { pixels, prior } {
+    if !above { prior[0..0] } else if at < pitch { prior } else { pixels[at-pitch-x..at-x] }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn n9_dc(pixels: [i16], at: u64, pitch: u64, row: [i16], x: u64, n: u64, left: bool, above: bool, mid: i64) -> i16 {
+    let sum = 0i64
+    if left { for i in 0u64..n { sum += pixels[at+i*pitch-1].to_i64() } }
+    if above && n == 8 { sum += std.simd.i16x8.reduce_add(std.simd.i16x8.load_slice(row,x)).to_i64() }
+    else if above { for j in 0u64..n { sum += row[x+j].to_i64() } }
+    if n == 8 {
+        if above && left { return ((sum+8)>>4).to_i16() }
+        if above || left { return ((sum+4)>>3).to_i16() }
+        return mid.to_i16()
+    }
+    let count = (n*(n9_num(above)+n9_num(left))).to_i64()
+    if count == 0 { return mid.to_i16() }
+    ((sum+count/2)/count).to_i16()
+}
+
 @overflow(wrap)
 priv fn n9_intra(mut pixels: [i16], plane: VideoPlane, x: u64, y: u64, n: u64, left: bool, right: bool, mode: u8, depth: i64, origin: u64 = 0, prior: [i16] = []) {
     let above = y != 0
     let mid = 1i64<<(depth-1)
     let top = plane.offset+y*plane.stride+x-origin
-    let row: [i16] = if !above { [] } else if top < plane.stride { prior } else { pixels[top-plane.stride-x..top-x] }
+    let row = n9_above_row(pixels,prior,top,plane.stride,x,above)
     if mode <= 2 && x+n <= plane.stride && y+n <= plane.rows {
         let v = mid.to_i16()
-        if mode == 0 {
-            let sum = 0i64
-            if left { for i in 0u64..n { sum += pixels[top+i*plane.stride-1].to_i64() } }
-            if above { for j in 0u64..n { sum += row[x+j].to_i64() } }
-            let count = (n*(n9_num(above)+n9_num(left))).to_i64()
-            if count > 0 { v = ((sum+count/2)/count).to_i16() }
-        }
+        if mode == 0 { v = n9_dc(pixels,top,plane.stride,row,x,n,left,above,mid) }
         let vertical = [0i16;32]
         if mode == 1 && above { for j in 0u64..n { vertical[j] = row[x+j] } }
         if mode == 1 { v -= 1 }
