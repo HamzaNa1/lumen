@@ -95,10 +95,14 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
                 fail service_unavailable("Cannot convert this video track")
             }
         } else {
-            let packet = device_packet(mut device,piece.video,settings.encoder,gpu,piece.pixels())?
-            mux.write(packet.view_of(),piece.pts,piece.index == 0) ?? { fail service_unavailable("Invalid encoded video") }
-            piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+            let pts = piece.pts
+            let key = piece.index == 0
+            submit_device(mut device,piece.video,settings.encoder,gpu,piece.pixels())?
+            let next = piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
                 ?? { fail service_unavailable("Cannot decode this video track") }
+            let packet = receive_device(mut device)?
+            mux.write(packet.view_of(),pts,key) ?? { fail service_unavailable("Invalid encoded video") }
+            next
         }
         if !more { break }
     }

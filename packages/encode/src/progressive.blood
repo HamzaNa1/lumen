@@ -36,7 +36,8 @@ pub struct Progressive {
     priv last_flush: f64 = 0.0
     priv sequence: u32 = 0
     priv pts: u64 = 0
-    priv waiting: bool = false
+    priv prepared: bool = false
+    priv submitted: Option<u64> = .None
     priv done: bool = false
     format: Video = Video { width:0,height:0 }
 }
@@ -75,10 +76,22 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
 
 pub fn Progressive.pixels(p: Progressive) -> [u8] { p.scale.pixels() }
 
+pub fn Progressive.prepare_next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    if p.submitted is .None || p.prepared || cancelled() { fail .Video }
+    // Let the first packet initialize the stream immediately.
+    if p.frame > 0 { read_progressive_group(mut p,1,load,cancelled)? }
+}
+
 pub fn Progressive.accept(mut p: Progressive, packet: [u8]) fails { player.Error } {
-    if !p.waiting { fail .Video }
-    write_picture(mut p,packet,p.pts)?
-    p.waiting = false
+    let .Some(pts) = std.mem.replace(mut p.submitted,.None) else { fail .Video }
+    write_picture(mut p,packet,pts)?
+}
+
+priv fn submit_picture(mut p: Progressive) -> Output {
+    p.prepared = false
+    p.submitted = .Some(p.pts)
+    .Device
 }
 
 priv fn write_picture(mut p: Progressive, packet: [u8], pts: u64) fails { player.Error } {
@@ -121,7 +134,7 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
     p.src.recycle(mut item.frame)
     p.pts = pts
-    if p.settings.video == .Device { p.waiting = true; return }
+    if p.settings.video == .Device { p.prepared = true; return }
     if p.frame > 0 && pipeline(p.format,p.settings.threads) {
         stage_picture(mut p.pictures,mut p.scale.output,pts)
         return
@@ -186,14 +199,15 @@ priv fn read_progressive_group(mut p: Progressive, pending: u64, load: (u64,u64)
     let depth = group_size(p.format)
     for _ in 0u64..16 {
         let n = p.pictures.ready.len()
-        if n == depth || fragment_ready(p,pending+n) { break }
+        if p.prepared || n == depth || fragment_ready(p,pending+n) { break }
         progressive_input(mut p,load,cancelled)?
     }
 }
 
 pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     -> Output needs { std.tasks.Tasks } fails { player.Error } {
-    if p.waiting || cancelled() { fail .Limit }
+    if p.submitted is .Some(_) || cancelled() { fail .Limit }
+    if p.prepared { return submit_picture(mut p) }
     if p.sequence == 0 && (!p.src.video || p.frame > 0) { return initialization(mut p)? }
     if !p.pictures.ready.is_empty() {
         let group = std.mem.replace(mut p.pictures.ready,[])
@@ -212,5 +226,5 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
         return .End
     }
     progressive_input(mut p,load,cancelled)?
-    if p.waiting { .Device } else { .More }
+    if p.prepared { submit_picture(mut p) } else { .More }
 }

@@ -180,12 +180,13 @@ static void copy_coded(uint8_t *dst, const uint8_t *src, size_t size) {
     memcpy(dst, src, size);
 }
 
-static int download(Va *v, uint8_t *out, size_t cap) {
+static int va_receive(VideoDevice *device, uint8_t *out, size_t cap) {
+    Va *v = (Va *)device;
     VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded, 2000000000ULL)
                                  : VA_STATUS_ERROR_UNIMPLEMENTED;
     if (rc == VA_STATUS_ERROR_UNIMPLEMENTED) rc = v->vaSyncSurface(v->dpy, v->surfaces[0]);
     void *data = NULL;
-    if (rc || v->vaMapBuffer(v->dpy, v->coded, &data)) return -1;
+    if (rc || !cap || v->vaMapBuffer(v->dpy, v->coded, &data)) return -1;
     size_t written = 0;
     unsigned count = 0;
     for (VACodedBufferSegment *s = data; s; s = s->next) {
@@ -202,9 +203,8 @@ static int download(Va *v, uint8_t *out, size_t cap) {
     return (int)written;
 }
 
-static int va_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
-                     const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len,
-                     uint8_t *out, size_t cap) {
+static int va_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
+                     const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
     Va *v = (Va *)device;
     const VideoConfig *c = &device->config;
     if (!upload(v, src)) return -1;
@@ -237,7 +237,7 @@ static int va_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
     if (v->vaBeginPicture(v->dpy, v->context, v->surfaces[0])) goto done;
     VAStatus status = v->vaRenderPicture(v->dpy, v->context, p.ids, p.count);
     if (v->vaEndPicture(v->dpy, v->context) || status) goto done;
-    result = download(v, out, cap);
+    result = 0;
     v->previous = pic.CurrPic;
     v->previous.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
 done:
@@ -248,7 +248,7 @@ done:
 VideoDevice *va_open(const VideoConfig *c, const char *path) {
     Va *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
-    v->base = (VideoDevice){ *c, va_encode, va_close };
+    v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close };
     v->config = v->context = v->coded = v->upload.image_id = VA_INVALID_ID;
     v->fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat info;

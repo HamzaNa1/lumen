@@ -1,14 +1,26 @@
 namespace encode
 
-priv fn convert_fixture(data: [u8], settings: Conversion) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+priv fn convert_fixture(data: [u8], settings: Conversion, ahead: bool = true) -> std.bytes.Bytes
+    needs { std.tasks.Tasks } fails { player.Error } {
     let mux = Progressive.open(data.len(),settings,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
     let out = std.bytes.Bytes.new()
+    let device: Option<H264> = .None
     loop {
         match mux.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? {
             .Chunk { bytes } => out.push_bytes(bytes.view_of()),
             .More => continue,
             .End => break,
-            .Device => fail .Unsupported,
+            .Device => {
+                let encoder = std.mem.replace(mut device,.None) ?? H264.new(mux.format,settings.threads)?
+                let packet = encoder.picture(mux.pixels(),|| false)?
+                if ahead {
+                    mux.prepare_next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+                    assert (try mux.next(|_,_| { std.bytes.Bytes.new() },|| false)).is_err()
+                }
+                mux.accept(packet.view_of())?
+                assert (try mux.accept(packet.view_of())).is_err()
+                device = .Some(move encoder)
+            }
         }
     }
     move out
@@ -57,8 +69,10 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
         let bytes = convert_fixture(input,Conversion { video:.None,audio:.Aac,start:18.25 })?
         let movie = player.index(bytes.view_of())?
         assert movie.tracks.len() == 1 && movie.tracks[0].kind == .Audio && (movie.duration-1.76).abs() < 0.02
-        for (video,audio) in [(PictureCodec.Avc,SoundCodec.Aac),(.Vp8,.Opus)] {
-            let result = convert_fixture(input,Conversion {video,audio,start:17.5,threads:2})?
+        for (video,audio) in [(PictureCodec.Avc,SoundCodec.Aac),(.Vp8,.Opus),(.Device,.Aac)] {
+            let settings = Conversion { video,audio,start:17.5,threads:2 }
+            let result = convert_fixture(input,settings)?
+            if video == .Device { assert result.view_of() == convert_fixture(input,settings,false)?.view_of() }
             let film = player.index(result.view_of())?
             let .Some(lane) = film.track_index(.Video,1) else { fail player.Error.Malformed }
             let frames = film.tracks[lane].samples

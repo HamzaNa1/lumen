@@ -17,16 +17,26 @@ uintptr_t lumen_video_open(const VideoConfig *c, int va, const char *device) {
 #endif
 }
 
-int lumen_video_encode(uintptr_t handle, uint32_t frame, const uint8_t *src, size_t bytes,
-                       const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len,
-                       uint8_t *out, size_t cap) {
+int lumen_video_submit(uintptr_t handle, uint32_t frame, const uint8_t *src, size_t bytes,
+                       const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
     VideoDevice *device = (VideoDevice *)handle;
-    if (!device || bytes != device->config.width * device->config.height * 3 / 2 ||
-        !cap || cap > 16777216 || sps_len > 65535 || pps_len > 65535) return -1;
-    return device->encode(device, frame, src, sps, sps_len, pps, pps_len, out, cap);
+    if (!device || device->pending || bytes != device->config.width * device->config.height * 3 / 2 ||
+        sps_len > 65535 || pps_len > 65535) return -1;
+    if (device->submit(device, frame, src, sps, sps_len, pps, pps_len)) return -1;
+    device->pending = 1;
+    return 0;
+}
+
+int lumen_video_receive(uintptr_t handle, uint8_t *out, size_t cap) {
+    VideoDevice *device = (VideoDevice *)handle;
+    if (!device || !device->pending || !cap || cap > 16777216) return -1;
+    device->pending = 0;
+    return device->receive(device, out, cap);
 }
 
 void lumen_video_close(uintptr_t handle) {
     VideoDevice *device = (VideoDevice *)handle;
-    if (device) device->close(device);
+    if (!device) return;
+    if (device->pending) device->receive(device, NULL, 0);
+    device->close(device);
 }

@@ -12,7 +12,7 @@ typedef struct {
     NV_ENCODE_API_FUNCTION_LIST api;
     int initialized;
     NV_ENC_INPUT_PTR input[NV_BUFFERS];
-    NV_ENC_OUTPUT_PTR output[NV_BUFFERS];
+    NV_ENC_OUTPUT_PTR output[NV_BUFFERS], submitted;
 } Nv;
 
 static void nv_close(VideoDevice *device) {
@@ -34,9 +34,8 @@ static void nv_close(VideoDevice *device) {
     free(n);
 }
 
-static int nv_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
-                     const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len,
-                     uint8_t *out, size_t cap) {
+static int nv_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
+                     const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
     (void)sps; (void)sps_len; (void)pps; (void)pps_len;
     Nv *n = (Nv *)device;
     const VideoConfig *c = &device->config;
@@ -59,12 +58,18 @@ static int nv_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
     if (frame % c->gop == 0)
         pic.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
     if (n->api.nvEncEncodePicture(n->session, &pic)) return -1;
-    NV_ENC_LOCK_BITSTREAM data = { .version = NV_ENC_LOCK_BITSTREAM_VER, .outputBitstream = output };
+    n->submitted = output;
+    return 0;
+}
+
+static int nv_receive(VideoDevice *device, uint8_t *out, size_t cap) {
+    Nv *n = (Nv *)device;
+    NV_ENC_LOCK_BITSTREAM data = { .version = NV_ENC_LOCK_BITSTREAM_VER, .outputBitstream = n->submitted };
     if (n->api.nvEncLockBitstream(n->session, &data)) return -1;
     size_t bytes = data.bitstreamSizeInBytes;
-    valid = data.bitstreamBufferPtr && bytes && bytes <= cap;
+    int valid = data.bitstreamBufferPtr && bytes && bytes <= cap;
     if (valid) memcpy(out, data.bitstreamBufferPtr, bytes);
-    if (n->api.nvEncUnlockBitstream(n->session, output) || !valid) return -1;
+    if (n->api.nvEncUnlockBitstream(n->session, n->submitted) || !valid) return -1;
     return (int)bytes;
 }
 
@@ -142,7 +147,7 @@ static int nv_configure(Nv *n) {
 VideoDevice *nv_open(const VideoConfig *c, int ordinal) {
     Nv *n = calloc(1, sizeof(*n));
     if (!n) return NULL;
-    n->base = (VideoDevice){ *c, nv_encode, nv_close };
+    n->base = (VideoDevice){ .config = *c, .submit = nv_submit, .receive = nv_receive, .close = nv_close };
     n->cuda = dlopen("libcuda.so.1", RTLD_NOW | RTLD_LOCAL);
     n->lib = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!n->cuda || !n->lib) goto fail;

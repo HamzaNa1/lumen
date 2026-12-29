@@ -15,7 +15,8 @@ priv struct DeviceConfig {
 
 priv extern service VideoDevices {
     fn open(config: DeviceConfig, va: i32, device: std.ffi.CStr) -> u64 = "lumen_video_open"
-    fn encode(handle: u64, frame: u32, src: [u8], sps: [u8], pps: [u8], mut dst: [u8]) -> i32 = "lumen_video_encode"
+    fn submit(handle: u64, frame: u32, src: [u8], sps: [u8], pps: [u8]) -> i32 = "lumen_video_submit"
+    fn receive(handle: u64, mut dst: [u8]) -> i32 = "lumen_video_receive"
     fn close(handle: u64) = "lumen_video_close"
 }
 
@@ -44,17 +45,30 @@ priv fn open_device(v: encode.Video, backend: str, gpu: str) -> DeviceEncoder ne
     DeviceEncoder { handle,format:v,headers,packet:Vec.filled(cap,0u8) }
 }
 
-priv fn device_frame(mut e: DeviceEncoder, pixels: [u8]) -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+priv fn submit_device(mut device: Option<DeviceEncoder>, format: encode.Video, backend: str, gpu: str, pixels: [u8])
+    needs { VideoDevices } fails { wire.Error } {
+    if device is .None { device = .Some(open_device(format,backend,gpu)?) }
+    let .Some(e) = device else { fail service_unavailable("Hardware encoding failed") }
     if e.position > 4294967295 { fail service_unavailable("Conversion exceeds limits") }
+    if VideoDevices.submit(e.handle,e.position.to_u32(),pixels,e.headers.sps.view_of(),e.headers.pps.view_of()) != 0 {
+        fail service_unavailable("Hardware encoding failed")
+    }
+}
+
+priv fn receive_device(mut device: Option<DeviceEncoder>) -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+    let .Some(e) = std.mem.replace(mut device,.None) else { fail service_unavailable("Hardware encoding failed") }
+    let handle = e.handle
+    errdefer VideoDevices.close(handle)
     let size = e.packet.len()
-    let n = VideoDevices.encode(e.handle,e.position.to_u32(),pixels,e.headers.sps.view_of(),
-        e.headers.pps.view_of(),mut e.packet.items.slice_mut(0,size))
+    let n = VideoDevices.receive(handle,mut e.packet.items.slice_mut(0,size))
     if n <= 0 || n.to_u64() > size { fail service_unavailable("Hardware encoding failed") }
     let key = e.position%e.format.gop == 0
     e.position += 1
-    encode.device_picture(e.format,e.packet.view_of()[0..n.to_u64()],key) ?? {
+    let packet = encode.device_picture(e.format,e.packet.view_of()[0..n.to_u64()],key) ?? {
         fail service_unavailable("Invalid hardware encoder output")
     }
+    device = .Some(move e)
+    packet
 }
 
 test "unavailable hardware fails before streaming without opening arbitrary device paths" {
@@ -64,16 +78,6 @@ test "unavailable hardware fails before streaming without opening arbitrary devi
             assert (try open_device(v,kind,name)).is_err()
         }
     }
-}
-
-priv fn device_packet(mut device: Option<DeviceEncoder>, format: encode.Video, backend: str, gpu: str, pixels: [u8])
-    -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
-    let encoder = std.mem.replace(mut device,.None) ?? open_device(format,backend,gpu)?
-    let handle = encoder.handle
-    errdefer VideoDevices.close(handle)
-    let packet = device_frame(mut encoder,pixels)?
-    device = .Some(move encoder)
-    packet
 }
 
 priv fn test_device(r: net.Request, settings: wire.Transcoding, gpu: str, mut work: MediaWork)
@@ -89,7 +93,8 @@ priv fn test_device(r: net.Request, settings: wire.Transcoding, gpu: str, mut wo
         let device: Option<DeviceEncoder> = .None
         defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
         let sample = encode.encoder_sample(main,|v,pixels| {
-            device_packet(mut device,v,settings.encoder,gpu,pixels) ?? std.bytes.Bytes.new()
+            submit_device(mut device,v,settings.encoder,gpu,pixels) ?? { return std.bytes.Bytes.new() }
+            receive_device(mut device) ?? std.bytes.Bytes.new()
         },|| poll_media(mut work,r)) ?? std.bytes.Bytes.new()
         let ok = !sample.is_empty() && (encode.check_sample(sample,|| poll_media(mut work,r)) ?? false)
         if poll_media(mut work,r) { fail service_unavailable("Encoder test interrupted. Try again.") }

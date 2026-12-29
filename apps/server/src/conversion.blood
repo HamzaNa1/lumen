@@ -168,7 +168,12 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
         match move next {
             .More => continue,
             .Device => {
-                let packet = device_packet(mut device,mux.format,settings.encoder,gpu,mux.pixels())?
+                submit_device(mut device,mux.format,settings.encoder,gpu,mux.pixels())?
+                mux.prepare_next(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+                    if work.revoked { fail wire.missing() }
+                    fail service_unavailable("Cannot convert the selected media tracks")
+                }
+                let packet = receive_device(mut device)?
                 mux.accept(packet.view_of()) ?? { fail service_unavailable("Invalid hardware encoder output") }
             }
             .Chunk { bytes } => {

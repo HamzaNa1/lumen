@@ -13,9 +13,11 @@ typedef struct VideoDevice VideoDevice;
 
 struct VideoDevice {
     VideoConfig config;
-    int (*encode)(VideoDevice *, uint32_t, const uint8_t *, const uint8_t *, size_t,
-                  const uint8_t *, size_t, uint8_t *, size_t);
+    int (*submit)(VideoDevice *, uint32_t, const uint8_t *, const uint8_t *, size_t,
+                  const uint8_t *, size_t);
+    int (*receive)(VideoDevice *, uint8_t *, size_t);
     void (*close)(VideoDevice *);
+    int pending;
 };
 
 VideoDevice *va_open(const VideoConfig *, const char *);
