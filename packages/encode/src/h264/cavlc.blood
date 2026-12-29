@@ -1,0 +1,150 @@
+namespace encode
+
+priv struct Cavlc {
+    codes: Vec<Codeword>
+    intra_map: [u8;48] = [0;48]
+    inter_map: [u8;48] = [0;48]
+}
+
+priv fn cavlc_tables() -> Cavlc {
+    let c = Cavlc { codes:Vec.filled(player.CAVLC_TREE.len(),Codeword {}) }
+    for roots in [player.TOKEN[..],player.ZEROS[..],player.DC_ZEROS[..],player.RUN[..]] {
+        for root in roots { reverse_tree(mut c.codes,player.CAVLC_TREE,root,root,Codeword {}) }
+    }
+    for i in 0u64..48 {
+        c.intra_map[player.AVC_INTRA_PATTERN[i]] = i.to_u8()
+        c.inter_map[player.AVC_INTER_PATTERN[i]] = i.to_u8()
+    }
+    c
+}
+
+@inline(always)
+priv fn symbol(mut b: Writer, c: Cavlc, root: u64, index: u64) {
+    let code = c.codes[root+index]
+    put(mut b,code.len,code.bits)
+}
+
+priv fn level_code(mut b: Writer, v: i16, suffix: u64, first: bool) {
+    let mag = v.to_i64().unsigned_abs()
+    let code = (mag-1)*2+if v < 0 { 1u64 } else { 0u64 }
+    if first { code -= 2 }
+    let prefix = code>>suffix
+    if prefix < 14 || (suffix > 0 && prefix == 14) {
+        put(mut b,prefix+1+suffix,(1u64<<suffix)|(code&((1u64<<suffix)-1)))
+    } else if suffix == 0 && code < 30 {
+        put(mut b,19,16+code-14)
+    } else {
+        code -= if suffix == 0 { 30u64 } else { 15u64<<suffix }
+        prefix = 15
+        while code >= 1u64<<(prefix-3) { code -= 1u64<<(prefix-3); prefix += 1 }
+        put(mut b,2*prefix-2,(1u64<<(prefix-3))|code)
+    }
+}
+
+priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16], count: u64, nc: u64) {
+    let pos = [0u64;16]
+    let trailer = 0u64
+    let signs = 0u64
+    if count > 0 {
+        let found = 0u64
+        let i = coeff.len()
+        while found < count && i > 0 {
+            i -= 1
+            let v = coeff[i]
+            if v == 0 { continue }
+            if trailer < 3 && trailer == found && (v == 1 || v == -1) {
+                signs = signs*2+if v < 0 { 1u64 } else { 0u64 }
+                trailer += 1
+            }
+            pos[found] = i
+            found += 1
+        }
+    }
+    let dc = coeff.len() == 4
+    let token = 4*count+trailer
+    if !dc && nc >= 8 { put(mut b,6,if count == 0 {3} else {token-4}) }
+    else {
+        let table = if dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
+        symbol(mut b,c,player.TOKEN[table],token)
+    }
+    if count == 0 { return }
+    if trailer > 0 { put(mut b,trailer,signs) }
+    let suffix = if count > 10 && trailer < 3 { 1u64 } else { 0u64 }
+    for i in trailer..count {
+        let v = coeff[pos[i]]
+        level_code(mut b,v,suffix,i == trailer && trailer < 3)
+        if suffix == 0 { suffix = 1 }
+        if suffix < 6 && v.to_i64().unsigned_abs() > 3u64<<(suffix-1) { suffix += 1 }
+    }
+    if count == coeff.len() { return }
+    let zeros = pos[0]+1-count
+    symbol(mut b,c,if dc { player.DC_ZEROS[count-1] } else { player.ZEROS[count-1] },zeros)
+    for i in 1u64..count {
+        if zeros == 0 { break }
+        let run = pos[i-1]-pos[i]-1
+        symbol(mut b,c,player.RUN[std.num.min(7u64,zeros)-1],run)
+        zeros -= run
+    }
+}
+
+@inline(always)
+priv fn vlc_context(mb: Coded, left: Coded, top: Coded, i: u64) -> u64 {
+    let (a,t,has_a,has_t) = neighbors(mb,left,top,i)
+    if has_a && has_t { ((a+t+1)>>1).to_u64() } else if has_a { a.to_u64() } else if has_t { t.to_u64() } else { 0u64 }
+}
+
+priv fn vlc_residual(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded, r: Residual) {
+    let first = if mb.kind == INTRA16 { 1u64 } else { 0u64 }
+    if first != 0 { vlc_block(mut b,c,r.dc[0],mb.dc[0].to_u64(),vlc_context(mb,left,top,0)) }
+    for g in 0u64..4 {
+        if (mb.pattern>>g.to_u8())&1 == 0 { continue }
+        for j in g*4..g*4+4 {
+            let i = player.BLOCK_ORDER[j].to_u64()
+            vlc_block(mut b,c,r.ac[i][first..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i))
+        }
+    }
+    if mb.pattern >= 16 {
+        for k in 1u64..3 { vlc_block(mut b,c,r.dc[k][..4],mb.dc[k].to_u64(),0) }
+    }
+    if mb.pattern >= 32 {
+        for i in 16u64..24 {
+            vlc_block(mut b,c,r.ac[i][1..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i))
+        }
+    }
+}
+
+priv fn vlc_macroblock(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded,
+    r: Residual, key: bool, delta: i64) {
+    if intra(mb) {
+        let kind = if mb.kind == INTRA4 { 0u64 } else {
+            1+mb.luma.to_u64()+4*(mb.pattern>>4).to_u64()+if mb.pattern&15 != 0 {12u64} else {0u64}
+        }
+        ue(mut b,kind+if key {0u64} else {5u64})
+        if mb.kind == INTRA4 {
+            for id in player.BLOCK_ORDER {
+                let i = id.to_u64()
+                let predicted = mode_prediction(mb,left,top,i)
+                let value = mb.modes[i]
+                if value == predicted { flag(mut b,true) }
+                else { put(mut b,4,(if value < predicted {value} else {value-1}).to_u64()) }
+            }
+        }
+        ue(mut b,mb.chroma.to_u64())
+    } else {
+        ue(mut b,mb.kind.to_u64())
+        if mb.kind == P8 { put(mut b,4,15) }
+        for i in 0u64..part_count(mb.kind) {
+            let v = mb.delta[part_index(mb.kind,i)]
+            se(mut b,v.x.to_i64())
+            se(mut b,v.y.to_i64())
+        }
+    }
+    if mb.kind != INTRA16 {
+        let id = if intra(mb) { c.intra_map[mb.pattern] } else { c.inter_map[mb.pattern] }
+        ue(mut b,id.to_u64())
+    }
+    if mb.pattern > 0 || mb.kind == INTRA16 {
+        se(mut b,delta)
+        vlc_residual(mut b,c,mb,left,top,r)
+    }
+}

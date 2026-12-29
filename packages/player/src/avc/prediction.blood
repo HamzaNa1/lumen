@@ -1,0 +1,35 @@
+namespace player
+
+// Encoder and decoder must predict the same samples, including edge extension,
+// subpixel rounding and in-loop filtering. These entry points cover 8-bit 4:2:0.
+pub fn avc_inter_block(src: [i16], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,
+    dx: i16, dy: i16, chroma: bool, mut out: [i16]) {
+    if stride > 8192 || height > 8192 || stride*height > src.len() ||
+        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < 256 ||
+        (w != 8 && w != 16 && !(chroma && w == 4)) || h > 16 || (chroma && w > 8) { return }
+    let b = AvcBlock { stride,height,x,y,w,h,origin:0 }
+    let offset = avc_sample_block(src,Motion { x:dx,y:dy,index:0 },b,8,chroma,mut out)
+    if offset == 0 { return }
+    for j in 0u64..h { copy_samples(mut out,j*w,src,offset-1+j*stride,w) }
+}
+
+pub fn avc_intra_block(src: [i16], stride: u64, x: u64, y: u64, size: u64, right: bool,
+    chroma: bool, mode: u8, mut out: [i16]) -> bool {
+    if (size != 16 && size != 8 && size != 4) || out.len() < size*size || stride < size ||
+        x > stride-size || src.len()/stride < size || y > src.len()/stride-size { return false }
+    let e = edges(src,y*stride+x,stride,size,size,x != 0,y != 0,x != 0 && y != 0,
+        right && x+2*size <= stride,false,8)
+    (try predict_intra(mut out,0,size,e,size,size,mode,chroma,size > 4,[],0,size,false,AVC_EMPTY_RES)).is_ok()
+}
+
+pub fn avc_loop_edge(mut pixels: [i16], x: u64, y: u64, stride: u64, vertical: bool, strength: [u8;4], chroma: bool, qp: i64) {
+    if qp < 16 || qp > 51 { return }
+    let n = if chroma { 2u64 } else { 4u64 }
+    let across = if vertical { 1u64 } else { stride }
+    let along = if vertical { stride } else { 1u64 }
+    if stride == 0 || x >= stride || y >= pixels.len()/stride { return }
+    let at = y*stride+x
+    if at < 4*across || at+3*across+(n*4-1)*along >= pixels.len() { return }
+    let i = (qp-16).to_u64()
+    avc_filter_edge(mut pixels,at,across,along,n,AvcLimit { alpha:i,beta:BETA[i] },strength,chroma,8)
+}

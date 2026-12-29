@@ -1,0 +1,83 @@
+namespace encode
+
+priv const P16: u8 = 0
+priv const P16X8: u8 = 1
+priv const P8X16: u8 = 2
+priv const P8: u8 = 3
+priv const INTRA4: u8 = 4
+priv const INTRA16: u8 = 5
+priv const SKIP: u8 = 6
+
+@derive(Copy,Eq)
+priv struct Vector {
+    x: i16 = 0
+    y: i16 = 0
+}
+
+@derive(Copy)
+priv struct Coded {
+    valid: bool = false
+    kind: u8 = SKIP
+    qp: i64 = 26
+    pattern: u8 = 0
+    dc: [u8;3] = [0;3]
+    counts: [u8;24] = [0;24]
+    luma: u8 = 2
+    chroma: u8 = 0
+    modes: [u8;16] = [2;16]
+    motion: [Vector;4] = [Vector {};4]
+    delta: [Vector;4] = [Vector {};4]
+}
+
+@inline(always)
+priv fn intra(mb: Coded) -> bool { mb.kind == INTRA4 || mb.kind == INTRA16 }
+
+priv struct Residual {
+    dc: [[i16;16];3] = [[0;16];3]
+    ac: [[i16;16];24] = [[0;16];24]
+}
+
+@inline(always)
+priv fn mode_prediction(mb: Coded, left: Coded, top: Coded, i: u64) -> u8 {
+    if (i%4 == 0 && !left.valid) || (i < 4 && !top.valid) { return 2 }
+    let a = if i%4 == 0 { left.modes[i+3] } else { mb.modes[i-1] }
+    let b = if i < 4 { top.modes[i+12] } else { mb.modes[i-4] }
+    std.num.min(a,b)
+}
+
+@inline(always)
+priv fn neighbors(mb: Coded, left: Coded, top: Coded, i: u64) -> (u8,u8,bool,bool) {
+    let edge = if i < 16 { 4u64 } else { 2u64 }
+    let x = i%edge
+    let y = if i < 16 { i/4 } else { (i/2)%2 }
+    let a = if x == 0 { left.counts[i+edge-1] } else { mb.counts[i-1] }
+    let b = if y == 0 { top.counts[i+edge*(edge-1)] } else { mb.counts[i-edge] }
+    (a,b,x > 0 || left.valid,y > 0 || top.valid)
+}
+
+@inline(always)
+priv fn part_count(kind: u8) -> u64 { if kind == P16 { 1u64 } else if kind == P8 { 4u64 } else { 2u64 } }
+
+@inline(always)
+priv fn part_index(kind: u8, i: u64) -> u64 { if kind == P16X8 { i*2 } else { i } }
+
+priv fn start_slice(mut b: Writer, first: u64, frame: u64, gop: u64, qp: i64, cabac: bool) {
+    let pos = frame%gop
+    let key = pos == 0
+    ue(mut b,first)
+    ue(mut b,if key { 7 } else { 5 })
+    ue(mut b,0)
+    put(mut b,8,pos&255)
+    if key { ue(mut b,(frame/gop)&1) }
+    put(mut b,8,(pos*2)&255)
+    if key { put(mut b,2,0) }
+    else {
+        put(mut b,3,0)
+        if cabac { ue(mut b,0) }
+    }
+    se(mut b,qp-26)
+    ue(mut b,2)
+    se(mut b,0)
+    se(mut b,0)
+    if cabac { while b.used != 0 { flag(mut b,true) } }
+}

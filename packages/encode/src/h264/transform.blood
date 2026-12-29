@@ -1,0 +1,237 @@
+namespace encode
+
+priv const MULTIPLIERS: [[i32;3];6] = [
+    [13107,8066,5243],[11916,7490,4660],[10082,6554,4194],
+    [9362,5825,3647],[8192,5243,3355],[7282,4559,2893]
+]
+
+@derive(Copy)
+priv struct Quantizer {
+    factors: [i32;3]
+    inverse: [i32;3]
+    shift: i32
+    bias: i32
+}
+
+priv fn quantizer(qp: i64, is_intra: bool) -> Quantizer {
+    let m = (qp%6).to_u64()
+    let shift = (qp/6).to_i32()
+    let inv = [0i32;3]
+    for i in 0u64..3 { inv[i] = player.Q4[m][i].to_i32()<<shift }
+    Quantizer { factors:MULTIPLIERS[m],inverse:inv,shift:15+shift,
+        bias:(1i32<<(15+shift))/(if is_intra {3i32} else {6i32}) }
+}
+
+@inline(always)
+priv fn transpose4(rows: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
+    let a = std.simd.i32x4.to_array(rows[0])
+    let b = std.simd.i32x4.to_array(rows[1])
+    let c = std.simd.i32x4.to_array(rows[2])
+    let d = std.simd.i32x4.to_array(rows[3])
+    [std.simd.i32x4.from_array([a[0],b[0],c[0],d[0]]),
+     std.simd.i32x4.from_array([a[1],b[1],c[1],d[1]]),
+     std.simd.i32x4.from_array([a[2],b[2],c[2],d[2]]),
+     std.simd.i32x4.from_array([a[3],b[3],c[3],d[3]])]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn integer_dct(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
+    let a = x[0]+x[3]
+    let b = x[1]+x[2]
+    let c = x[1]-x[2]
+    let d = x[0]-x[3]
+    [a+b,d+d+c,a-b,d-c-c]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn integer_idct(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
+    let a = x[0]+x[2]
+    let b = x[0]-x[2]
+    let c = (x[1]>>std.simd.i32x4.splat(1))-x[3]
+    let d = x[1]+(x[3]>>std.simd.i32x4.splat(1))
+    [a+d,b+c,b-c,a-d]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn hadamard(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
+    let a = x[0]+x[2]
+    let b = x[0]-x[2]
+    let c = x[1]-x[3]
+    let d = x[1]+x[3]
+    [a+d,b+c,b-c,a-d]
+}
+
+@inline(always)
+priv fn rows4(m: [i32;16]) -> [simd<i32,4>;4] {
+    [std.simd.i32x4.load_slice(m,0),std.simd.i32x4.load_slice(m,4),
+     std.simd.i32x4.load_slice(m,8),std.simd.i32x4.load_slice(m,12)]
+}
+
+@inline(always)
+priv fn square4(rows: [simd<i32,4>;4]) -> [i32;16] {
+    let m = [0i32;16]
+    for i in 0u64..4 { std.simd.i32x4.store_slice(rows[i],mut m,i*4) }
+    m
+}
+
+@inline(always)
+priv fn row4(data: [i16], at: u64) -> simd<i32,4> {
+    std.simd.i32x4.from_array([data[at].to_i32(),data[at+1].to_i32(),data[at+2].to_i32(),data[at+3].to_i32()])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn error4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u64, step: u64) -> [simd<i32,4>;4] {
+    [row4(original,at)-row4(prediction,base),
+     row4(original,at+pitch)-row4(prediction,base+step),
+     row4(original,at+2*pitch)-row4(prediction,base+2*step),
+     row4(original,at+3*pitch)-row4(prediction,base+3*step)]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn satd4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u64, step: u64) -> u64 {
+    let delta = error4(original,at,pitch,prediction,base,step)
+    let t = hadamard(transpose4(hadamard(delta)))
+    let sum = std.simd.i32x4.splat(0)
+    for v in t { sum += std.simd.i32x4.max(v,std.simd.i32x4.splat(0)-v) }
+    (std.simd.i32x4.reduce_add(sum).to_u64()+1)/2
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn quant(q: Quantizer, value: i32, index: u64, dc: bool) -> i16 {
+    let abs = if value < 0 { -value } else { value }
+    let val = if dc { (abs*q.factors[index]+q.bias*2)>>(q.shift+1) }
+        else { (abs*q.factors[index]+q.bias)>>q.shift }
+    (if value < 0 { -val } else { val }).to_i16()
+}
+
+@overflow(wrap)
+priv fn transform4(original: [i16], pred: [i16], at: u64, stride: u64, q: Quantizer,
+    separate: bool, mut coded: [i16;16], mut dc: i32) -> u8 {
+    let delta = error4(original,at,stride,pred,at,stride)
+    let m = square4(integer_dct(transpose4(integer_dct(transpose4(delta)))))
+    dc = m[0]
+    let start = if separate { 1u64 } else { 0u64 }
+    let count = 0u8
+    for i in start..16 {
+        let j = player.SCAN4[i].to_u64()
+        let x = quant(q,m[j],(j&1)+((j>>2)&1),false)
+        coded[i] = x
+        if x != 0 { count += 1 }
+    }
+    count
+}
+
+@inline
+@overflow(wrap)
+priv fn hadamard2(m: [i32;16]) -> [i32;16] {
+    let out = [0i32;16]
+    let a = m[0]+m[1]
+    let b = m[0]-m[1]
+    let c = m[2]+m[3]
+    let d = m[2]-m[3]
+    out[0] = a+c
+    out[1] = b+d
+    out[2] = a-c
+    out[3] = b-d
+    out
+}
+
+@overflow(wrap)
+priv fn dc_transform(mut dc: [i32;16], q: Quantizer, luma: bool, mut coded: [i16;16]) -> u8 {
+    let t = if luma { square4(hadamard(transpose4(hadamard(transpose4(rows4(dc)))))) } else { hadamard2(dc) }
+    let count = 0u8
+    let n = if luma { 16u64 } else { 4u64 }
+    for i in 0u64..n {
+        let j = if luma { player.SCAN4[i].to_u64() } else { i }
+        let v = quant(q,if luma { (t[j]+1)>>1 } else { t[j] },0,true)
+        coded[i] = v
+        t[j] = v.to_i32()
+        if v != 0 { count += 1 }
+    }
+    if luma {
+        dc = square4(hadamard(transpose4(hadamard(transpose4(rows4(t))))))
+        for i in 0u64..16 { dc[i] = (dc[i]*q.inverse[0]+2)>>2 }
+    } else {
+        dc = hadamard2(t)
+        for i in 0u64..4 { dc[i] = (dc[i]*q.inverse[0])>>1 }
+    }
+    count
+}
+
+@overflow(wrap)
+priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [i16;16], separate: bool, dc: i32, count: u8) {
+    let m = [0i32;16]
+    m[0] = if separate { dc } else { coeff[0].to_i32()*q.inverse[0] }
+    if count == 0 || (!separate && count == 1 && coeff[0] != 0) {
+        let value = (m[0]+32)>>6
+        if value == 0 { return }
+        for y in 0u64..4 {
+            let k = at+y*stride
+            for x in k..k+4 { pixels[x] = std.num.clamp(pixels[x].to_i32()+value,0i32,255i32).to_i16() }
+        }
+        return
+    }
+    for i in 1u64..16 {
+        let j = player.SCAN4[i].to_u64()
+        m[j] = coeff[i].to_i32()*q.inverse[(j&1)+((j>>2)&1)]
+    }
+    let v = integer_idct(transpose4(integer_idct(transpose4(rows4(m)))))
+    for y in 0u64..4 {
+        let k = at+y*stride
+        let r = (v[y]+std.simd.i32x4.splat(32))>>std.simd.i32x4.splat(6)
+        let line = std.simd.i32x4.to_array(std.simd.i32x4.clamp(r+row4(pixels,k),0,255))
+        for x in 0u64..4 { pixels[k+x] = line[x].to_i16() }
+    }
+}
+
+priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u64, mut mb: Coded, mut r: Residual) {
+    let y = plane == 0
+    let n = if y { 16u64 } else { 8u64 }
+    let blocks = if y { 16u64 } else { 4u64 }
+    let base = if y { 0u64 } else { 12+4*plane }
+    let separate = !y || mb.kind == INTRA16
+    let dc = [0i32;16]
+    for i in 0u64..blocks {
+        let at = (i%(n/4))*4+(i/(n/4))*4*n
+        let index = base+i
+        let count = transform4(original,pred,at,n,q,separate,mut r.ac[index],mut dc[i])
+        mb.counts[index] = count
+        if count == 0 { continue }
+        if !y { mb.pattern = (mb.pattern&15)|32 }
+        else if separate { mb.pattern |= 15 }
+        else { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
+    }
+    if separate {
+        mb.dc[plane] = dc_transform(mut dc,q,y,mut r.dc[plane])
+        if !y && mb.dc[plane] != 0 && mb.pattern < 16 { mb.pattern |= 16 }
+    }
+    for i in 0u64..blocks {
+        let at = (i%(n/4))*4+(i/(n/4))*4*n
+        restore4(mut pred,at,n,q,r.ac[base+i],separate,dc[i],mb.counts[base+i])
+    }
+}
+
+test "AVC 4x4 residuals and both DC transforms invert at the decoder scale" {
+    let original = [0i16;256]
+    for i in 0u64..256 { original[i] = (i*37%212+16).to_i16() }
+    for p in 0u64..3 {
+        for kind in [P16,INTRA16] {
+            let pred = [128i16;256]
+            let mb = Coded { kind }
+            let r = Residual {}
+            residual_plane(original,mut pred,quantizer(12,intra(mb)),p,mut mb,mut r)
+            let n = if p == 0 { 256u64 } else { 64u64 }
+            for i in 0u64..n { assert (pred[i].to_i64()-original[i].to_i64()).abs() <= 6 }
+        }
+    }
+    let tables = cavlc_tables()
+    let b = Writer {}
+    vlc_block(mut b,tables,[0i16;16],0,0)
+    assert b.used == 1 && b.word == 1
+}

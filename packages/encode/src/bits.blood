@@ -39,3 +39,19 @@ priv fn align(mut b: Writer) {
 }
 
 priv fn trailing(mut b: Writer) { flag(mut b,true); align(mut b) }
+
+@derive(Copy)
+priv struct Codeword {
+    bits: u64 = 0
+    len: u64 = 0
+}
+
+priv fn reverse_tree(mut codes: [Codeword], tree: [i16], root: u64, node: u64, prefix: Codeword) {
+    for branch in 0u64..2 {
+        let v = tree[node+branch].to_i64()
+        let next = Codeword { len:prefix.len+1,bits:prefix.bits*2+branch }
+        if v == -32768 { continue }
+        if v < 0 { codes[root+(-1-v).to_u64()] = next }
+        else { reverse_tree(mut codes,tree,root,v.to_u64(),next) }
+    }
+}

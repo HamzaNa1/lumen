@@ -1,0 +1,133 @@
+namespace encode
+
+priv struct AvcBand {
+    start: u64
+    cols: u64
+    rows: u64
+    blocks: Vec<Coded>
+    recon: Vec<i16>
+    writer: Writer = Writer {}
+    row: u64 = 0
+    run: u64 = 0
+    qp: i64 = 0
+    initial: i64 = 0
+    target: i64 = 0
+    budget: u64 = 0
+}
+
+priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst: [i16]) {
+    for row in 0u64..n {
+        let start = std.num.min(y+row,h-1)*w
+        if n == 16 && x+16 <= w {
+            let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,start+x))
+            std.simd.i16x16.store_slice(v,mut dst,row*16)
+        } else {
+            for j in 0u64..n { dst[row*n+j] = src[start+std.num.min(x+j,w-1)].to_i16() }
+        }
+    }
+}
+
+priv fn read_mb(v: Video, src: [u8], x: u64, y: u64) -> [i16;384] {
+    let n = v.width*v.height
+    let out = [0i16;384]
+    gather_plane(src,v.width,v.height,x,y,16,mut out[..256])
+    gather_plane(src[n..],v.width/2,v.height/2,x/2,y/2,8,mut out[256..320])
+    gather_plane(src[n+n/4..],v.width/2,v.height/2,x/2,y/2,8,mut out[320..])
+    out
+}
+
+priv fn save_prediction(mut dst: [i16], stride: u64, x: u64, y: u64, size: u64, src: [i16]) {
+    for row in 0u64..size {
+        let at = (y+row)*stride+x
+        if size == 16 {
+            std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(src,row*16),mut dst,at)
+        } else {
+            std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,row*8),mut dst,at)
+        }
+    }
+}
+
+priv fn surround(blocks: [Coded], i: u64, col: u64, cols: u64) -> Surround {
+    Surround {
+        left:if col != 0 { blocks[i-1] } else { Coded {} },
+        top:if i >= cols { blocks[i-cols] } else { Coded {} },
+        corner:if col != 0 && i >= cols { blocks[i-cols-1] } else { Coded {} },
+        right:if col+1 < cols && i >= cols { blocks[i-cols+1] } else { Coded {} }
+    }
+}
+
+@derive(Copy)
+priv struct AvcInput {
+    video: Video
+    pixels: [u8]
+    ref: Reference
+    key: bool
+}
+
+priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u64,
+    neighbors: Surround, lambda: u64, mut r: Residual) -> Coded {
+    let pred = [0i16;384]
+    let w = s.cols*16
+    let n = w*s.rows*16
+    let mb = Coded { valid:true,kind:INTRA16,qp:s.target }
+    let inter = if src.key { 1000000u64 } else {
+        choose_motion(original,src.ref,x,y+16*s.start,neighbors,lambda,mut mb)
+    }
+    if src.key || inter > 1024+lambda*300 {
+        let mode = 2u8
+        let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut pred)
+        if src.key || spatial+20*lambda < inter {
+            mb = Coded { valid:true,kind:if spatial > 384+96*lambda { INTRA4 } else { INTRA16 },qp:s.target,luma:mode }
+            choose_chroma(original[256..],s.recon[n..],w/2,x/2,y/2,mut mb,mut pred[256..])
+        }
+    }
+    if !intra(mb) { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
+    let q = quantizer(mb.qp,intra(mb))
+    if mb.kind == INTRA4 {
+        intra_small(original,mut s.recon,w,x,y,neighbors,lambda,q,mut mb,mut r)
+    } else {
+        residual_plane(original,mut pred[..256],q,0,mut mb,mut r)
+        save_prediction(mut s.recon,w,x,y,16,pred)
+    }
+    let uv = quantizer(player.chroma_qp(mb.qp),intra(mb))
+    for k in 0u64..2 {
+        let at = 256+k*64
+        residual_plane(original[at..at+64],mut pred[at..at+64],uv,k+1,mut mb,mut r)
+        save_prediction(mut s.recon.slice_mut(n+k*n/4,n+(k+1)*n/4),w/2,x/2,y/2,8,pred[at..at+64])
+    }
+    if mb.kind == P16 && mb.pattern == 0 && mb.motion[0] == predict_motion(neighbors,Coded {},0) {
+        mb.kind = SKIP
+        mb.delta = [Vector {};4]
+    }
+    if mb.pattern == 0 && mb.kind != INTRA16 { mb.qp = s.qp }
+    mb
+}
+
+priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
+    if s.row >= s.rows { return }
+    let lambda = std.num.max(1u64,(0.85*((s.target.to_f64()-12.0)/6.0).exp2()).round().to_u64())
+    for col in 0u64..s.cols {
+        let i = s.row*s.cols+col
+        let original = read_mb(src.video,src.pixels,col*16,(s.row+s.start)*16)
+        let neighbors = surround(s.blocks,i,col,s.cols)
+        let r = Residual {}
+        let mb = predict_mb(src,original,mut s,col*16,s.row*16,neighbors,lambda,mut r)
+        if mb.kind == SKIP { s.run += 1 }
+        else {
+            if !src.key { ue(mut s.writer,s.run); s.run = 0 }
+            vlc_macroblock(mut s.writer,tables,mb,neighbors.left,neighbors.top,r,src.key,mb.qp-s.qp)
+        }
+        s.qp = mb.qp
+        s.blocks[i] = mb
+    }
+    s.row += 1
+    let used = bit_count(s.writer)*s.rows
+    let budget = s.budget*s.row
+    if used > budget*5/4 { s.target = std.num.min(51i64,std.num.min(s.initial+6,s.target+1)) }
+    else if used < budget*3/4 { s.target = std.num.max(s.initial-2,s.target-1) }
+    if s.row == s.rows {
+        if s.run > 0 { ue(mut s.writer,s.run) }
+        trailing(mut s.writer)
+        filter_band(mut s.recon,s.blocks,s.cols,s.rows)
+    }
+}

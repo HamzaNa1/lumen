@@ -1,0 +1,46 @@
+namespace encode
+
+@inline(always)
+priv fn quadrant(i: u64) -> u64 { (i/2)&1 | ((i/8)*2) }
+
+priv fn edge_strength(a: Coded, b: Coded, vertical: bool, k: u64) -> [u8;4] {
+    if intra(a) || intra(b) { return if k == 0 { [4u8;4] } else { [3u8;4] } }
+    let result = [0u8;4]
+    for i in 0u64..4 {
+        let current = if vertical { i*4+k } else { k*4+i }
+        let prev = if vertical { i*4+(k+3)%4 } else { ((k+3)%4)*4+i }
+        if b.counts[current] != 0 || a.counts[prev] != 0 { result[i] = 2; continue }
+        if k&1 != 0 { continue }
+        let v = b.motion[quadrant(current)]
+        let u = a.motion[quadrant(prev)]
+        if (v.x-u.x).to_i64().abs() >= 4 || (v.y-u.y).to_i64().abs() >= 4 { result[i] = 1 }
+    }
+    result
+}
+
+priv fn filter_band(mut recon: [i16], blocks: [Coded], cols: u64, rows: u64) {
+    let width = cols*16
+    let size = width*rows*16
+    for j in 0u64..rows {
+        for i in 0u64..cols {
+            let index = j*cols+i
+            let b = blocks[index]
+            for vertical in [true,false] {
+                let first = if (vertical && i == 0) || (!vertical && j == 0) { 1u64 } else { 0u64 }
+                for k in first..4 {
+                    let a = if k > 0 { b } else if vertical { blocks[index-1] } else { blocks[index-cols] }
+                    let strength = edge_strength(a,b,vertical,k)
+                    if strength[0]|strength[1]|strength[2]|strength[3] == 0 { continue }
+                    let x = i*16+if vertical {4*k} else {0u64}
+                    let y = j*16+if vertical {0u64} else {4*k}
+                    let qp = (a.qp+b.qp+1)/2
+                    player.avc_loop_edge(mut recon[..size],x,y,width,vertical,strength,false,qp)
+                    if k&1 != 0 { continue }
+                    let chroma = (player.chroma_qp(a.qp)+player.chroma_qp(b.qp)+1)/2
+                    player.avc_loop_edge(mut recon[size..size+size/4],x/2,y/2,width/2,vertical,strength,true,chroma)
+                    player.avc_loop_edge(mut recon[size+size/4..],x/2,y/2,width/2,vertical,strength,true,chroma)
+                }
+            }
+        }
+    }
+}
