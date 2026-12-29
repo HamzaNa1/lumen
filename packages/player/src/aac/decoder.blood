@@ -194,3 +194,17 @@ priv fn aac_block(mut dec: Aac, packet: [u8], headers: bool) -> Audio fails { Er
     }
     fail .Limit
 }
+pub fn aac_bands(short: bool) -> Vec<u16> {
+    let rate = 3u64
+    if short {
+        let at = SHORT_BANDS_START[rate]
+        return SHORT_BANDS[at..at+SHORT_BANDS_COUNT[rate]+1].to_vec()
+    }
+    let at = LONG_BANDS_START[rate]
+    LONG_BANDS[at..at+LONG_BANDS_COUNT[rate]+1].to_vec()
+}
+
+pub fn aac_window(short: bool, kbd: bool) -> Vec<f64> {
+    let n = if short { 128u64 } else { 1024u64 }
+    if kbd { kbd_window(n,if short {6.0} else {4.0}) } else { sine_window(n) }
+}

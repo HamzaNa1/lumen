@@ -1,0 +1,188 @@
+namespace encode
+
+pub const AAC_CONFIG: [u8;2] = [0x11,0x90]
+pub const AAC_SAMPLES: u64 = 1024
+
+pub struct Aac {
+    priv long: player.Mdct
+    priv short: player.Mdct
+    priv slow: Vec<f64> = player.aac_window(false,true)
+    priv fast: Vec<f64> = player.aac_window(true,false)
+    priv long_bands: Vec<u16> = player.aac_bands(false)
+    priv short_bands: Vec<u16> = player.aac_bands(true)
+    priv codes: Vec<Codeword> = aac_codes()
+    priv history: Vec<f32> = Vec.filled(2048,0.0f32)
+    priv transient: bool = false
+    priv small: bool = false
+}
+
+pub fn Aac.new() -> Aac fails { player.Error } {
+    Aac { long:player.Mdct.new(1024)?,short:player.Mdct.new(128)? }
+}
+
+priv fn attack(before: [f32], after: [f32]) -> bool {
+    for channel in 0u64..2 {
+        let last = 0.00001
+        let previous = before[1788+channel].to_f64()
+        let current = before[1790+channel].to_f64()
+        for k in 0u64..9 {
+            let energy = 0.00001
+            let input = if k == 0 { before } else { after }
+            let at = if k == 0 { 1792u64 } else { (k-1)*256 }
+            for i in 0u64..128 {
+                let v = input[at+2*i+channel].to_f64()
+                let hp = v-2.0*current+previous
+                energy += hp*hp
+                previous = current
+                current = v
+            }
+            if k > 0 && energy > 0.0006 && energy > 8.0*last { return true }
+            last = energy
+        }
+    }
+    false
+}
+
+priv fn aac_transform(mut e: Aac, pcm: [f32], channel: u64, sequence: u64) -> Vec<f64> fails { player.Error } {
+    let block = [0.0f64;2048]
+    let output = Vec.filled(1024,0.0f64)
+    for i in 0u64..1024 {
+        block[i] = e.history[2*i+channel].to_f64()
+        block[1024+i] = pcm[2*i+channel].to_f64()
+    }
+    if sequence == 2 {
+        let wave = [0.0f64;256]
+        for j in 0u64..8 {
+            let pos = 448+j*128
+            for i in 0u64..128 {
+                wave[i] = e.fast[i]*block[pos+i]
+                wave[255-i] = e.fast[i]*block[pos+255-i]
+            }
+            e.short.forward(wave,mut output.slice_mut(j*128,j*128+128),65536.0)?
+        }
+    } else {
+        for i in 0u64..1024 {
+            let small = if i < 448 { 0.0 } else if i < 576 { e.fast[i-448] } else { 1.0 }
+            block[i] *= if sequence == 3 { small } else { e.slow[i] }
+            block[2047-i] *= if sequence == 1 { small } else { e.slow[i] }
+        }
+        e.long.forward(block,mut output,65536.0)?
+    }
+    output
+}
+
+@derive(Copy)
+priv struct AacBand {
+    from: u64
+    end: u64
+    factor: i64
+    min_factor: i64
+    book: u64 = 0
+    gain: i64 = 0
+}
+
+priv struct Spectrum {
+    powers: Vec<f64> = []
+    bins: Vec<i16> = Vec.filled(1024,0i16)
+    bands: Vec<AacBand> = []
+}
+
+priv struct Analysis {
+    sequence: u64
+    groups: u64
+    bands: u64
+    mid_side: Vec<bool> = []
+    left: Spectrum = Spectrum {}
+    right: Spectrum = Spectrum {}
+}
+
+priv fn band_shape(mut s: Spectrum, start: u64, frequency: f64, energy: f64, peak: f64, reference: f64) {
+    let end = s.powers.len()
+    let mean = energy/(end-start).to_f64()
+    let tonal = std.num.clamp(std.num.max(1.0,peak*peak/(mean+1e-10)).log2(),0.0,5.0)
+    // Spread the quantization noise over critical bands. Give tonal peaks and the
+    // midrange finer steps, with a threshold for quiet bands masked by the frame.
+    let loudness = 0.5*std.num.max(mean,1.0).log2()
+    let tilt = std.num.max(0.0,frequency-0.22)*6.0
+    let base = 100.0+0.4*loudness+3.6*reference-1.6*tonal+tilt
+    let minimum = 100.0+4.0*std.num.max(1.0,peak).log2()-69.0
+    s.bands.push(AacBand { from:start,end,factor:std.num.clamp(base.round().to_i64(),30i64,220i64),
+        min_factor:std.num.max(0i64,minimum.ceil().to_i64()) })
+}
+
+@inline
+priv fn aac_power(x: f64) -> f64 {
+    let a = x.abs()
+    let q = (a*a.sqrt()).sqrt()
+    if x < 0.0 { -q } else { q }
+}
+
+priv fn analyze_band(mut a: Analysis, left: [f64], right: [f64], base: u64, from: u64, end: u64,
+    count: u64, size: u64, reference: f64) {
+    let l = 0.0
+    let r = 0.0
+    let correlation = 0.0
+    for w in 0u64..count {
+        for j in from..end {
+            let i = base+w*size+j
+            l += left[i]*left[i]
+            r += right[i]*right[i]
+            correlation += left[i]*right[i]
+        }
+    }
+    let ms = correlation*correlation > 0.15*l*r && 0.2*(l+r)*(l+r) < l*r+correlation*correlation
+    a.mid_side.push(ms)
+    let begin = a.left.powers.len()
+    let le = 0.0
+    let re = 0.0
+    let lp = 0.0
+    let rp = 0.0
+    for w in 0u64..count {
+        for j in from..end {
+            let i = base+w*size+j
+            let x = if ms { 0.5*(left[i]+right[i]) } else { left[i] }
+            let y = if ms { 0.5*(left[i]-right[i]) } else { right[i] }
+            a.left.powers.push(aac_power(x))
+            a.right.powers.push(aac_power(y))
+            le += x*x
+            re += y*y
+            lp = std.num.max(lp,x.abs())
+            rp = std.num.max(rp,y.abs())
+        }
+    }
+    let frequency = (from+end).to_f64()/(2*size).to_f64()
+    band_shape(mut a.left,begin,frequency,le,lp,reference)
+    band_shape(mut a.right,begin,frequency,re,rp,reference)
+}
+
+priv fn spectrum_analysis(sequence: u64, bands: [u16], left: [f64], right: [f64]) -> Analysis {
+    let short = sequence == 2
+    let size = if short { 128u64 } else { 1024u64 }
+    let count = if short { 2u64 } else { 1u64 }
+    let groups = if short { 4u64 } else { 1u64 }
+    let a = Analysis { sequence,groups,bands:bands.len()-1 }
+    let total = 0.0
+    for i in 0u64..1024 { total += left[i]*left[i]+right[i]*right[i] }
+    let reference = 0.5*std.num.max(total/2048.0,1.0).log2()
+    for g in 0u64..groups {
+        for j in 0u64..a.bands {
+            analyze_band(mut a,left,right,g*size*count,bands[j].to_u64(),bands[j+1].to_u64(),count,size,reference)
+        }
+    }
+    a
+}
+
+pub fn Aac.packet(mut e: Aac, pcm: [f32], next: [f32]) -> std.bytes.Bytes fails { player.Error } {
+    if pcm.len() != 2048 || next.len() != 2048 { fail .Audio }
+    for v in pcm { if !(v >= -8.0f32 && v <= 8.0f32) { fail .Audio } }
+    let now = attack(e.history,pcm)
+    let small = e.transient || now || attack(pcm,next)
+    let sequence = if e.small { if small { 2u64 } else { 3u64 } } else if small { 1u64 } else { 0u64 }
+    let l = aac_transform(mut e,pcm,0,sequence)?
+    let r = aac_transform(mut e,pcm,1,sequence)?
+    e.transient = now
+    e.small = small
+    let _ = std.slice.copy_from(mut e.history,pcm)
+    let a = spectrum_analysis(sequence,if sequence == 2 { e.short_bands.view_of() } else { e.long_bands.view_of() },l,r)
+    aac_rate_control(mut a,e.codes)?
+}

@@ -1,0 +1,117 @@
+namespace encode
+
+@derive(Copy)
+priv struct Codeword {
+    bits: u64 = 0
+    len: u64 = 0
+}
+
+priv fn reverse_tree(mut codes: [Codeword], tree: [i16], root: u64, node: u64, prefix: Codeword) {
+    for branch in 0u64..2 {
+        let v = tree[node+branch].to_i64()
+        let next = Codeword { len:prefix.len+1,bits:prefix.bits*2+branch }
+        if v < 0 { codes[root+(-1-v).to_u64()] = next }
+        else { reverse_tree(mut codes,tree,root,v.to_u64(),next) }
+    }
+}
+
+priv fn aac_codes() -> Vec<Codeword> {
+    let output = Vec.filled(player.AAC_TREE.len(),Codeword {})
+    for root in player.AAC_BOOKS { reverse_tree(mut output,player.AAC_TREE,root,root,Codeword {}) }
+    output
+}
+
+@inline(always)
+priv fn aac_code(codes: [Codeword], book: u64, id: u64) -> Codeword {
+    codes[player.AAC_BOOKS[book]+id]
+}
+
+@inline(always)
+priv fn escape_code(mut token: Codeword, v: u64) {
+    let n = 63-v.leading_zeros()
+    let prefix = (1u64<<(n-4))-1
+    token.bits = (token.bits<<(2*n-3))|(prefix<<(n+1))|(v-(1u64<<n))
+    token.len += 2*n-3
+}
+
+@inline
+priv fn spectral_code(codes: [Codeword], book: u64, pair: [i16]) -> Codeword {
+    let radix = if book <= 4 { 3u64 } else if book <= 6 { 9u64 } else if book <= 8 { 8u64 }
+        else if book <= 10 { 13u64 } else { 17u64 }
+    let signed = book <= 2 || book == 5 || book == 6
+    let index = 0u64
+    let signs = 0u64
+    let count = 0u64
+    for v in pair {
+        let magnitude = v.to_i64().unsigned_abs()
+        let symbol = if signed { (v.to_i64()+(radix/2).to_i64()).to_u64() } else { std.num.min(magnitude,16u64) }
+        index = index*radix+symbol
+        if !signed && magnitude != 0 {
+            signs = signs*2+if v < 0 { 1u64 } else { 0u64 }
+            count += 1
+        }
+    }
+    let token = aac_code(codes,book,index)
+    token.len += count
+    token.bits = (token.bits<<count)|signs
+    if book == 11 {
+        for v in pair {
+            let magnitude = v.to_i64().unsigned_abs()
+            if magnitude >= 16 { escape_code(mut token,magnitude) }
+        }
+    }
+    token
+}
+
+priv fn spectral_cost(codes: [Codeword], book: u64, bins: [i16]) -> u64 {
+    let width = if book <= 4 { 4u64 } else { 2u64 }
+    let at = 0u64
+    let cost = 0u64
+    while at < bins.len() {
+        cost += spectral_code(codes,book,bins[at..at+width]).len
+        at += width
+    }
+    cost
+}
+
+priv fn select_book(codes: [Codeword], bins: [i16], largest: u64, previous: u64) -> u64 {
+    if largest == 0 { return 0 }
+    let first = if largest == 1 { 1u64 } else if largest == 2 { 3u64 } else if largest <= 4 { 5u64 }
+        else if largest <= 7 { 7u64 } else if largest <= 12 { 9u64 } else { 11u64 }
+    if first == 11 { return 11 }
+    let book = first
+    let best = std.u64.MAX
+    for i in [first,first+1,previous] {
+        if i < first || (i == book && best != std.u64.MAX) { continue }
+        let bits = spectral_cost(codes,i,bins)+if i == previous { 0u64 } else { 6u64 }
+        if bits < best { best = bits; book = i }
+    }
+    book
+}
+
+priv fn quantize_spectrum(mut spectrum: Spectrum, codes: [Codeword], delta: i64, bands: u64) -> u64 {
+    let used = 0u64
+    let prev = 0u64
+    let peak = 0i64
+    for band in spectrum.bands { peak = std.num.max(peak,band.min_factor) }
+    let max_sf = std.num.clamp(peak+64+std.num.clamp(delta,-30i64,35i64),60i64,255i64)
+    for k in 0u64..spectrum.bands.len() {
+        if k%bands == 0 { prev = 0 }
+        let band = spectrum.bands[k]
+        let sf = std.num.clamp(band.factor+delta,std.num.max(band.min_factor,max_sf-60),max_sf)
+        let gain = (0.1875*(100.0-sf.to_f64())).exp2()
+        let largest = 0u64
+        for i in band.from..band.end {
+            let x = spectrum.powers[i]
+            let q = std.num.min(8191.0,x.abs()*gain+0.4054).to_u64()
+            largest = std.num.max(largest,q)
+            spectrum.bins[i] = if x < 0.0 { -q.to_i16() } else { q.to_i16() }
+        }
+        let book = select_book(codes,spectrum.bins[band.from..band.end],largest,prev)
+        spectrum.bands[k].gain = sf
+        spectrum.bands[k].book = book
+        prev = book
+        if book != 0 { used = std.num.max(used,k%bands+1) }
+    }
+    used
+}

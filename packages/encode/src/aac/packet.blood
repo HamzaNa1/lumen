@@ -1,0 +1,151 @@
+namespace encode
+
+priv fn write_sections(mut b: Writer, bands: [AacBand], width: u64) {
+    let escape = (1u64<<width)-1
+    let at = 0u64
+    while at < bands.len() {
+        let start = at
+        let book = bands[at].book
+        at += 1
+        while at < bands.len() && bands[at].book == book { at += 1 }
+        put(mut b,4,book)
+        let n = at-start
+        while n >= escape { put(mut b,width,escape); n -= escape }
+        put(mut b,width,n)
+    }
+}
+
+priv fn write_channel(mut b: Writer, ch: Spectrum, groups: u64, bands: u64, used: u64, codes: [Codeword]) {
+    let last = 100i64
+    for band in ch.bands { if band.book != 0 { last = band.gain; break } }
+    put(mut b,8,last.to_u64())
+    for i in 0u64..groups {
+        write_sections(mut b,ch.bands[i*bands..i*bands+used],if groups > 1 {3} else {5})
+    }
+    for band in ch.bands {
+        if band.book == 0 { continue }
+        let delta = band.gain-last
+        let code = aac_code(codes,0,(60+delta).to_u64())
+        put(mut b,code.len,code.bits)
+        last = band.gain
+    }
+    put(mut b,3,0)
+    for band in ch.bands {
+        if band.book == 0 { continue }
+        let n = if band.book <= 4 { 4u64 } else { 2u64 }
+        let i = band.from
+        while i < band.end {
+            let code = spectral_code(codes,band.book,ch.bins[i..i+n])
+            put(mut b,code.len,code.bits)
+            i += n
+        }
+    }
+}
+
+priv fn channel_pair(mut a: Analysis, codes: [Codeword], delta: i64) -> Writer {
+    let left = quantize_spectrum(mut a.left,codes,delta,a.bands)
+    let right = quantize_spectrum(mut a.right,codes,delta,a.bands)
+    let used = std.num.max(left,right)
+    let b = Writer {}
+    put(mut b,8,0x21)
+    flag(mut b,false)
+    put(mut b,2,a.sequence)
+    flag(mut b,a.sequence == 0 || a.sequence == 3)
+    if a.sequence == 2 { put(mut b,4,used); put(mut b,7,0x55) }
+    else { put(mut b,6,used); flag(mut b,false) }
+    let ms = 0u64
+    for g in 0u64..a.groups {
+        for k in 0u64..used { if a.mid_side[g*a.bands+k] { ms += 1 } }
+    }
+    if ms == 0 { put(mut b,2,0) }
+    else if ms == a.groups*used { put(mut b,2,2) }
+    else {
+        put(mut b,2,1)
+        for g in 0u64..a.groups {
+            for k in 0u64..used { flag(mut b,a.mid_side[g*a.bands+k]) }
+        }
+    }
+    write_channel(mut b,a.left,a.groups,a.bands,used,codes)
+    write_channel(mut b,a.right,a.groups,a.bands,used,codes)
+    b
+}
+
+priv const AAC_BITS: u64 = 192000*1024/AUDIO_RATE
+
+priv fn aac_rate_control(mut a: Analysis, codes: [Codeword]) -> std.bytes.Bytes fails { player.Error } {
+    let fine = -81i64
+    let coarse = 64i64
+    let best = Writer {}
+    let step = 0i64
+    while fine+1 < coarse {
+        let trial = channel_pair(mut a,codes,step)
+        let total = bit_count(trial)+3
+        if total > AAC_BITS { fine = step }
+        else {
+            if best.data.is_empty() || bit_count(best) < bit_count(trial) { best = move trial }
+            coarse = step
+            if total > AAC_BITS-48 { break }
+        }
+        step = fine+(coarse-fine)/2
+    }
+    if best.data.is_empty() { fail .Audio }
+    // ID_FIL holds unused bits on silence and other low-entropy material.
+    while bit_count(best)+10 <= AAC_BITS {
+        let space = (AAC_BITS-bit_count(best)-10)/8
+        let n = if space >= 16 { std.num.min(269u64,space-1) } else { std.num.min(14u64,space) }
+        put(mut best,3,6)
+        put(mut best,4,std.num.min(n,15u64))
+        if n >= 15 { put(mut best,8,n-14) }
+        for _ in 0u64..n { put(mut best,8,0) }
+    }
+    put(mut best,3,7)
+    align(mut best)
+    move best.data
+}
+
+pub fn adts(unit: [u8]) -> std.bytes.Bytes fails { player.Error } {
+    if unit.is_empty() || unit.len() > 8184 { fail .Audio }
+    let n = unit.len()+7
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b"\xff\xf1\x4c")
+    out.push_byte(0x80|(n>>11).to_u8())
+    out.push_byte(((n>>3)&255).to_u8())
+    out.push_byte((((n&7)<<5)|0x1f).to_u8())
+    out.push_byte(0xfc)
+    out.push_bytes(unit)
+    out
+}
+
+test "AAC-LC priming, stereo image, short window transitions and the 192 kbps raw budget" {
+    let encoder = Aac.new()?
+    let decoder = player.Aac.new(AAC_CONFIG)?
+    let samples: Vec<f32> = []
+    for i in 0u64..34*1024 {
+        let x = i.to_f64()*2.0*std.f64.PI/48000.0
+        let left = if i < 2048 || i >= 30*1024 { 0.0 } else { 0.4*(997.0*x).sin()+0.22*(122.0*x).cos() }
+        samples.push(left.to_f32())
+        samples.push((if i == 17*1024+76 { 0.94 } else if i > 4096 { left*0.7+0.12*(1557.0*x).sin() } else { 0.0 }).to_f32())
+    }
+    let energy = 0.0
+    let noise = 0.0
+    let kinds = 0u64
+    for i in 0u64..32 {
+        let at = i*2048
+        let packet = encoder.packet(samples[at..at+2048],samples[at+2048..at+4096])?
+        assert packet.len() == 512
+        let header = adts(packet.view_of())?
+        assert header.len() == 519 && header.view_range(0,7) == b"\xff\xf1\x4c\x80\x40\xff\xfc"
+        kinds |= 1u64<<((packet.byte(1)>>5)&3).to_u64()
+        let audio = decoder.decode(packet.view_of())?
+        assert audio.rate == 48000 && audio.channels == 2 && audio.frames() == 1024
+        if i == 0 { continue }
+        for j in 0u64..2048 {
+            let input = samples[at-2048+j].to_f64()
+            let error = input-audio.samples[j].to_f64()
+            energy += input*input
+            noise += error*error
+        }
+    }
+    assert kinds == 15
+    assert noise*10000.0 < energy
+}
