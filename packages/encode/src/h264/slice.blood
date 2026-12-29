@@ -144,7 +144,14 @@ priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
         s.blocks[i] = mb
     }
     s.row += 1
-    let used = bit_count(s.writer)*s.rows
+    let bits = bit_count(s.writer)
+    if src.video.main {
+        // The last bin and any unresolved carry bits have not yet been emitted.
+        let pending = ((s.cabac.low>>9)^std.u64.MAX).trailing_zeros()
+        bits += s.cabac.shifts
+        bits -= std.num.min(bits,pending+1)
+    }
+    let used = bits*s.rows
     let budget = s.budget*s.row
     if used > budget*5/4 { s.target = std.num.min(MAX_AVC_TARGET,std.num.min(s.initial+6,s.target+1)) }
     else if used < budget*3/4 { s.target = std.num.max(src.minimum,std.num.max(s.initial-2,s.target-1)) }

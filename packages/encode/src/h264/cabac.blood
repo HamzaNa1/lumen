@@ -4,64 +4,61 @@ priv struct Cabac {
     state: [u8;460] = [0;460]
     low: u64 = 0
     range: u64 = 510
-    pending: u64 = 0
-    first: bool = true
+    shifts: u64 = 0
     previous: bool = false
 }
 
-@inline(always)
-priv fn resolve(mut b: Writer, mut c: Cabac, carry: bool) {
-    if !c.first { flag(mut b,carry) } else { c.first = false }
-    while c.pending != 0 {
-        c.pending -= 1
-        flag(mut b,!carry)
+// A later renormalization can still carry into the low bit of a saved prefix.
+// Slice headers are byte-aligned and the initial range of 510 precludes carry into the header.
+priv fn cabac_carry(mut b: Writer) {
+    let i = b.data.len()
+    while i != 0 {
+        i -= 1
+        let v = b.data.byte(i)
+        if v != 255 { b.data.set(i,v+1); return }
+        b.data.set(i,0)
     }
 }
 
-@inline(always)
-priv fn normalize(mut b: Writer, mut c: Cabac) {
-    while c.range < 256 {
-        if c.low < 256 { resolve(mut b,mut c,false) }
-        else if c.low >= 512 {
-            c.low -= 512
-            resolve(mut b,mut c,true)
-        } else {
-            c.low -= 256
-            c.pending += 1
-        }
-        c.low *= 2
-        c.range *= 2
-    }
+@overflow(wrap)
+priv fn cabac_flush(mut b: Writer, mut c: Cabac) {
+    c.shifts -= 32
+    let bits = c.shifts+9
+    let prefix = c.low>>bits
+    if prefix>>32 != 0 { cabac_carry(mut b) }
+    b.data.push_u32_be((prefix&0xffffffff).to_u32())
+    c.low &= (1u64<<bits)-1
 }
 
 @inline(always)
+@overflow(wrap)
+priv fn normalize(mut b: Writer, mut c: Cabac, shift: u64) {
+    c.low <<= shift
+    c.range <<= shift
+    c.shifts += shift
+    if c.shifts >= 48 { cabac_flush(mut b,mut c) }
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn decision(mut b: Writer, mut c: Cabac, ctx: u64, value: bool) {
     let state = c.state[ctx]
     let entry = player.CABAC_STATE[state.to_u64()|((c.range<<1)&384)]
     let lps = (entry&255).to_u64()
-    c.range -= lps
-    if value == (state&1 != 0) {
-        c.state[ctx] = ((entry>>17)&127).to_u8()
-    } else {
-        c.low += c.range
-        c.range = lps
-        c.state[ctx] = (entry>>25).to_u8()
-    }
-    normalize(mut b,mut c)
+    let threshold = c.range-lps
+    let rare = value != (state&1 != 0)
+    c.low += if rare { threshold } else { 0u64 }
+    c.range = if rare { lps } else { threshold }
+    c.state[ctx] = (if rare { entry>>25 } else { (entry>>17)&127 }).to_u8()
+    normalize(mut b,mut c,if rare { ((entry>>8)&255).to_u64() } else { (511-threshold)>>8 })
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn bypass_bit(mut b: Writer, mut c: Cabac, value: bool) {
-    c.low *= 2
-    if value { c.low += c.range }
-    if c.low < 512 { resolve(mut b,mut c,false) }
-    else if c.low >= 1024 {
-        c.low -= 1024
-        resolve(mut b,mut c,true)
-    } else {
-        c.low -= 512
-        c.pending += 1
-    }
+    c.low = (c.low<<1)+if value { c.range } else { 0u64 }
+    c.shifts += 1
+    if c.shifts >= 48 { cabac_flush(mut b,mut c) }
 }
 
 priv fn cabac_suffix(mut b: Writer, mut c: Cabac, value: u64, order: u64) {
@@ -85,10 +82,26 @@ priv fn cabac_end(mut b: Writer, mut c: Cabac, final: bool) {
         c.low += c.range
         c.range = 2
     }
-    normalize(mut b,mut c)
+    if c.range < 256 { normalize(mut b,mut c,if final { 7 } else { 1 }) }
     if final {
-        resolve(mut b,mut c,c.low >= 512)
-        flag(mut b,c.low&256 != 0)
+        if c.low>>(9+c.shifts) != 0 { cabac_carry(mut b) }
+        put(mut b,c.shifts+1,c.low>>8)
+        c.shifts = 0
+    }
+}
+
+test "AVC termination carries across pending words without changing the slice header" {
+    for bytes in [1u64,4,5,6,7,8,11,12,16,63] {
+        let b = Writer {}
+        let c = Cabac {}
+        b.data.push_byte(0x73)
+        // With only bypass bins, the final code is 255 times the input plus 254.
+        for i in 0u64..bytes*8 { bypass_bit(mut b,mut c,i%8 == 7) }
+        cabac_end(mut b,mut c,true)
+        assert b.used == 0 && b.data.len() == bytes+2
+        assert b.data.byte(0) == 0x73 && b.data.byte(1) == 1
+        for i in 2u64..bytes+1 { assert b.data.byte(i) == 0 }
+        assert b.data.byte(bytes+1) == 253
     }
 }
 
