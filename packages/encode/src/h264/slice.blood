@@ -70,7 +70,8 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
     let pred = [0i16;384]
     let w = s.cols*16
     let n = w*s.rows*16
-    let mb = Coded { valid:true,kind:INTRA16,qp:s.target }
+    let qp = std.num.min(s.target,51i64)
+    let mb = Coded { valid:true,kind:INTRA16,qp }
     let inter = if src.key { 1000000u64 } else {
         choose_motion(original,src.ref,x,y+16*s.start,neighbors,lambda,mut mb)
     }
@@ -78,19 +79,19 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
         let mode = 2u8
         let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut pred)
         if src.key || spatial+20*lambda < inter {
-            mb = Coded { valid:true,kind:if spatial > 384+96*lambda { INTRA4 } else { INTRA16 },qp:s.target,luma:mode }
+            mb = Coded { valid:true,kind:if spatial > 384+96*lambda { INTRA4 } else { INTRA16 },qp,luma:mode }
             choose_chroma(original[256..],s.recon[n..],w/2,x/2,y/2,mut mb,mut pred[256..])
         }
     }
     if !intra(mb) { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
-    let q = quantizer(mb.qp,intra(mb))
+    let q = quantizer(qp,intra(mb),s.target-qp)
     if mb.kind == INTRA4 {
         intra_small(original,mut s.recon,w,x,y,neighbors,lambda,q,mut mb,mut r)
     } else {
         residual_plane(original,mut pred[..256],q,0,mut mb,mut r)
         save_prediction(mut s.recon,w,x,y,16,pred)
     }
-    let uv = quantizer(player.chroma_qp(mb.qp),intra(mb))
+    let uv = quantizer(player.chroma_qp(qp),intra(mb),s.target-qp)
     for k in 0u64..2 {
         let at = 256+k*64
         residual_plane(original[at..at+64],mut pred[at..at+64],uv,k+1,mut mb,mut r)
@@ -127,7 +128,7 @@ priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
     s.row += 1
     let used = bit_count(s.writer)*s.rows
     let budget = s.budget*s.row
-    if used > budget*5/4 { s.target = std.num.min(51i64,std.num.min(s.initial+6,s.target+1)) }
+    if used > budget*5/4 { s.target = std.num.min(MAX_AVC_TARGET,std.num.min(s.initial+6,s.target+1)) }
     else if used < budget*3/4 { s.target = std.num.max(s.initial-2,s.target-1) }
     if s.row == s.rows {
         if src.video.main { cabac_end(mut s.writer,mut s.cabac,true) }

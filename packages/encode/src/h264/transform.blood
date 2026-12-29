@@ -13,13 +13,20 @@ priv struct Quantizer {
     bias: i32
 }
 
-priv fn quantizer(qp: i64, is_intra: bool) -> Quantizer {
+priv fn quantizer(qp: i64, is_intra: bool, attenuation: i64 = 0) -> Quantizer {
     let m = (qp%6).to_u64()
     let shift = (qp/6).to_i32()
     let inv = [0i32;3]
     for i in 0u64..3 { inv[i] = player.Q4[m][i].to_i32()<<shift }
-    Quantizer { factors:MULTIPLIERS[m],inverse:inv,shift:15+shift,
-        bias:(1i32<<(15+shift))/(if is_intra {3i32} else {6i32}) }
+    // At maximum QP attenuate the residual only on input. Inverse scaling must match the decoder.
+    let bits = 15+shift+(attenuation/6).to_i32()
+    let scale = MULTIPLIERS[m]
+    if attenuation%6 != 0 {
+        let weight = [256i32,228,203,181,161,144]
+        for i in 0u64..3 { scale[i] = (scale[i]*weight[(attenuation%6).to_u64()]+128)/256 }
+    }
+    Quantizer { factors:scale,inverse:inv,shift:bits,
+        bias:(1i32<<bits)/(if is_intra {3i32} else {6i32}) }
 }
 
 @inline(always)
