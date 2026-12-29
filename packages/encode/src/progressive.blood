@@ -29,8 +29,8 @@ pub struct Progressive {
     priv audio: stream.SampleRun = stream.SampleRun {}
     priv voice: Option<SoundWriter> = .None
     priv scale: Scaler = Scaler {}
-    priv encoder: Option<H264> = .None
-    priv vp8: Option<Vp8> = .None
+    priv encoder: PictureEncoder = .Empty
+    priv ahead: Option<player.Chunk> = .None
     priv frame: u64 = 0
     priv time: f64 = 0.0
     priv last_flush: f64 = 0.0
@@ -88,7 +88,8 @@ pub fn Progressive.accept(mut p: Progressive, packet: [u8]) fails { player.Error
     p.waiting = false
 }
 
-priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelled: () -> bool)
+priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     needs { std.tasks.Tasks } fails { player.Error } {
     if item.frame.width == 0 { return }
     let time = item.picture_time-p.settings.start
@@ -101,32 +102,37 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
-        if p.settings.video == .Vp8 { p.vp8 = .Some(Vp8.new(p.format,p.settings.threads)?) }
+        if p.settings.video == .Vp8 { p.encoder = .Vp8 { state:Vp8.new(p.format,p.settings.threads)? } }
         else {
             let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
             p.format.bitrate = std.num.clamp(if p.settings.video == .Device { density/6 } else { density },
                 500000u64,50000000u64)
         }
-        if p.settings.video == .Avc { p.encoder = .Some(H264.new(p.format,p.settings.threads,.Some(23))?) }
+        if p.settings.video == .Avc { p.encoder = .Avc { state:H264.new(p.format,p.settings.threads,.Some(23))? } }
     }
     // VP8 decoders can enforce the bitstream's BT.601 matrix even when WebM says otherwise.
     let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
     p.src.recycle(mut item.frame)
     p.pts = pts
+    if p.settings.video == .Device { p.waiting = true; return }
+    let encoder = std.mem.replace(mut p.encoder,.Empty)
+    let (cpu,packet) = if p.frame > 0 && p.settings.threads != 1 && std.tasks.Tasks.width() >= 3 && p.format.height >= 480 {
+        let pixels = std.mem.replace(mut p.scale.output,[])
+        let (cpu,bytes,next) = encode_ahead<Option<player.Chunk>>(move encoder,pixels,
+            || try p.src.next(load,cancelled))?
+        p.scale.output = move pixels
+        p.ahead = move next
+        if cancelled() { fail .Limit }
+        (move cpu,move bytes)
+    } else { encode_frame(move encoder,p.scale.pixels(),cancelled)? }
+    p.encoder = move cpu
     if p.settings.video == .Vp8 {
-        let .Some(encoder) = std.mem.replace(mut p.vp8,.None) else { fail .Video }
-        let packet = encoder.picture(p.scale.pixels(),cancelled)?
-        p.vp8 = .Some(move encoder)
         let duration = std.num.max(1u64,(90000*p.format.divisor+p.format.rate/2)/p.format.rate)
         p.video.push(packet.view_of(),pts,pts,duration,p.frame%p.format.gop == 0) ?? { fail .Limit }
         p.frame += 1
         return
     }
     p.waiting = true
-    if p.settings.video == .Device { return }
-    let .Some(encoder) = std.mem.replace(mut p.encoder,.None) else { fail .Video }
-    let packet = encoder.picture(p.scale.pixels(),cancelled)?
-    p.encoder = .Some(move encoder)
     p.accept(packet.view_of())?
 }
 
@@ -161,7 +167,7 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
         if p.sequence < 2 { fail .Malformed }
         return .End
     }
-    let chunk = p.src.next(load,cancelled)?
+    let chunk = if p.ahead is .Some(_) { std.mem.replace(mut p.ahead,.None) } else { p.src.next(load,cancelled)? }
     let end = p.src.duration
     let item = match move chunk {
         .Some(next) => move next,
@@ -177,6 +183,6 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
         encode_sound(mut writer,mut p.audio,item,p.done,cancelled)?
         p.voice = .Some(move writer)
     }
-    progressive_picture(mut p,mut item,cancelled)?
+    progressive_picture(mut p,mut item,load,cancelled)?
     if p.waiting { .Device } else { .More }
 }

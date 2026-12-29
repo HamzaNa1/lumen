@@ -1,0 +1,47 @@
+namespace encode
+
+priv enum PictureEncoder {
+    Avc { state: H264 }
+    Vp8 { state: Vp8 }
+    Empty
+}
+
+priv fn encode_frame(move encoder: PictureEncoder, pixels: [u8], cancelled: () -> bool)
+    -> (PictureEncoder,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
+    match move encoder {
+        .Avc { state } => {
+            let frame = state.picture(pixels,cancelled)?
+            (.Avc { state:move state },move frame)
+        }
+        .Vp8 { state } => {
+            let frame = state.picture(pixels,cancelled)?
+            (.Vp8 { state:move state },move frame)
+        }
+        .Empty => fail .Video
+    }
+}
+
+priv fn encode_pending(pending: std.sync.Channel<PictureEncoder>, pixels: [u8], stop: std.sync.Atomic<u64>)
+    -> (PictureEncoder,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
+    let encoder = pending.recv() ?? { fail .Video }
+    encode_frame(move encoder,pixels,|| stop.load(.Relaxed) != 0)?
+}
+
+// Keep at most one frame in flight. All exits join the encoder before releasing either plane buffer.
+priv fn encode_ahead<T>(move encoder: PictureEncoder, pixels: [u8],
+    advance: () -> Result<T,player.Error>) -> (PictureEncoder,std.bytes.Bytes,T)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    let pending = std.sync.Channel.new<PictureEncoder>(1)
+    defer std.sync.Channel.release(move pending)
+    let _ = pending.send(move encoder)
+    let stop = std.sync.Atomic.new(0u64)
+    let (encoded,advanced) = scope {
+        let task = fork { try encode_pending(pending,pixels,stop) }
+        let next = advance()
+        if next.is_err() { stop.store(1,.Relaxed) }
+        (std.tasks.Task.join_ok(move task),move next)
+    }
+    let more = match move advanced { .Ok(value) => move value, .Err(e) => fail e }
+    let (cpu,packet) = match move encoded { .Ok(result) => move result, .Err(e) => fail e }
+    (move cpu,move packet,move more)
+}

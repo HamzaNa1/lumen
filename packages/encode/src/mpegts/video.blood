@@ -31,7 +31,7 @@ pub struct VideoSegment {
     priv terminal: bool
     priv exhausted: bool = false
     priv threads: u64
-    priv cpu: Option<H264> = .None
+    priv cpu: PictureEncoder = .Empty
     priv spare: Vec<u8> = []
 }
 
@@ -93,44 +93,25 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
     true
 }
 
-priv fn encode_frame(pending: std.sync.Channel<H264>, pixels: [u8], stop: std.sync.Atomic<u64>)
-    -> (H264,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
-    let encoder = pending.recv() ?? { fail .Video }
-    let packet = encoder.picture(pixels,|| stop.load(.Relaxed) != 0)?
-    (move encoder,move packet)
-}
-
 pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
     if cancelled() { fail .Limit }
-    let encoder = std.mem.replace(mut part.cpu,.None) ?? H264.new(part.video,part.threads)?
+    let encoder = std.mem.replace(mut part.cpu,.Empty)
+    if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.threads)? } }
     if part.stub || part.exhausted || part.threads == 1 || std.tasks.Tasks.width() < 3 || part.video.height < 480 {
-        let packet = encoder.picture(part.pixels(),cancelled)?
+        let (cpu,packet) = encode_frame(move encoder,part.pixels(),cancelled)?
         mux.write(packet.view_of(),part.pts,part.index == 0)?
-        part.cpu = .Some(move encoder)
+        part.cpu = move cpu
         return part.advance(load,cancelled)?
     }
-
-    // At most one frame is in flight. The decoder owns the next plane buffer until the join.
     let pts = part.pts
     let key = part.index == 0
     let pixels = std.mem.replace(mut part.scale.output,std.mem.replace(mut part.spare,[]))
-    let pending = std.sync.Channel.new<H264>(1)
-    defer std.sync.Channel.release(move pending)
-    let _ = pending.send(move encoder)
-    let stop = std.sync.Atomic.new(0u64)
-    let (encoded,advanced) = scope {
-        let task = fork { try encode_frame(pending,pixels,stop) }
-        let next = try part.advance(load,cancelled)
-        if next.is_err() { stop.store(1,.Relaxed) }
-        (std.tasks.Task.join_ok(move task),move next)
-    }
-    let more = match move advanced { .Ok(value) => value, .Err(e) => fail e }
-    let (cpu,packet) = match move encoded { .Ok(result) => move result, .Err(e) => fail e }
+    let (cpu,packet,more) = encode_ahead<bool>(move encoder,pixels,|| try part.advance(load,cancelled))?
     if cancelled() { fail .Limit }
     if part.exhausted { part.scale.output = move pixels }
     else { part.spare = move pixels }
-    part.cpu = .Some(move cpu)
+    part.cpu = move cpu
     mux.write(packet.view_of(),pts,key)?
     more
 }
