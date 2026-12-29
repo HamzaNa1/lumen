@@ -87,6 +87,11 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
         }
         let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
         let movie = index(data)?
+        let transport = Track { kind:.Video,codec:"hvc1",id:1,frame_duration:0.041 }
+        annex_config(mut transport,movie.tracks[0].config)?
+        assert video_info(transport).fps == 24.0
+        transport.frame_duration = 1.0/23.983
+        assert (video_info(transport).fps-23.983).abs() < 0.00001
         // An intra picture can be marked as a sync sample without resetting references.
         movie.tracks[0].samples[1].key = true
         let p = Playback.open(move movie,Selection {})?

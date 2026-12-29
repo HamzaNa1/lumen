@@ -52,6 +52,14 @@ pub fn Track.preview(mut t: Track, packet: [u8]) fails { Error } {
     }
 }
 
+// A 24 fps recording can alternate 41 and 42 ms packet intervals after a remux.
+priv fn coded_rate(mut v: VideoInfo, fps: f64) {
+    if fps <= 0.0 || fps > 1000.0 { return }
+    if v.fps == 0.0 || (v.fps-fps).abs() < 0.01 { v.fps = fps; return }
+    let ms = 1000.0/v.fps
+    if (ms-ms.round()).abs() < 0.00001 && (ms-1000.0/fps).abs() < 1.0 { v.fps = fps }
+}
+
 priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
     match t.codec {
         "vp08" => v.profile = "0"
@@ -70,7 +78,7 @@ priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
             }
             v.level = s.level
             v.refs = s.refs
-            if s.fps > 0.0 && (v.fps == 0.0 || (v.fps-s.fps).abs() < 0.01) { v.fps = s.fps }
+            coded_rate(mut v,s.fps)
             v.interlaced = v.interlaced || !s.frame_only
             v.bits = s.depth
             v.aspect = s.aspect
@@ -81,6 +89,7 @@ priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
             v.profile = match s.profile { 1 => "Main", 2 => "Main 10", 3 => "Main Still Picture", 4 => "Rext", _ => "" }
             v.level = s.level
             v.refs = s.buffers
+            coded_rate(mut v,s.fps)
             v.bits = s.depth
             v.aspect = s.aspect
             v.transfer = s.transfer

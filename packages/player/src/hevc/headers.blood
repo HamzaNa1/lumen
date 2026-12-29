@@ -52,6 +52,7 @@ priv struct HSequence {
     persistent: bool = false
     aligned: bool = false
     aspect: f64 = 1.0
+    fps: f64 = 0.0
     full: bool = false
     matrix: i64 = 2
     transfer: i64 = 2
@@ -280,11 +281,16 @@ priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
             s.location = ue(mut b)?
             let _ = ue(mut b)?
         }
-        b.pos += 3
+        b.pos += 1
+        let fields = flag(mut b)?
+        s.interlaced = s.interlaced || fields
+        b.pos += 1
         if flag(mut b)? { for _ in 0u64..4 { let _ = ue(mut b)? } }
         if flag(mut b)? {
-            b.pos += 64
-            if flag(mut b)? { let _ = ue(mut b)? }
+            let tick = bits(mut b,32)?
+            let scale = bits(mut b,32)?
+            let ticks = if flag(mut b)? { ue(mut b)?.to_f64()+1.0 } else { 1.0 }
+            if tick > 0 { s.fps = scale.to_f64()/(tick.to_f64()*ticks*(if fields { 2.0 } else { 1.0 })) }
             if flag(mut b)? { h_hrd(mut b,layers)? }
         }
         if flag(mut b)? {
