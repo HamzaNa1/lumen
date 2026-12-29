@@ -73,7 +73,7 @@ Replace `source` with `server` or `desktop` to exercise a product against its re
 
 For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.
 
-Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments and progressive conversion against FFmpeg. Use `--probes` for fixture comparisons, `--audio` to check the join between independent audio segments, `--fuzz` for malformed headers, artwork and captions, or `--fuzz-decode` to carry mutations through decoding and encoding.
+Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments and progressive conversion against FFmpeg. Use `--probes` for fixture comparisons, `--audio` to check the join between independent audio segments, `--fuzz` for malformed headers, artwork and captions, or `--fuzz-decode` to carry mutations through decoding, encoding and remuxing.
 
 Run `out/lumen-build image <tag>` to verify the server image with a read-only fixture and validate both adaptive tracks. On a Linux GPU host, append `vaapi /dev/dri/renderD128` or `nvenc 0` to select a device. These checks disable software video and use FFmpeg on the host to decode the hardware-generated HLS and progressive MP4.
 

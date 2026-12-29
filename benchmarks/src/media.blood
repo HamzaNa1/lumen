@@ -46,7 +46,11 @@ priv fn metrics(source: str, output: str) -> str needs { std.sys.Process } fails
 priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
     let file = "$MEDIA_DIR/$name"
     host.write(file,result.bytes.view_of())?
-    host.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",file.clone(),"-f","null","-"])?
+    // Rounding variable timestamps to the nominal frame rate can merge two adjacent output frames.
+    let decode: Vec<str> = ["ffmpeg","-nostdin","-v","error","-xerror","-i",file.clone()]
+    if visual { decode.append_move(["-fps_mode:v","passthrough","-enc_time_base:v","1/90000"]) }
+    decode.append_move(["-f","null","-"])
+    host.run(decode)?
     let quality = if visual { metrics(input,file)? } else { "-\t-" }
     let first = std.text.fmt_f64_fixed(result.first_ns.to_f64()/1000000.0,2)
     let total = std.text.fmt_f64_fixed(result.total_ns.to_f64()/1000000.0,2)
