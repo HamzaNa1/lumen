@@ -69,11 +69,12 @@ priv struct AvcInput {
     key: bool
     constant_quality: bool
     minimum: i64
+    strength: i64
 }
 
 @overflow(wrap)
-priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool) -> i64 {
-    if target >= 48 { return std.num.min(target,51i64) }
+priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: i64) -> i64 {
+    if strength == 0 || target >= 48 { return std.num.min(target,51i64) }
     // Sample both halves of the block. Spend more bits in smooth areas, where small errors persist.
     let zero = std.simd.i16x8.splat(0)
     // In constant quality mode an isolated high-contrast edge shouldn't count as dense texture.
@@ -89,7 +90,7 @@ priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool) -> i64 {
     let adjust = if change < 96 { -7i64 } else if change < mild { -3i64 }
         else if change < 640 { 0i64 } else if constant_quality { 1i64 }
         else if change < 1280 { 2i64 } else { 4i64 }
-    std.num.clamp(target+adjust,12i64,51i64)
+    std.num.clamp(target+adjust*strength/4,12i64,51i64)
 }
 
 priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u64,
@@ -114,7 +115,7 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
             return Coded { valid:true,kind:SKIP,qp:s.qp }
         }
     }
-    let qp = detail_qp(original,s.target,src.constant_quality)
+    let qp = detail_qp(original,s.target,src.constant_quality,src.strength)
     mb.qp = qp
     if !src.key { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
     let chroma = if src.key { 0u64 } else { sad8(original[256..],8,pred,256,8,16) }
