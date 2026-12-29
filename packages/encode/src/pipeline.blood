@@ -6,11 +6,16 @@ priv enum PictureEncoder {
     Empty
 }
 
-priv fn encode_frame(move encoder: PictureEncoder, pixels: [u8], cancelled: () -> bool)
+priv struct FrameStop {
+    shared: bool = false
+    flag: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+}
+
+priv fn encode_frame(move encoder: PictureEncoder, pixels: [u8], cancelled: () -> bool, stop: FrameStop = FrameStop {})
     -> (PictureEncoder,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
     match move encoder {
         .Avc { state } => {
-            let frame = state.picture(pixels,cancelled)?
+            let frame = avc_picture(mut state,pixels,cancelled,stop)?
             (.Avc { state:move state },move frame)
         }
         .Vp8 { state } => {
@@ -50,12 +55,12 @@ priv fn group_size(v: Video) -> u64 {
     std.num.clamp(8388608u64/(v.width*v.height),1u64,4u64)
 }
 
-priv fn encode_pending(pending: std.sync.Channel<PictureEncoder>, frames: [PendingPicture], stop: std.sync.Atomic<u64>)
+priv fn encode_pending(pending: std.sync.Channel<PictureEncoder>, frames: [PendingPicture], stop: FrameStop)
     -> (PictureEncoder,Vec<std.bytes.Bytes>) needs { std.tasks.Tasks } fails { player.Error } {
     let encoder = pending.recv() ?? { fail .Video }
     let packets: Vec<std.bytes.Bytes> = []
     for frame in frames {
-        let (cpu,packet) = encode_frame(move encoder,frame.pixels,|| stop.load(.Relaxed) != 0)?
+        let (cpu,packet) = encode_frame(move encoder,frame.pixels,|| stop.flag.load(.Relaxed) != 0,stop)?
         packets.push(move packet)
         encoder = move cpu
     }
@@ -68,11 +73,11 @@ priv fn encode_ahead<T>(move encoder: PictureEncoder, frames: [PendingPicture],
     let pending = std.sync.Channel.new<PictureEncoder>(1)
     defer std.sync.Channel.release(move pending)
     let _ = pending.send(move encoder)
-    let stop = std.sync.Atomic.new(0u64)
+    let stop = FrameStop { shared:true }
     let (encoded,advanced) = scope {
         let task = fork { try encode_pending(pending,frames,stop) }
         let next = advance()
-        if next.is_err() { stop.store(1,.Relaxed) }
+        if next.is_err() { stop.flag.store(1,.Relaxed) }
         (std.tasks.Task.join_ok(move task),move next)
     }
     let more = match move advanced { .Ok(value) => move value, .Err(e) => fail e }

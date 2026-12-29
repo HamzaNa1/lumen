@@ -60,7 +60,7 @@ priv fn quality_factor(v: Video, pixels: [u8], crf: i64) -> i64 {
 }
 
 priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: u64, qp: i64, budget: u64,
-    cancelled: () -> bool) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
+    cancelled: () -> bool, stop: FrameStop) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
     let max_rows = 0u64
     for s in mut bands {
         s.writer = Writer {}
@@ -73,6 +73,22 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
         max_rows = std.num.max(max_rows,s.rows)
         if src.video.main { s.cabac = Cabac { state:player.cabac_states(set(!src.key),s.qp) } }
         start_slice(mut s.writer,s.start*s.cols,frame,src.video.gop,s.qp,src.video.main)
+    }
+    // Pipelined frames share a stop flag. Independent slices only need to agree on the byte cap.
+    if bands.len() > 2 && stop.shared {
+        let used = std.sync.Atomic.new(bands.len()*5)
+        std.tasks.par_for_chunks_mut<AvcBand>(mut bands,1,|_,mut part| {
+            let last = 0u64
+            for _ in 0u64..part[0].rows {
+                if stop.flag.load(.Relaxed) != 0 || used.load(.Relaxed) > SEGMENT_BYTES { break }
+                slice_row(mut part[0],src,tables)
+                let size = part[0].writer.data.len()
+                let _ = used.fetch_add(size-last,.Relaxed)
+                last = size
+            }
+        })
+        if cancelled() { fail .Limit }
+        return used.load(.Relaxed)
     }
     let total = 0u64
     for _ in 0u64..max_rows {
@@ -109,6 +125,11 @@ priv fn half_samples(src: [i16], w: u64, h: u64, workers: u64, mut dst: [i16]) n
 
 pub fn H264.picture(mut e: H264, pixels: [u8], cancelled: () -> bool)
     -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+    avc_picture(mut e,pixels,cancelled,FrameStop {})?
+}
+
+priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: FrameStop)
+    -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
     let v = e.video
     if pixels.len() != v.width*v.height*3/2 || e.frame >= 4294967296 || cancelled() { fail .Limit }
     let key = e.frame%v.gop == 0
@@ -132,7 +153,7 @@ pub fn H264.picture(mut e: H264, pixels: [u8], cancelled: () -> bool)
     loop {
         let src = AvcInput { video:v,pixels,key,minimum:if e.crf is .Some(_) { factor-2 } else { 12i64 },
             ref:Reference { width:w,height:h,data:e.reference.view_of(),half:e.half.view_of() } }
-        let bytes = encode_bands(mut e.bands,src,e.tables,e.frame,qp,target,cancelled)?
+        let bytes = encode_bands(mut e.bands,src,e.tables,e.frame,qp,target,cancelled,stop)?
         if bytes <= SEGMENT_BYTES && bytes*8 <= available && (bytes*8 < target*3 || qp == MAX_AVC_TARGET) {
             out = std.bytes.Bytes.with_capacity(bytes+64)
             out.push_u32_be(1)
@@ -228,6 +249,8 @@ test "AVC keeps scene changes and fine detail within the two-second buffer" {
     provide { std.tasks.PoolTasks } {
         let v = Video { width:238,height:130,rate:24,bitrate:250000,main:true }
         let encoder = H264.new(v,3)?
+        let parallel = H264.new(v,3)?
+        let stop = FrameStop { shared:true }
         let pixels = Vec.filled(v.width*v.height*3/2,128u8)
         let state = 17u64
         let buffer = 0u64
@@ -238,6 +261,8 @@ test "AVC keeps scene changes and fine detail within the two-second buffer" {
                 pixels[i] = if detail { (state>>24).to_u8() } else { (60+frame*3).to_u8() }
             }
             let packet = encoder.picture(pixels,|| false)?
+            let other = avc_picture(mut parallel,pixels,|| false,stop)?
+            assert other.view_of() == packet.view_of()
             buffer += packet.len()*8
             assert buffer <= 2*v.bitrate
             buffer -= std.num.min(buffer,v.bitrate/v.rate)
