@@ -6,7 +6,7 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 Install [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25) and put `blood` on your path. The workspace pins this version. The [Blood skill](.agents/skills/blood/SKILL.md) covers the language, compiler and standard library. When upgrading the compiler, refresh `.agents/skills/blood` from the release's `share/skill` directory and include its license.
 
-The server needs FFmpeg and ffprobe. Use a recent Clang, LLD (including `wasm-ld`), WABT, tar, curl and the development libraries for OpenSSL 3, libcurl, libuv, Argon2 and SQLite. The following packages cover Ubuntu 24.04 or later.
+Use a recent Clang, LLD (including `wasm-ld`), WABT, tar, curl and the development libraries for OpenSSL 3, libcurl, libuv, Argon2 and SQLite. The Linux build fetches pinned VAAPI and NVENC headers and loads drivers only when a GPU is selected. FFmpeg and ffprobe are only needed for test fixtures, independent media checks and benchmarks. The following packages cover Ubuntu 24.04 or later.
 
 ```sh
 sudo apt-get install build-essential clang lld wabt patchelf curl git ffmpeg \
@@ -72,6 +72,8 @@ Select individual scenarios or `suite/<name>`. The runner builds the affected bi
 Replace `source` with `server` or `desktop` to exercise a product against its released counterpart. Fetch the release tags first. Checks against releases that use Bun also need Bun on the path. Their dependencies and builds live in a temporary directory. To check the server against the released Electron desktop on Linux, install MPV and libmpv, then run `xvfb-run -a out/lumen-build test server native downloads playback` with Xvfb and xauth installed.
 
 For measurements use `out/lumen-build bench --help`. The playback benchmarks need the desktop test environment. Set `LUMEN_BENCH_BASELINE` to a second built checkout for paired direct-play runs. The scan benchmark generates its own fixtures and can work from a copy of a SQLite catalog supplied through `LUMEN_BENCH_DATABASE`. Command timings use `/usr/bin/time` on Linux or macOS.
+
+Run `out/lumen-build bench media` to compare probing, artwork, adaptive segments and progressive conversion against FFmpeg. Use `--probes` for fixture comparisons, `--audio` to check the join between independent audio segments or `--fuzz` for malformed inputs.
 
 Run `out/lumen-build bench decoders` to benchmark every native video decoder without starting the desktop or server. Pass one or more names to select a subset. FFmpeg generates moving 3840×2160 clips at 30 FPS on first use and caches them in `out/decoder-fixtures`. H.263 uses 1920×1080 because its dimensions cannot represent 4K.
 

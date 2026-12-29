@@ -49,7 +49,7 @@ We need to be on the same page with terminology. When communicating, use this la
 - **revision** has two meanings, so say which. A **library revision** is the counter that fences a reconciliation plan. A **file revision** names a file's exact bytes by size and modification time.
 - **playback session** means the server's record that a viewer is watching an item right now. It is short-lived and kept alive by heartbeats.
 - **grant** means a token scoped to media a viewer may fetch. A **download grant** belongs to one device and file and outlives any playback session.
-- **conversion** means the server transcoding a file with FFmpeg for a client that cannot decode it.
+- **conversion** means the server transcoding a file for a client that cannot decode it.
 - **watch group** means viewers watching the same item in sync over the server's WebSocket.
 
 ## The three ways to do damage
@@ -80,7 +80,7 @@ The most common defect in a repo like this is a change that works on the path yo
 - `out/lumen-build server --dev` builds the server and web app. Run `out/lumen-server` from the repository root. It listens on `127.0.0.1:3210` by default. Its database lives in the checkout's gitignored `data/`. Set `LUMEN_PORT` when another worktree holds the port. `.env.example` lists the settings.
 - `out/lumen-build web` rebuilds `apps/web/dist`. The server serves it at `/web` with the same routing, cookies and content security policy as production.
 - `out/lumen-build desktop` rebuilds the native desktop app (`out/lumen-desktop`). Launching it without `LUMEN_E2E_PROFILE` opens the real desktop profile. See rule 2.
-- The server needs `ffprobe` and FFmpeg on the path.
+- The server uses built-in codecs. Install FFmpeg and ffprobe for fixture generation, independent decoder checks and media benchmarks.
 - Stop what you started, by the PID you tracked. See rule 1.
 
 ## Verifying
@@ -136,6 +136,7 @@ Decisions and their alternatives: `docs/adr/`. Setup: `README.md`. Development: 
 - `apps/server/src` owns HTTP, WebSocket, accounts, catalog, watcher, media, conversions and jobs. `apps/server/linux` owns installation and service control.
 - `apps/desktop/main` is the native Blood `ui` desktop executable handling accounts, downloads, playback, device output and updates.
 - `packages/player` contains the Blood media readers, software decoders and presentation timeline.
+- `packages/encode` handles file-backed probing, artwork, subtitle extraction, encoding and muxing. Linux GPU adapters live in `apps/server/native`.
 - `apps/web` contains the `ui.web` WebAssembly entry point, browser host (`host.mjs`), and the media worker.
 - `packages/app` is the shared Blood `ui` frontend (`ui.View<Msg>`, `ui.kit`). `packages/browser` provides low-level JS/WASM host helpers.
 - `packages/client` holds shared playback, watch group and media cache policy. `packages/stream` handles browser media segments.
