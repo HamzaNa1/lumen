@@ -139,15 +139,16 @@ priv fn transform4(original: [i16], pred: [i16], at: u64, stride: u64, q: Quanti
         let levels = (std.simd.i32x4.max(v,zero-v)*scale[i&1]+bias)>>shift
         rows[i] = (levels^sign)-sign
     }
-    let m = square4(rows)
-    if separate { m[0] = 0 }
-    let count = 0u8
-    for i in 0u64..16 {
-        let v = m[player.SCAN4[i].to_u64()]
-        coded[i] = v.to_i16()
-        if v != 0 { count += 1 }
+    if separate { rows[0] &= std.simd.i32x4.from_array([0i32,-1,-1,-1]) }
+    if !std.simd.boolx4.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) {
+        coded = [0i16;16]
+        return 0
     }
-    count
+    let m = square4(rows)
+    for i in 0u64..16 {
+        coded[i] = m[player.SCAN4[i].to_u64()].to_i16()
+    }
+    std.simd.boolx16.bitmask(std.simd.i16x16.from_array(coded) != std.simd.i16x16.splat(0)).popcount().to_u8()
 }
 
 @inline
@@ -235,6 +236,7 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         if !y && mb.dc[plane] != 0 && mb.pattern < 16 { mb.pattern |= 16 }
     }
     for i in 0u64..blocks {
+        if mb.counts[base+i] == 0 && (!separate || dc[i] == 0) { continue }
         let at = (i%(n/4))*4+(i/(n/4))*4*n
         restore4(mut pred,at,n,q,r.ac[base+i],separate,dc[i],mb.counts[base+i])
     }

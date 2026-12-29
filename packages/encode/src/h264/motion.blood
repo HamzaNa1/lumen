@@ -67,6 +67,7 @@ priv fn predict_motion(neighbors: Surround, mb: Coded, part: u64) -> Vector {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn motion_cost(value: i16, predicted: i16) -> u64 {
     let x = (value.to_i64()-predicted.to_i64()).unsigned_abs()
     1+2*(63-(2*x+1).leading_zeros())
@@ -115,6 +116,7 @@ priv struct Search {
 }
 
 @inline
+@overflow(wrap)
 priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     if dx < -1024 || dx > 1023 || dy < -512 || dy > 511 { return }
     let x = s.x.to_i64()+(dx>>2)
@@ -136,15 +138,18 @@ priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     if cost < s.score { s.score = cost; s.best = v }
 }
 
-priv fn diamond(mut s: Search, step: i64) {
+@inline
+@overflow(wrap)
+priv fn diamond(mut s: Search, step: i64, last: Vector) {
     let x = s.best.x.to_i64()
     let y = s.best.y.to_i64()
-    try_vector(mut s,x-step,y)
-    try_vector(mut s,x+step,y)
-    try_vector(mut s,x,y-step)
-    try_vector(mut s,x,y+step)
+    if x-step != last.x.to_i64() { try_vector(mut s,x-step,y) }
+    if x+step != last.x.to_i64() { try_vector(mut s,x+step,y) }
+    if y-step != last.y.to_i64() { try_vector(mut s,x,y-step) }
+    if y+step != last.y.to_i64() { try_vector(mut s,x,y+step) }
 }
 
+@overflow(wrap)
 priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
     let threshold = s.w*s.h*std.num.clamp(s.lambda,2u64,10u64)/2
     try_vector(mut s,0,0)
@@ -159,18 +164,22 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
         if s.score == 100000000 { try_vector(mut s,0,0) }
     }
     if full && s.score > threshold*5 {
-        for step in [32i64,16,8] { diamond(mut s,step) }
+        for step in [32i64,16,8] { let center = s.best; diamond(mut s,step,center) }
     }
     let loops = if full { 9u64 } else { 3u64 }
+    // The previous center has already lost to this one.
+    let last = s.best
     for _ in 0u64..loops {
         let v = s.best
-        diamond(mut s,4)
+        diamond(mut s,4,last)
         if s.best == v || s.score <= threshold { break }
+        last = v
     }
     if cost < s.score { s.score = cost; s.best = best }
     if s.score <= threshold || (!full && s.score < 2*threshold) { return }
-    diamond(mut s,2)
-    if s.score > threshold { diamond(mut s,1) }
+    let center = s.best
+    diamond(mut s,2,center)
+    if s.score > threshold { let half = s.best; diamond(mut s,1,half) }
 }
 
 priv fn choose_motion(original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround,
@@ -224,11 +233,17 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
             let pitch = 16/factor
             let cols = w/factor
             let rows = h/factor
+            let pos = start+py/factor*pitch+px/factor
+            if cols == pitch {
+                player.avc_inter_block(ref.data[origin..],ref.width/factor,ref.height/factor,
+                    (x+px)/factor,(y+py)/factor,cols,rows,v.x,v.y,plane != 0,mut prediction[pos..pos+pitch*rows])
+                continue
+            }
             player.avc_inter_block(ref.data[origin..],ref.width/factor,ref.height/factor,
                 (x+px)/factor,(y+py)/factor,cols,rows,v.x,v.y,plane != 0,mut temp)
             for j in 0u64..rows {
-                let pos = start+(py/factor+j)*pitch+px/factor
-                let _ = std.slice.copy_from(mut prediction[pos..pos+cols],temp[j*cols..j*cols+cols])
+                let at = pos+j*pitch
+                let _ = std.slice.copy_from(mut prediction[at..at+cols],temp[j*cols..j*cols+cols])
             }
         }
     }
@@ -258,6 +273,7 @@ priv fn averaged_sad(src: [i16], a: [i16], at: u64, pitch: u64, b: [i16], start:
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
 
+@overflow(wrap)
 priv fn subpel_sad(s: Search, x: u64, y: u64, fx: u64, fy: u64) -> u64 {
     let w = s.ref.width
     let stride = w*3

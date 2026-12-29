@@ -22,6 +22,11 @@ priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst:
         if n == 16 && x+16 <= w {
             let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,start+x))
             std.simd.i16x16.store_slice(v,mut dst,row*16)
+        } else if n == 8 && x+8 <= w {
+            let a = src[start+x..start+x+8]
+            let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+                a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+            std.simd.i16x8.store_slice(v,mut dst,row*8)
         } else {
             for j in 0u64..n { dst[row*n+j] = src[start+std.num.min(x+j,w-1)].to_i16() }
         }
@@ -74,6 +79,19 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
     let mb = Coded { valid:true,kind:INTRA16,qp }
     let inter = if src.key { 1000000u64 } else {
         choose_motion(original,src.ref,x,y+16*s.start,neighbors,s.blocks[y/16*s.cols+x/16].motion[0],lambda,mut mb)
+    }
+    // One mode bit and two zero deltas leave no luma error at this cost.
+    if inter == 3*lambda && mb.kind == P16 && mb.motion[0] == (Vector {}) {
+        let frame = src.ref.width*src.ref.height
+        let at = frame+(s.start*16+y)/2*(w/2)+x/2
+        if sad8(original[256..],8,src.ref.data,at,w/2,8) == 0 &&
+            sad8(original[320..],8,src.ref.data,at+frame/4,w/2,8) == 0 {
+            save_prediction(mut s.recon,w,x,y,16,original)
+            for k in 0u64..2 {
+                save_prediction(mut s.recon.slice_mut(n+k*n/4,n+(k+1)*n/4),w/2,x/2,y/2,8,original[256+k*64..])
+            }
+            return Coded { valid:true,kind:SKIP,qp:s.qp }
+        }
     }
     if src.key || inter > 1024+lambda*300 {
         let mode = 2u8

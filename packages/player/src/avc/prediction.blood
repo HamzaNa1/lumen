@@ -5,7 +5,7 @@ namespace player
 pub fn avc_inter_block(src: [i16], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,
     dx: i16, dy: i16, chroma: bool, mut out: [i16]) {
     if stride > 8192 || height > 8192 || stride*height > src.len() ||
-        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < 256 ||
+        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < std.num.max(8u64,w)*h ||
         (w != 8 && w != 16 && !(chroma && w == 4)) || h > 16 || (chroma && w > 8) { return }
     let b = AvcBlock { stride,height,x,y,w,h,origin:0 }
     let offset = avc_sample_block(src,Motion { x:dx,y:dy,index:0 },b,8,chroma,mut out)
