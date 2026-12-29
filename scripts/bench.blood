@@ -7,6 +7,7 @@ priv const BENCH_HELP:str = """
       media                        measure probes, artwork, 4s segments and first output
       media --probes [FILES...]    compare bounded headers against ffprobe
       media --fuzz [FILES...]       mutate the fixture corpus and additional media files
+      media --fuzz-decode [FIRST [COUNT]]    exercise media decoding on deterministic mutations
       media --audio                 check the adaptive audio join
       media --seek FILE INDEX      measure file reads and first picture for a 4s segment
       media --compare FILE [N]     compare 4s of 1080p24 AVC/AAC using N threads (0 uses all)

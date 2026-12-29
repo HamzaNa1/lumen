@@ -12,6 +12,8 @@ pub struct Resampler {
     priv weights: Vec<f32> = []
 }
 
+pub fn Resampler.new(position: u64) -> Resampler { Resampler { position } }
+
 priv fn gcd(a: u64,b: u64) -> u64 {
     let x = a
     let y = b

@@ -165,6 +165,8 @@ pub struct Scaler {
     priv renderer: player.VideoRenderer = player.VideoRenderer.new()
 }
 
+pub fn Scaler.new() -> Scaler { Scaler {} }
+
 pub fn parallelism(threads: u64) -> u64 needs { std.tasks.Tasks } {
     let available = std.num.clamp(std.tasks.Tasks.width(),1u64,32u64)
     if threads == 0 { available } else { std.num.min(threads,available) }

@@ -25,7 +25,7 @@ priv fn mutate(mut input: Vec<u8>, mut seed: u64, step: u64) {
     if step%4 == 0 { input.truncate(draw(mut seed)%input.len()) }
 }
 
-priv fn fuzz_probes(extra: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+priv fn corpus(extra: [str]) -> (Vec<str>,Vec<Vec<u8>>) needs { std.sys.Fs } fails { wire.Error } {
     let files: Vec<str> = []
     let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
     for entry in entries {
@@ -37,6 +37,11 @@ priv fn fuzz_probes(extra: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { wir
     inputs.reserve(files.len())
     for path in files { inputs.push(std.sys.Fs.read(path) ?? { fail wire.internal("Cannot read $path") }) }
     if inputs.is_empty() { fail wire.bad("No fixtures") }
+    (move files,move inputs)
+}
+
+priv fn fuzz_probes(extra: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let (files,inputs) = corpus(extra)?
     let accepted = 0u64
     for i in 0u64..65536 {
         let seed = i+1
@@ -90,4 +95,63 @@ priv fn fuzz_outputs() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails 
         }
     }
     host.output("50000 subtitle mutations\t$valid decoded\n50000 artwork mutations\t$images decoded")
+}
+
+priv fn mutated_conversion(input: [u8], i: u64) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
+    let at = if i%5 == 0 { 0.0 } else { (i%37).to_f64()/40.0 }
+    let choice = player.Selection { seconds:at,video:i%3 != 1,audio:if i%3 == 2 { 0 } else { 1 } }
+    let polls = 0u64
+    let src = encode.Source.open(input.len(),choice,|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+        || { polls += 1; polls > 4096 },at+4.0)?
+    let .Some(chunk) = src.next(|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+        || { polls += 1; polls > 4096 })? else { return 0 }
+    let item = move chunk
+    let bytes = 0u64
+    if item.frame.width > 0 {
+        let v = encode.Video { width:128,height:72,main:i%3 == 0 }
+        let scaler = encode.Scaler.new()
+        let yuv = scaler.frame(mut item.frame,v,1,|| false,i&1 != 0)?
+        if i&1 == 0 {
+            let avc = encode.H264.new(v,1)?
+            bytes += avc.picture(yuv,|| false)?.len()
+        } else {
+            let vp8 = encode.Vp8.new(v,1)?
+            bytes += vp8.picture(yuv,|| false)?.len()
+        }
+    }
+    if !item.audio.samples.is_empty() {
+        let position = (at*48000.0).round().to_u64()
+        let stereo = encode.Resampler.new(position)
+        stereo.add(item.audio,item.start)?
+        let pcm: Vec<f32> = []
+        stereo.read(position+2048,true,mut pcm)?
+        if i&1 == 0 {
+            let aac = encode.Aac.new()?
+            bytes += aac.packet(pcm[..2048],pcm[2048..])?.len()
+        } else {
+            let opus = encode.Opus.new()?
+            bytes += opus.packet(pcm[..1920])?.len()
+        }
+    }
+    bytes
+}
+
+priv fn fuzz_decode(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let first = if args.is_empty() { 0u64 } else { std.num.parse_u64(args[0]) ?? { fail wire.bad("Invalid start") } }
+    let n = if args.len() < 2 { 65536u64 } else { std.num.parse_u64(args[1]) ?? { fail wire.bad("Invalid count") } }
+    if n == 0 || n > 1000000 || first > 4294967295 { fail wire.bad("Invalid mutation range") }
+    let (files,inputs) = corpus([])?
+    let outputs = 0u64
+    for i in first..first+n {
+        let seed = i+1
+        let k = draw(mut seed)%inputs.len()
+        if n == 1 || i%4096 == 0 { host.output("mutation $i  ${files[k]}") }
+        let input = inputs[k].clone()
+        mutate(mut input,mut seed,i)
+        if (try mutated_conversion(input,i)) is .Ok(bytes) && bytes > 0 {
+            if bytes > 1048576 { fail wire.bad("Excess output on ${files[k]} mutation $i") }
+            outputs += 1
+        }
+    }
+    host.output("$n mutated inputs\t$outputs produced encoded packets")
 }
