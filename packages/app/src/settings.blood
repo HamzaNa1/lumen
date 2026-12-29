@@ -78,6 +78,7 @@ pub fn prepare_settings(mut a: App) {
         a.encoding.load_error = ""
         let _ = a.send("settings", "transcode", "GET", "/admin/transcoding-settings", "", false)
     }
+    if a.category == "Transcoding" && a.encoding.encoder_status is .Idle { a.test_encoder() }
 }
 
 priv fn settings_divider(mut v: ui.View<Msg>, key: str) {
@@ -117,11 +118,12 @@ pub fn draw_settings_footer(
     save_label: str,
     discard_action: str,
     submit_form: str,
+    blocked: bool = false,
 ) {
     let ok_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_ok()) })
     let err_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MEDIUM), color: .Some(col_danger_text()) })
     let m_st = st_muted(mut v)
-    let dis = (!dirty && save_error.is_empty()) || saving
+    let dis = (!dirty && save_error.is_empty()) || saving || blocked
     lumen_divider(mut v, "foot_sep")
     v.row("settings_footer", ui.Box { w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(28.0, 14.0) }, |mut v| {
         v.row("st_wrap", ui.Box { w: .Fill, align: .Center, gap: 6.0 }, |mut v| {
@@ -308,7 +310,7 @@ priv fn draw_settings_modal(mut popup: SelectPopup, a: App, mut v: ui.View<Msg>)
                         "Transcoding" => {
                             let e = a.encoding
                             if e.loaded && e.load_error.is_empty() {
-                                draw_settings_footer(mut v, e.dirty(), e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding")
+                                draw_settings_footer(mut v, e.dirty(), e.saving, e.saved_note, e.save_error, "Save", "tc-discard", "transcoding", a.encoder_blocked())
                             }
                         }
                         _ => {}
@@ -639,6 +641,8 @@ priv fn draw_transcoding_settings(mut popup: SelectPopup, a: App, mut v: ui.View
         let warning = a.encoder_warning()
         if !warning.is_empty() {
             alert_banner(mut v, "unsupported_gpu", warning)
+        } else if a.can_test_encoder() {
+            draw_encoder_test(a, mut v, form)
         } else if e.encoder != "cpu" {
             let gpu_desc = if e.encoder == "vaapi" {
                 "Separate render paths with commas. Lumen uses the least busy device."
@@ -704,6 +708,7 @@ fn UpdateState.discard(mut u: UpdateState) {
 
 fn App.dismiss_settings(mut a: App) {
     a.discard_playback()
+    a.reset_encoder_test()
     a.encoding.discard()
     if a.desktop {
         a.set_field("route", "")
@@ -737,7 +742,14 @@ pub fn handle_settings_action(mut a: App, name: str, _id: str) -> bool {
             true
         }
         "prefs-discard" => { a.discard_playback(); true }
-        "tc-discard" => { a.encoding.discard(); a.warning = .None; true }
+        "test-encoder" => { a.test_encoder(); true }
+        "tc-discard" => {
+            a.reset_encoder_test()
+            a.encoding.discard()
+            a.test_encoder()
+            a.warning = .None
+            true
+        }
         "upd-discard" => { a.updates.discard(); true }
         "update-download" => {
             if !a.updates.release_url.is_empty() { a.emit(cmd_open_external(a.updates.release_url.clone())) }
@@ -787,6 +799,7 @@ pub fn submit_settings_form(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) -> bo
             a.warning = .None
             let e = a.encoding
             if !e.dirty() || e.saving { return true }
+            if a.encoder_blocked() { a.test_encoder(); return true }
             for limit in e.job_limits() {
                 if limit.name == "tc_gpu_jobs" && e.encoder == "cpu" { continue }
                 let error = number_error(limit.value, 1, limit.maximum)
@@ -798,15 +811,12 @@ pub fn submit_settings_form(mut a: App, form: str, mut cmds: ui.Cmds<Msg>) -> bo
             let th = std.num.parse_i64(e.threads.trim()) ?? 0
             let mj = std.num.parse_i64(e.max_jobs.trim()) ?? 1
             let gj = std.num.parse_i64(e.gpu_jobs.trim()) ?? 1
-            let gpus_arr: Vec<str> = []
-            for part in e.gpus.split(",") {
-                let t = part.trim()
-                if !t.is_empty() { gpus_arr.push(wire.quote(t)) }
-            }
-            if gpus_arr.is_empty() { gpus_arr.push("\"0\"") }
-            let body = """
-            {"enabled":${e.enabled},"encoder":${wire.quote(e.encoder)},"ffmpeg":${wire.quote(e.ffmpeg.trim())},"gpus":[${std.text.join(gpus_arr,",")}],"softwareVideo":${e.software_video},"threads":$th,"maxJobs":$mj,"gpuJobs":$gj}
-            """
+            let gpus = e.gpu_ids()
+            if gpus.is_empty() { gpus.push("0") }
+            let body = std.json.encode(wire.Transcoding {
+                enabled: e.enabled, encoder: e.encoder.clone(), ffmpeg: e.ffmpeg.trim(), gpus: move gpus,
+                softwareVideo: e.software_video, threads: th, maxJobs: mj, gpuJobs: gj
+            })
             a.encoding.saving = true
             a.encoding.save_error = ""
             a.encoding.saved_note = ""

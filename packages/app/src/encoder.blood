@@ -1,0 +1,130 @@
+namespace app
+
+fn EncodingDraft.gpu_ids(e: EncodingDraft) -> Vec<str> {
+    let ids: Vec<str> = []
+    for part in e.gpus.split(",") {
+        let id = part.trim()
+        if !id.is_empty() { ids.push(id) }
+    }
+    ids
+}
+
+fn App.can_test_encoder(a: App) -> bool {
+    a.encoding.loaded && a.encoding.encoder != "cpu" && a.has("encoderTest") && a.has("hardwareEncoding")
+}
+
+fn App.encoder_blocked(a: App) -> bool {
+    a.encoding.enabled && a.can_test_encoder() && !(a.encoding.encoder_status is .Passed)
+}
+
+fn App.reset_encoder_test(mut a: App) {
+    a.emit(cmd_clear_timer(TIMER_ENCODER_TEST))
+    a.cancel_group("settings", "test-encoder")
+    a.encoding.encoder_status = .Idle
+}
+
+fn App.test_encoder(mut a: App) {
+    if !a.can_test_encoder() || a.encoding.saving || a.encoding.encoder_status is .Testing ||
+        !a.admin() || a.offline || a.dialog != "settings" || a.category != "Transcoding" { return }
+    a.emit(cmd_clear_timer(TIMER_ENCODER_TEST))
+    let ids = a.encoding.gpu_ids()
+    if ids.is_empty() {
+        a.encoding.encoder_status = .Failed("Enter a GPU device to test.")
+        return
+    }
+    let body = std.json.encode(wire.EncoderTest { encoder: a.encoding.encoder.clone(), gpus: move ids })
+    a.encoding.encoder_status = .Testing
+    let _ = a.send("settings", "test-encoder", "POST", "/admin/transcoding-settings/test", body, false)
+}
+
+fn App.encoder_result(mut a: App, status: i32, body: str) {
+    if status != 200 {
+        a.encoding.encoder_status = .Failed(error_message(status, body))
+        return
+    }
+    let checked = wire.encoder_test(body) ?? {
+        a.encoding.encoder_status = .Failed("The server returned an invalid encoder test result.")
+        return
+    }
+    if checked.encoder == a.encoding.encoder && checked.gpus == a.encoding.gpu_ids() {
+        a.encoding.encoder_status = .Passed
+    } else {
+        a.encoding.encoder_status = .Failed("The server tested a different device. Test again.")
+    }
+}
+
+fn App.encoder_message(a: App) -> str {
+    match a.encoding.encoder_status {
+        .Idle => "",
+        .Testing => "Testing H.264 encoding on the server…",
+        .Failed(message) => message.clone(),
+        .Passed => {
+            let count = a.encoding.gpu_ids().len()
+            if count == 1 { "H.264 encoding verified for adaptive and progressive playback." }
+            else { "H.264 encoding verified on all $count devices." }
+        }
+    }
+}
+
+priv fn draw_encoder_test(a: App, mut v: ui.View<Msg>, form: str) {
+    let e = a.encoding
+    let busy = e.encoder_status is .Testing
+    let failed = e.encoder_status is .Failed(_)
+    let verified = e.encoder_status is .Passed
+    let hint = if e.encoder == "vaapi" { "Separate render paths with commas" } else { "Separate GPU numbers with commas" }
+    v.col("gpu", ui.Box { gap: 6.0 }, |mut v| {
+        v.row("labels", ui.Box { w: .Fill, align: .Center, gap: 8.0 }, |mut v| {
+            v.text_box("label", "GPU devices", .Fill, .Fixed { pt: line_height(13.0) }, st_label_settings(mut v))
+            v.text("hint", hint, st_muted(mut v, 12.0))
+        })
+        v.row("input", ui.Box { w: .Fill, gap: 10.0, align: .Center }, |mut v| {
+            v.col("device", ui.Box { w: .Fill }, |mut v| {
+                text_input_opts(mut v, "gp", "GPU devices", e.gpus, "tc_gpus", TextInputOpts {
+                    submit_form: form.clone(), settings_style: true, hide_label: true, disabled: e.saving
+                })
+            })
+            draw_lumen_btn(mut v, "test", "Test encoder", "secondary", "field", false, busy || e.saving,
+                Msg.Action { name: "test-encoder", id: "" })
+        })
+        let color = if verified { col_ok() } else if failed { col_danger_text() } else { col_muted() }
+        let style = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(color) })
+        v.row("result", ui.Box { w: .Fill, min_h: 18.0, gap: 6.0, align: .Center }, |mut v| {
+            if verified || failed { draw_icon(mut v, "icon", if verified { "circle-check" } else { "alert" }, 15.0, color) }
+            let message = if e.encoder_status is .Idle { "Lumen uses the least busy device." } else { a.encoder_message() }
+            v.text_box("message", message, .Fill, .Hug, style)
+        })
+    })
+}
+
+test "the desktop can only enable the hardware configuration that passed its most recent test" {
+    let a = App.new(true)
+    a.identity = r#"{"capabilities":{"transcoding":true,"builtInTranscoding":true,"hardwareEncoding":true,"encoderTest":true}}"#
+    a.user = r#"{"role":"admin"}"#
+    a.phase = "ready"
+    a.dialog = "settings"
+    a.category = "Transcoding"
+    a.encoding = EncodingDraft { loaded:true, enabled:true, orig_enabled:true, gpus:"0", orig_gpus:"0",
+        ffmpeg:"built-in", threads:"2", max_jobs:"3", gpu_jobs:"1" }
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut a,.SelectChoice { name:"tc_encoder",value:"nvenc" },mut cmds)
+    assert a.encoder_blocked() && a.encoding.encoder_status is .Testing
+    let first = a.sequence
+    update(mut a,.FieldChanged { name:"tc_gpus",value:"0, 1" },mut cmds)
+    update(mut a,.Host(HostEvent { kind:"timer",id:TIMER_ENCODER_TEST }),mut cmds)
+    let second = a.sequence
+    assert second != first
+    let attempts = a.take_commands()
+    assert attempts.any(|c| c.kind == "http" && c.id == second && c.method == "POST" && c.path == "/admin/transcoding-settings/test")
+    update(mut a,.Host(HostEvent { kind:"http",id:first,status:200,body:r#"{"encoder":"nvenc","gpus":["0"]}"# }),mut cmds)
+    update(mut a,.SubmitForm("transcoding"),mut cmds)
+    assert a.encoder_blocked() && !a.encoding.saving && a.sequence == second
+    let verified = r#"{"encoder":"nvenc","gpus":["0","1"]}"#
+    update(mut a,.Host(HostEvent { kind:"http",id:second,status:200,body:verified }),mut cmds)
+    assert !a.encoder_blocked() && a.encoding.encoder_status is .Passed
+    update(mut a,.FieldChanged { name:"tc_gpu_jobs",value:"2" },mut cmds)
+    update(mut a,.SubmitForm("transcoding"),mut cmds)
+    let requests = a.take_commands()
+    let submitted = requests.find_index(|c| c.kind == "http" && c.method == "PUT") ?? { fail wire.bad("No saved GPU settings.") }
+    let saved = wire.conversion_settings(requests[submitted].body)?
+    assert saved.encoder == "nvenc" && saved.gpus == ["0","1"] && saved.gpuJobs == 2
+}

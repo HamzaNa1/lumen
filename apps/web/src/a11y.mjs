@@ -1265,6 +1265,13 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       }))
       dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
       if (tc.encoderWarning) dlg.appendChild(el('div', { role: 'alert', text: tc.encoderWarning }))
+      if (tc.encoderTest) {
+        dlg.appendChild(btn('Test encoder', () => dispatch({ kind: 'action', name: 'test-encoder' }), {
+          'data-a11y-key': 'action:test-encoder',
+          disabled: !!tc.saving || !!tc.testRunning,
+        }))
+        if (tc.testMessage) dlg.appendChild(el('div', { role: tc.testFailed ? 'alert' : 'status', text: tc.testMessage }))
+      }
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
         'data-a11y-key': 'toggle:tc_sw',
@@ -1284,7 +1291,7 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       }, [btn(tc.saveError ? 'Retry' : 'Save transcoding settings', null, {
         type: 'submit',
         'data-a11y-key': 'save:transcoding',
-        disabled: (!tc.dirty && !tc.saveError) || !!tc.saving,
+        disabled: (!tc.dirty && !tc.saveError) || !!tc.saving || !!tc.saveBlocked,
       })]))
     }
   } else if (s.dialog === 'user') {

@@ -200,25 +200,51 @@ priv fn conversion_settings(mut d:pw.Driver, lab:Lab, p:pw.Page) needs { std.sys
     d.has_value(p,pw.label("CPU threads per job"),"3")?
     d.screenshot(p,"${lab.config.artifacts}/transcoding-cpu.png",true)?
     if host.linux() {
+        let test_button = setting_element("button","Test encoder")
+        let alert = setting_element("alert","")
+        let hold = pw.Rule {exact:"/api/v1/admin/transcoding-settings/test",method:"POST",count:1}
+        d.routes(p,[hold.clone()])?
         choose(mut d,p,"Video encoder","NVIDIA NVENC")?
-        d.enter(p,"GPU devices","0,1")?
+        let first = d.hold_request(p,"")?
+        d.contains(p,status,"Testing H.264")?
+        d.enabled(p,test_button,false)?
+        d.enabled(p,save,false)?
+        d.enter(p,"GPU devices","65535")?
+        d.abort(first)?
+        d.contains(p,alert,"GPU 65535")?
+        d.enabled(p,save,false)?
+        d.enabled(p,test_button,true)?
+        d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png",true)?
+        d.routes(p,[hold])?
+        d.click(p,test_button)?
+        let retest = d.hold_request(p,"")?
+        d.contains(p,status,"Testing H.264")?
+        d.release(retest)?
+        d.contains(p,alert,"GPU 65535")?
+        d.routes(p,[])?
+        d.enter(p,"GPU devices","65535,1")?
         d.enter(p,"Maximum jobs per GPU","3")?
+        d.click(p,enable)?
         d.click(p,save)?
-        d.text_is(p,status,saved)?
+        d.visible(p,pw.text(saved))?
         d.reload(p)?
         open_settings(mut d,p,"Transcoding")?
-        d.has_value(p,pw.label("GPU devices"),"0,1")?
+        d.has_value(p,pw.label("GPU devices"),"65535,1")?
         d.has_value(p,pw.label("Maximum jobs per GPU"),"3")?
-        d.screenshot(p,"${lab.config.artifacts}/transcoding-gpu.png",true)?
         d.enter(p,"GPU devices","2")?
         d.key(p,"Escape")?
         open_settings(mut d,p,"Transcoding")?
-        d.has_value(p,pw.label("GPU devices"),"0,1")?
+        d.has_value(p,pw.label("GPU devices"),"65535,1")?
+        d.enabled(p,save,false)?
+        d.click(p,enable)?
+        d.contains(p,alert,"GPU 65535")?
         d.enabled(p,save,false)?
         choose(mut d,p,"Video encoder","VAAPI (Intel / AMD on Linux)")?
         d.has_value(p,pw.label("GPU devices"),"/dev/dri/renderD128")?
         choose(mut d,p,"Video encoder","CPU (software)")?
         d.exact_count(p,pw.label("GPU devices"),0)?
+        d.exact_count(p,test_button,0)?
+        d.exact_count(p,alert,0)?
     }
     d.click(p,enable)?
     d.click(p,save)?

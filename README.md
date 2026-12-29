@@ -235,7 +235,9 @@ Lumen is built specifically for movies and shows, and it does less on purpose: n
 
 No. The server includes its own media engine. CPU conversion works without installing FFmpeg or ffprobe.
 
-On Linux, choose **Settings → Transcoding → Video encoder** to use hardware H.264 encoding. For VAAPI, install your GPU's VA driver and give Lumen access to the render device, usually `/dev/dri/renderD128`. The Docker image includes VA drivers. For NVENC, install the NVIDIA driver, expose the GPU to the container if using Docker, and enter its numeric device ID. If the selected device is unavailable, video conversion fails until you restore access or switch back to CPU. WebM video always uses software encoding.
+On Linux, choose **Settings → Transcoding → Video encoder** to use hardware H.264 encoding. For VAAPI, install your GPU's VA driver and give Lumen access to the render device, usually `/dev/dri/renderD128`. The Docker image includes VA drivers. For NVENC, install the NVIDIA driver, expose the GPU to the container if using Docker, and enter its numeric device ID.
+
+Lumen tests each device when you select an encoder or edit the list. If a test fails, check access to the device and choose **Test encoder** to try again. You can also switch back to CPU. WebM video always uses software encoding.
 
 </details>
 

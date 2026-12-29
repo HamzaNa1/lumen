@@ -18,6 +18,9 @@ pub const TIMER_ENDS_AT_TICK: u32 = 13u32
 pub const TIMER_WATCH_HEARTBEAT: u32 = 14u32
 pub const TIMER_WATCH_REJOIN: u32 = 15u32
 pub const TIMER_SKELETON: u32 = 16u32
+pub const TIMER_ENCODER_TEST: u32 = 17u32
+
+pub enum EncoderStatus { Idle, Testing, Passed, Failed(str) }
 
 @derive(std.Json, Eq)
 pub struct HostCmd {

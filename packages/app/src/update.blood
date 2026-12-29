@@ -298,7 +298,15 @@ priv fn handle_field_change(mut a: App, name: str, value: str) {
             a.dl_draft.edited()
         }
         "tc_ffmpeg" => { a.encoding.ffmpeg = value.clone(); a.encoding.edited() }
-        "tc_gpus" => { a.encoding.gpus = value.clone(); a.encoding.edited() }
+        "tc_gpus" => {
+            if a.encoding.saving || value == a.encoding.gpus { return }
+            a.encoding.gpus = value.clone()
+            a.encoding.edited()
+            if a.can_test_encoder() {
+                a.reset_encoder_test()
+                a.emit(cmd_timer(TIMER_ENCODER_TEST, 400))
+            }
+        }
         "tc_threads" => { a.encoding.threads = job_limit_text(value); a.encoding.edited() }
         "tc_max_jobs" => { a.encoding.max_jobs = job_limit_text(value); a.encoding.edited() }
         "tc_gpu_jobs" => { a.encoding.gpu_jobs = job_limit_text(value); a.encoding.edited() }
@@ -326,7 +334,11 @@ priv fn handle_toggle(mut a: App, name: str) {
             a.preferences.edited()
         }
         "upd_auto" => { a.updates.automatic_draft = !a.updates.automatic_draft; a.updates.automatic_dirty = a.updates.automatic != .Some(a.updates.automatic_draft) }
-        "tc_enabled" => { a.encoding.enabled = !a.encoding.enabled; a.encoding.edited() }
+        "tc_enabled" => {
+            a.encoding.enabled = !a.encoding.enabled
+            a.encoding.edited()
+            if a.encoding.enabled && a.encoding.encoder_status is .Idle { a.test_encoder() }
+        }
         "tc_sw" => { a.encoding.software_video = !a.encoding.software_video; a.encoding.edited() }
         _ => {}
     }
@@ -363,9 +375,15 @@ priv fn handle_choice(mut a: App, name: str, value: str) {
         "dl_unopened" => { a.dl_draft.remove_unopened = value.clone(); a.dl_draft.edited() }
         "dl_cache" => { a.dl_draft.streaming_cache = value.clone(); a.dl_draft.edited() }
         "tc_encoder" => {
-            a.encoding.encoder = value.clone()
-            a.encoding.gpus = if value == "vaapi" { "/dev/dri/renderD128" } else { "0" }
-            a.encoding.edited()
+            if a.encoding.saving { return }
+            a.reset_encoder_test()
+            if a.encoding.encoder != value {
+                a.encoding.encoder = value.clone()
+                a.encoding.gpus = if value == a.encoding.orig_encoder { a.encoding.orig_gpus.clone() }
+                    else if value == "vaapi" { "/dev/dri/renderD128" } else { "0" }
+                a.encoding.edited()
+            }
+            a.test_encoder()
         }
         "pl_audio" => {
             a.player.audio_id = value.clone()
@@ -710,6 +728,7 @@ priv fn handle_web_media_event(mut a: App, kind: str, body: str) {
 
 priv fn handle_timer(mut a: App, id: u32, interacting: bool = false) {
     match id {
+        TIMER_ENCODER_TEST => { if a.encoding.encoder_status is .Idle { a.test_encoder() } }
         TIMER_SEARCH => {
             if a.path == "/search" {
                 a.emit(cmd_navigate(a.route_url(), true))
@@ -1222,6 +1241,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                         a.preferences.save_error = error_message(status, body)
                     }
                 }
+                "test-encoder" => a.encoder_result(status, body),
                 "transcode" => {
                     if !ok { a.encoding.load_error = error_message(status, body); return }
                     let en = wire.flag(body, "enabled")
@@ -1256,6 +1276,7 @@ priv fn handle_http_result(mut a: App, id: u32, status: i32, response: str, stal
                         orig_max_jobs: mj
                         orig_gpu_jobs: gj
                     }
+                    a.test_encoder()
                 }
                 "save-tc" => {
                     a.encoding.saving = false

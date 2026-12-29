@@ -69,6 +69,7 @@ pub struct EncodingDraft {
     save_error: str = ""
     enabled: bool = false
     encoder: str = "cpu"
+    encoder_status: EncoderStatus = .Idle
     ffmpeg: str = ""
     gpus: str = ""
     software_video: bool = true
