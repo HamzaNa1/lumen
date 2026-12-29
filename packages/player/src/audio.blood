@@ -60,7 +60,7 @@ priv fn rear_speakers(count: u64) -> u32 {
     match count { 4 => 0x33, 5 => 0x37, 6 => 0x3f, _ => 0 }
 }
 
-priv fn stereo_matrix(audio: Audio, stereo: bool) -> [[f64;8];2] {
+pub fn stereo_matrix(audio: Audio, stereo: bool) -> [[f64;8];2] {
     let weights = [[0.0f64;8];2]
     let center = 0.7071067811865476f64
     if audio.channels == 1 {

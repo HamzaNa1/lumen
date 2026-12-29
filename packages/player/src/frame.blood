@@ -206,6 +206,10 @@ priv fn take_wide(mut pool: Vec<VideoBuffer>, len: u64) -> VideoBuffer {
     VideoBuffer { samples: Vec.filled(len,0i16) }
 }
 
+priv fn video_buffer(move s: PlanarSource) -> VideoBuffer {
+    VideoBuffer { samples: move s.samples, bytes: move s.bytes, versions: move s.versions, flat: move s.flat, blocks: move s.blocks, stride: s.stride, alternating: s.alternating }
+}
+
 pub struct VideoRenderer {
     priv colors: ColorOutput = ColorOutput {}
 }
@@ -240,7 +244,7 @@ priv fn render_samples(mut r: VideoRenderer, mut frame: Frame, width: u64, heigh
         rgb.pixel_aspect = frame.pixel_aspect
         rgb.chroma = frame.chroma
         frame = move rgb
-        spent = VideoBuffer { samples: move s.samples, bytes: move s.bytes, versions: move s.versions, flat: move s.flat, blocks: move s.blocks, stride: s.stride, alternating: s.alternating }
+        spent = video_buffer(move s)
     }
     frame.prepare_texture(width,height)
     spent

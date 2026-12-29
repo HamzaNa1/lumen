@@ -2,6 +2,7 @@ namespace player
 
 @derive(Copy)
 pub struct Selection {
+    video: bool = true
     seconds: f64 = 0.0
     step: i64 = 0
     audio: u64 = 1
@@ -441,7 +442,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
     p.duration = p.movie.duration
     if !target.seconds.is_finite() { fail .Malformed }
     let time = std.num.clamp(target.seconds,0.0,p.duration)
-    p.video = p.movie.track_index(.Video,1) ?? NO_TRACK
+    p.video = if target.video { p.movie.track_index(.Video,1) ?? NO_TRACK } else { NO_TRACK }
     p.subtitle = p.movie.track_index(.Subtitle,target.subtitle) ?? NO_TRACK
     if p.video != NO_TRACK {
         let track = p.movie.tracks[p.video]

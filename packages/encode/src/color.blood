@@ -1,0 +1,75 @@
+namespace encode
+
+@inline(always)
+priv fn limited(x: i64, white: i64) -> u8 { std.num.clamp(x,16,white).to_u8() }
+
+priv fn to_709(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool) {
+    let (r,b) = match matrix {
+        1 => (0.2126f64,0.0722f64)
+        4 => (0.30f64,0.11f64)
+        7 => (0.212f64,0.087f64)
+        9 => (0.2627f64,0.0593f64)
+        _ => (0.299f64,0.114f64)
+    }
+    let g = 1.0-r-b
+    let range = if full { 255.0 } else { 224.0 }
+    let u = (0.0722-0.7152*b/g)*2.0*(1.0-b)
+    let v = (0.2126-0.7152*r/g)*2.0*(1.0-r)
+    let ybias = if full { 0i64 } else { 16i64 }
+    let yy = if full { 3518i64 } else { 4096i64 }
+    let yu = (4096.0*219.0*u/range).round().to_i64()
+    let yv = (4096.0*219.0*v/range).round().to_i64()
+    let uu = (4096.0*224.0*(2.0*(1.0-b)-u)/(1.8556*range)).round().to_i64()
+    let uv = (-4096.0*224.0*v/(1.8556*range)).round().to_i64()
+    let vu = (-4096.0*224.0*u/(1.5748*range)).round().to_i64()
+    let vv = (4096.0*224.0*(2.0*(1.0-r)-v)/(1.5748*range)).round().to_i64()
+    let n = w*h
+    for row in 0u64..h/2 {
+        for x in 0u64..w/2 {
+            let at = row*2*w+x*2
+            let cb = n+row*(w/2)+x
+            let cr = cb+n/4
+            let a = pixels[cb].to_i64()-128
+            let c = pixels[cr].to_i64()-128
+            let offset = 2048+yu*a+yv*c+16*4096-ybias*yy
+            for i in [at,at+1,at+w,at+w+1] { pixels[i] = limited((pixels[i].to_i64()*yy+offset)>>12,235) }
+            pixels[cb] = limited(128+((a*uu+c*uv+2048)>>12),240)
+            pixels[cr] = limited(128+((a*vu+c*vv+2048)>>12),240)
+        }
+    }
+}
+
+priv fn rgba420(mut pixels: [u8], w: u64, h: u64, data: [u8], width: u64, height: u64) fails { player.Error } {
+    if data.len() < width*height*4 { fail .Video }
+    let n = w*h
+    for row in 0u64..h/2 {
+        for x in 0u64..w/2 {
+            let cb = n+row*(w/2)+x
+            let u = 0i64
+            let v = 0i64
+            for k in 0u64..4 {
+                let px = x*2+k%2
+                let py = row*2+k/2
+                let i = (std.num.min(py,height-1)*width+std.num.min(px,width-1))*4
+                let r = data[i].to_i64()
+                let g = data[i+1].to_i64()
+                let b = data[i+2].to_i64()
+                pixels[py*w+px] = limited(16+((748*r+2516*g+254*b+2048)>>12),235)
+                u += -412*r-1387*g+1799*b
+                v += 1799*r-1634*g-165*b
+            }
+            pixels[cb] = limited(128+((u+8192)>>14),240)
+            pixels[cb+n/4] = limited(128+((v+8192)>>14),240)
+        }
+    }
+}
+
+test "limited 709 planes pad the final row and column of a 3 by 1 RGB source" {
+    provide { std.tasks.PoolTasks } {
+        let frame = player.Frame.from_rgba(3,1,[0,0,0,255,255,255,255,255,255,0,0,255])
+        let scaler = Scaler {}
+        let v = Video { width:4,height:2 }
+        let pixels = scaler.frame(mut frame,v,1,|| false)?
+        assert pixels == [16u8,235,63,63,16,235,63,63,128,102,128,240]
+    }
+}
