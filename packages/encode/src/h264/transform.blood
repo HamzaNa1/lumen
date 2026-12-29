@@ -149,6 +149,11 @@ priv fn pair_quant(row: simd<i16,8>, q: Quantizer, k: u64) -> simd<i16,8> {
 }
 
 @inline(always)
+priv fn coefficient_mask(coeff: [i16;16]) -> u32 {
+    std.simd.boolx16.bitmask(std.simd.i16x16.from_array(coeff) != std.simd.i16x16.splat(0))
+}
+
+@inline(always)
 priv fn pair_scan(rows: [simd<i16,8>;4], k: u64, mut coeff: [i16;16]) -> u8 {
     let a = std.simd.i16x8.to_array(rows[0])
     let b = std.simd.i16x8.to_array(rows[1])
@@ -156,7 +161,7 @@ priv fn pair_scan(rows: [simd<i16,8>;4], k: u64, mut coeff: [i16;16]) -> u8 {
     let d = std.simd.i16x8.to_array(rows[3])
     coeff = [a[k],a[k+1],b[k],c[k],b[k+1],a[k+2],a[k+3],b[k+2],
         c[k+1],d[k],d[k+1],c[k+2],b[k+3],c[k+3],d[k+2],d[k+3]]
-    std.simd.boolx16.bitmask(std.simd.i16x16.from_array(coeff) != std.simd.i16x16.splat(0)).popcount().to_u8()
+    coefficient_mask(coeff).popcount().to_u8()
 }
 
 @overflow(wrap)

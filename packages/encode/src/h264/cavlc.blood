@@ -41,50 +41,57 @@ priv fn level_code(mut b: Writer, v: i16, suffix: u64, first: bool) {
     }
 }
 
-priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16], count: u64, nc: u64) {
-    let pos = [0u64;16]
+priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16;16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
+    let fixed = !chroma_dc && nc >= 8
+    let table = if chroma_dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
+    if count == 0 {
+        if fixed { put(mut b,6,3) } else { symbol(mut b,c,player.TOKEN[table],0) }
+        return
+    }
+    let mask = coefficient_mask(coeff).to_u64()>>first
     let trailer = 0u64
     let signs = 0u64
-    if count > 0 {
-        let found = 0u64
-        let i = coeff.len()
-        while found < count && i > 0 {
-            i -= 1
-            let v = coeff[i]
-            if v == 0 { continue }
-            if trailer < 3 && trailer == found && (v == 1 || v == -1) {
-                signs = signs*2+if v < 0 { 1u64 } else { 0u64 }
-                trailer += 1
-            }
-            pos[found] = i
-            found += 1
-        }
+    let positions = mask
+    while trailer < 3 && positions != 0 {
+        let i = 63-positions.leading_zeros()
+        let v = coeff[first+i]
+        if v != 1 && v != -1 { break }
+        signs = 2*signs+set(v < 0)
+        positions ^= 1u64<<i
+        trailer += 1
     }
-    let dc = coeff.len() == 4
     let token = 4*count+trailer
-    if !dc && nc >= 8 { put(mut b,6,if count == 0 {3} else {token-4}) }
-    else {
-        let table = if dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
-        symbol(mut b,c,player.TOKEN[table],token)
-    }
-    if count == 0 { return }
-    if trailer > 0 { put(mut b,trailer,signs) }
+    let code = if fixed { Codeword { len:6,bits:token-4 } } else { c.codes[player.TOKEN[table]+token] }
+    put(mut b,code.len+trailer,(code.bits<<trailer)|signs)
     let suffix = if count > 10 && trailer < 3 { 1u64 } else { 0u64 }
-    for i in trailer..count {
-        let v = coeff[pos[i]]
-        level_code(mut b,v,suffix,i == trailer && trailer < 3)
+    let adjust = trailer < 3
+    while positions != 0 {
+        let i = 63-positions.leading_zeros()
+        let v = coeff[first+i]
+        positions ^= 1u64<<i
+        level_code(mut b,v,suffix,adjust)
+        adjust = false
         if suffix == 0 { suffix = 1 }
         if suffix < 6 && v.to_i64().unsigned_abs() > 3u64<<(suffix-1) { suffix += 1 }
     }
-    if count == coeff.len() { return }
-    let zeros = pos[0]+1-count
-    symbol(mut b,c,if dc { player.DC_ZEROS[count-1] } else { player.ZEROS[count-1] },zeros)
-    for i in 1u64..count {
+    if count == (if chroma_dc { 4u64 } else { 16-first }) { return }
+    // TotalZeros and all run_before symbols for a 4x4 block fit in 30 bits.
+    let prev = 63-mask.leading_zeros()
+    let zeros = prev+1-count
+    let root = if chroma_dc { player.DC_ZEROS[count-1] } else { player.ZEROS[count-1] }
+    let runs = c.codes[root+zeros]
+    for _ in 1u64..count {
         if zeros == 0 { break }
-        let run = pos[i-1]-pos[i]-1
-        symbol(mut b,c,player.RUN[std.num.min(7u64,zeros)-1],run)
+        mask ^= 1u64<<prev
+        let i = 63-mask.leading_zeros()
+        let run = prev-i-1
+        let next = c.codes[player.RUN[std.num.min(7u64,zeros)-1]+run]
+        runs.bits = (runs.bits<<next.len)|next.bits
+        runs.len += next.len
         zeros -= run
+        prev = i
     }
+    put(mut b,runs.len,runs.bits)
 }
 
 @inline(always)
@@ -100,15 +107,15 @@ priv fn vlc_residual(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded
         if (mb.pattern>>g.to_u8())&1 == 0 { continue }
         for j in g*4..g*4+4 {
             let i = player.BLOCK_ORDER[j].to_u64()
-            vlc_block(mut b,c,r.ac[i][first..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i))
+            vlc_block(mut b,c,r.ac[i],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),first)
         }
     }
     if mb.pattern >= 16 {
-        for k in 1u64..3 { vlc_block(mut b,c,r.dc[k][..4],mb.dc[k].to_u64(),0) }
+        for k in 1u64..3 { vlc_block(mut b,c,r.dc[k],mb.dc[k].to_u64(),0,0,true) }
     }
     if mb.pattern >= 32 {
         for i in 16u64..24 {
-            vlc_block(mut b,c,r.ac[i][1..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i))
+            vlc_block(mut b,c,r.ac[i],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),1)
         }
     }
 }
