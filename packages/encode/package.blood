@@ -1,0 +1,7 @@
+Package {
+    name: "encode"
+    src: "src"
+    caps: []
+    test_caps: [.Fs, .Scheduler]
+    deps: [Dep { name: "player" }]
+}

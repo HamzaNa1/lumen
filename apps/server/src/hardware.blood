@@ -1,0 +1,66 @@
+namespace server
+
+@repr(C)
+priv struct DeviceConfig {
+    width: u32
+    height: u32
+    rate: u32
+    divisor: u32
+    bitrate: u32
+    gop: u32
+    main: u32
+    level: u32
+}
+
+priv extern service VideoDevices {
+    fn open(config: DeviceConfig, va: i32, device: std.ffi.CStr) -> u64 = "lumen_video_open"
+    fn encode(handle: u64, frame: u32, src: [u8], sps: [u8], pps: [u8], mut dst: [u8]) -> i32 = "lumen_video_encode"
+    fn close(handle: u64) = "lumen_video_close"
+}
+
+priv struct DeviceEncoder {
+    handle: u64
+    format: encode.Video
+    headers: encode.Headers
+    packet: Vec<u8>
+    position: u64 = 0
+}
+
+priv fn open_device(v: encode.Video, backend: str, gpu: str) -> DeviceEncoder needs { VideoDevices } fails { wire.Error } {
+    let unavailable = service_unavailable("The selected $backend encoder is unavailable")
+    if !v.valid() || (backend != "vaapi" && backend != "nvenc") { fail unavailable }
+    let params = DeviceConfig {
+        width:v.width.to_u32(), height:v.height.to_u32(), rate:v.rate.to_u32(), divisor:v.divisor.to_u32(),
+        bitrate:v.bitrate.to_u32(), gop:v.gop.to_u32(), main:if v.main {1} else {0}, level:v.level().to_u32()
+    }
+    let headers = encode.avc_headers(v,v.main) ?? { fail unavailable }
+    let handle = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(gpu) ?? { fail unavailable }
+        VideoDevices.open(params,if backend == "vaapi" {1} else {0},name)
+    }
+    if handle == 0 { fail unavailable }
+    let cap = std.num.min(16777216u64,v.width*v.height*2+131072)
+    DeviceEncoder { handle,format:v,headers,packet:Vec.filled(cap,0u8) }
+}
+
+priv fn device_frame(mut e: DeviceEncoder, pixels: [u8]) -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+    if e.position > 4294967295 { fail service_unavailable("Conversion exceeds limits") }
+    let size = e.packet.len()
+    let n = VideoDevices.encode(e.handle,e.position.to_u32(),pixels,e.headers.sps.view_of(),
+        e.headers.pps.view_of(),mut e.packet.items.slice_mut(0,size))
+    if n <= 0 || n.to_u64() > size { fail service_unavailable("Hardware encoding failed") }
+    let key = e.position%e.format.gop == 0
+    e.position += 1
+    encode.device_picture(e.format,e.packet.view_of()[0..n.to_u64()],key) ?? {
+        fail service_unavailable("Invalid hardware encoder output")
+    }
+}
+
+test "unavailable hardware fails before streaming without opening arbitrary device paths" {
+    provide { VideoDevices } {
+        let v = encode.Video { width:640,height:360 }
+        for (kind,name) in [("nvenc","65535"),("vaapi","/dev/dri/renderD65535"),("vaapi","/dev/null")] {
+            assert (try open_device(v,kind,name)).is_err()
+        }
+    }
+}

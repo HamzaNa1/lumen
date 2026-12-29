@@ -1,0 +1,260 @@
+#include "video.h"
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/drm/va_drm.h>
+
+#define VA_API(X) \
+    X(vaInitialize) X(vaTerminate) X(vaGetConfigAttributes) X(vaCreateConfig) \
+    X(vaDestroyConfig) X(vaCreateSurfaces) X(vaDestroySurfaces) X(vaCreateContext) \
+    X(vaDestroyContext) X(vaCreateImage) X(vaDestroyImage) X(vaPutImage) X(vaCreateBuffer) \
+    X(vaDestroyBuffer) X(vaMapBuffer) X(vaUnmapBuffer) X(vaBeginPicture) X(vaRenderPicture) \
+    X(vaEndPicture) X(vaSyncSurface)
+
+typedef struct {
+    VideoDevice base;
+    void *lib, *drm;
+    int fd, initialized, allocated;
+    VADisplay dpy;
+    VAContextID context;
+    VAConfigID config;
+    VASurfaceID surfaces[3];
+    VAImage upload;
+    VABufferID coded;
+    VAPictureH264 previous;
+    unsigned packed;
+    __typeof__(vaSyncBuffer) *sync_buffer;
+#define DECLARE(name) __typeof__(name) *name;
+    VA_API(DECLARE)
+#undef DECLARE
+} Va;
+
+static void va_close(VideoDevice *device) {
+    Va *v = (Va *)device;
+    if (v->coded != VA_INVALID_ID) v->vaDestroyBuffer(v->dpy, v->coded);
+    if (v->upload.image_id != VA_INVALID_ID) v->vaDestroyImage(v->dpy, v->upload.image_id);
+    if (v->context != VA_INVALID_ID) v->vaDestroyContext(v->dpy, v->context);
+    if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, 3);
+    if (v->config != VA_INVALID_ID) v->vaDestroyConfig(v->dpy, v->config);
+    if (v->initialized) v->vaTerminate(v->dpy);
+    if (v->fd >= 0) close(v->fd);
+    if (v->drm) dlclose(v->drm);
+    if (v->lib) dlclose(v->lib);
+    free(v);
+}
+
+static int configure(Va *v, VAEntrypoint entry) {
+    const VideoConfig *c = &v->base.config;
+    VAProfile profile = c->main_profile ? VAProfileH264Main : VAProfileH264ConstrainedBaseline;
+    VAConfigAttrib attrs[] = {
+        {VAConfigAttribRTFormat, 0}, {VAConfigAttribRateControl, 0},
+        {VAConfigAttribEncPackedHeaders, 0}
+    };
+    if (v->vaGetConfigAttributes(v->dpy, profile, entry, attrs, 3)) return 0;
+    for (int i = 0; i < 3; ++i)
+        if (attrs[i].value == VA_ATTRIB_NOT_SUPPORTED) attrs[i].value = 0;
+    attrs[0].value &= VA_RT_FORMAT_YUV420;
+    attrs[1].value &= VA_RC_VBR | VA_RC_CBR;
+    if (!attrs[0].value || !attrs[1].value) return 0;
+    if (attrs[1].value & VA_RC_VBR) attrs[1].value = VA_RC_VBR;
+    attrs[2].value &= VA_ENC_PACKED_HEADER_SEQUENCE | VA_ENC_PACKED_HEADER_PICTURE;
+    v->packed = attrs[2].value;
+    VAConfigID config;
+    if (v->vaCreateConfig(v->dpy, profile, entry, attrs, 3, &config)) return 0;
+    v->config = config;
+    return 1;
+}
+
+static int upload(Va *v, const uint8_t *src) {
+    const VideoConfig *c = &v->base.config;
+    VAImage *img = &v->upload;
+    void *addr = NULL;
+    if (v->vaMapBuffer(v->dpy, img->buf, &addr)) return 0;
+    if (addr) {
+        // Some drivers copy the complete macroblock-aligned surface even for a cropped image.
+        if (img->height != c->height || img->width != c->width) {
+            memset((uint8_t *)addr + img->offsets[0], 16, (size_t)img->pitches[0] * img->height);
+            memset((uint8_t *)addr + img->offsets[1], 128, (size_t)img->pitches[1] * (img->height / 2));
+        }
+        upload_nv12(c, src, (uint8_t *)addr + img->offsets[0], img->pitches[0],
+                    (uint8_t *)addr + img->offsets[1], img->pitches[1]);
+    }
+    if (v->vaUnmapBuffer(v->dpy, img->buf) || !addr) return 0;
+    return !v->vaPutImage(v->dpy, v->surfaces[0], img->image_id,
+                          0, 0, img->width, img->height, 0, 0, img->width, img->height);
+}
+
+typedef struct {
+    Va *va;
+    VABufferID ids[12];
+    unsigned count;
+} Picture;
+
+static int add(Picture *p, VABufferType kind, size_t size, const void *data) {
+    Va *v = p->va;
+    if (p->count == sizeof(p->ids) / sizeof(*p->ids) || !size ||
+        v->vaCreateBuffer(v->dpy, v->context, kind, size, 1, (void *)data, &p->ids[p->count]))
+        return 0;
+    ++p->count;
+    return 1;
+}
+
+static int packed(Picture *p, unsigned kind, const uint8_t *data, size_t len) {
+    VAEncPackedHeaderParameterBuffer param = {
+        .type = kind, .bit_length = len * 8, .has_emulation_bytes = 1
+    };
+    return add(p, VAEncPackedHeaderParameterBufferType, sizeof(param), &param) &&
+           add(p, VAEncPackedHeaderDataBufferType, len, data);
+}
+
+static int sequence(Picture *p, const uint8_t *sps, size_t len) {
+    const VideoConfig *c = &p->va->base.config;
+    unsigned right = (16 - c->width % 16) % 16;
+    unsigned bottom = (16 - c->height % 16) % 16;
+    VAEncSequenceParameterBufferH264 seq = {
+        .level_idc = c->level, .intra_period = c->gop, .intra_idr_period = c->gop,
+        .ip_period = 1, .bits_per_second = c->bitrate, .max_num_ref_frames = 1,
+        .picture_width_in_mbs = (c->width + 15) / 16, .picture_height_in_mbs = (c->height + 15) / 16,
+        .seq_fields.bits = { .chroma_format_idc = 1, .frame_mbs_only_flag = 1,
+            .direct_8x8_inference_flag = 1, .log2_max_frame_num_minus4 = 4,
+            .pic_order_cnt_type = 0, .log2_max_pic_order_cnt_lsb_minus4 = 4 },
+        .frame_cropping_flag = right || bottom, .frame_crop_right_offset = right / 2,
+        .frame_crop_bottom_offset = bottom / 2, .vui_parameters_present_flag = 1,
+        .vui_fields.bits = { .timing_info_present_flag = 1, .fixed_frame_rate_flag = 1 },
+        .num_units_in_tick = c->fps_den, .time_scale = c->fps_num * 2
+    };
+    struct {
+        VAEncMiscParameterType type;
+        VAEncMiscParameterRateControl rc;
+    } rate = { VAEncMiscParameterTypeRateControl, { .bits_per_second = c->bitrate,
+        .target_percentage = 70, .window_size = 2000, .initial_qp = 25,
+        .rc_flags.bits = { .disable_frame_skip = 1 } } };
+    struct {
+        VAEncMiscParameterType type;
+        VAEncMiscParameterFrameRate fps;
+    } timing = { VAEncMiscParameterTypeFrameRate, { .framerate = (c->fps_den << 16) | c->fps_num } };
+    struct {
+        VAEncMiscParameterType type;
+        VAEncMiscParameterHRD hrd;
+    } hrd = { VAEncMiscParameterTypeHRD, { .initial_buffer_fullness = c->bitrate,
+                                             .buffer_size = c->bitrate * 2 } };
+    return add(p, VAEncSequenceParameterBufferType, sizeof(seq), &seq) &&
+           (!(p->va->packed & VA_ENC_PACKED_HEADER_SEQUENCE) ||
+                packed(p, VAEncPackedHeaderSequence, sps, len)) &&
+           add(p, VAEncMiscParameterBufferType, sizeof(rate), &rate) &&
+           add(p, VAEncMiscParameterBufferType, sizeof(timing), &timing) &&
+           add(p, VAEncMiscParameterBufferType, sizeof(hrd), &hrd);
+}
+
+static int download(Va *v, uint8_t *out, size_t cap) {
+    VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded, 2000000000ULL)
+                                 : VA_STATUS_ERROR_UNIMPLEMENTED;
+    if (rc == VA_STATUS_ERROR_UNIMPLEMENTED) rc = v->vaSyncSurface(v->dpy, v->surfaces[0]);
+    void *data = NULL;
+    if (rc || v->vaMapBuffer(v->dpy, v->coded, &data)) return -1;
+    size_t written = 0;
+    unsigned count = 0;
+    for (VACodedBufferSegment *s = data; s; s = s->next) {
+        if (++count > 4096 || s->size > cap - written || !s->buf || s->bit_offset ||
+            s->status & (VA_CODED_BUF_STATUS_BAD_BITSTREAM | VA_CODED_BUF_STATUS_SLICE_OVERFLOW_MASK |
+                         VA_CODED_BUF_STATUS_FRAME_SIZE_OVERFLOW)) {
+            written = 0;
+            break;
+        }
+        memcpy(out + written, s->buf, s->size);
+        written += s->size;
+    }
+    if (v->vaUnmapBuffer(v->dpy, v->coded) || !written) return -1;
+    return (int)written;
+}
+
+static int va_encode(VideoDevice *device, uint32_t frame, const uint8_t *src,
+                     const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len,
+                     uint8_t *out, size_t cap) {
+    Va *v = (Va *)device;
+    const VideoConfig *c = &device->config;
+    if (!upload(v, src)) return -1;
+    unsigned pos = frame % c->gop;
+    int key = pos == 0;
+    VAPictureH264 invalid = { .picture_id = VA_INVALID_SURFACE, .flags = VA_PICTURE_H264_INVALID };
+    VAEncPictureParameterBufferH264 pic = {
+        .CurrPic = { .picture_id = v->surfaces[1 + frame % 2], .frame_idx = pos & 255,
+                     .TopFieldOrderCnt = 2 * pos, .BottomFieldOrderCnt = 2 * pos },
+        .coded_buf = v->coded, .frame_num = pos & 255, .pic_init_qp = 26,
+        .pic_fields.bits = { .idr_pic_flag = key, .reference_pic_flag = 1,
+            .entropy_coding_mode_flag = c->main_profile, .deblocking_filter_control_present_flag = 1 }
+    };
+    VAEncSliceParameterBufferH264 slice = {
+        .num_macroblocks = ((c->width + 15) / 16) * ((c->height + 15) / 16),
+        .macroblock_info = VA_INVALID_ID, .slice_type = key ? 2 : 0,
+        .idr_pic_id = (frame / c->gop) & 1, .pic_order_cnt_lsb = (2 * pos) & 255
+    };
+    for (int i = 0; i < 16; ++i) pic.ReferenceFrames[i] = invalid;
+    for (int i = 0; i < 32; ++i) slice.RefPicList0[i] = slice.RefPicList1[i] = invalid;
+    if (!key) pic.ReferenceFrames[0] = slice.RefPicList0[0] = v->previous;
+
+    Picture p = { .va = v };
+    int result = -1;
+    if ((key && !sequence(&p, sps, sps_len)) ||
+        !add(&p, VAEncPictureParameterBufferType, sizeof(pic), &pic) ||
+        (key && (v->packed & VA_ENC_PACKED_HEADER_PICTURE) &&
+            !packed(&p, VAEncPackedHeaderPicture, pps, pps_len)) ||
+        !add(&p, VAEncSliceParameterBufferType, sizeof(slice), &slice)) goto done;
+    if (v->vaBeginPicture(v->dpy, v->context, v->surfaces[0])) goto done;
+    VAStatus status = v->vaRenderPicture(v->dpy, v->context, p.ids, p.count);
+    if (v->vaEndPicture(v->dpy, v->context) || status) goto done;
+    result = download(v, out, cap);
+    v->previous = pic.CurrPic;
+    v->previous.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
+done:
+    for (unsigned i = 0; i < p.count; ++i) v->vaDestroyBuffer(v->dpy, p.ids[i]);
+    return result;
+}
+
+VideoDevice *va_open(const VideoConfig *c, const char *path) {
+    Va *v = calloc(1, sizeof(*v));
+    if (!v) return NULL;
+    v->base = (VideoDevice){ *c, va_encode, va_close };
+    v->config = v->context = v->coded = v->upload.image_id = VA_INVALID_ID;
+    v->fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info;
+    if (v->fd < 0 || fstat(v->fd, &info) || !S_ISCHR(info.st_mode)) goto fail;
+    v->lib = dlopen("libva.so.2", RTLD_NOW | RTLD_LOCAL);
+    v->drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!v->lib || !v->drm) goto fail;
+#define LOAD(name) if (!(v->name = dlsym(v->lib, #name))) goto fail;
+    VA_API(LOAD)
+#undef LOAD
+    v->sync_buffer = dlsym(v->lib, "vaSyncBuffer");
+    __typeof__(vaGetDisplayDRM) *get_display = dlsym(v->drm, "vaGetDisplayDRM");
+    int major, minor;
+    if (!get_display || !(v->dpy = get_display(v->fd)) || v->vaInitialize(v->dpy, &major, &minor))
+        goto fail;
+    v->initialized = 1;
+    if (!configure(v, VAEntrypointEncSlice) && !configure(v, VAEntrypointEncSliceLP)) goto fail;
+    unsigned w = (c->width + 15) & ~15u, h = (c->height + 15) & ~15u;
+    if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, 3, NULL, 0))
+        goto fail;
+    v->allocated = 1;
+    if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, 3, &v->context))
+        goto fail;
+    VAImageFormat format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
+    if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload)) goto fail;
+    if (v->upload.width != w || v->upload.height != h ||
+        v->upload.format.fourcc != VA_FOURCC_NV12 || v->upload.num_planes < 2) goto fail;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (v->upload.pitches[i] < w ||
+            v->upload.offsets[i] + (uint64_t)v->upload.pitches[i] * (h >> i) > v->upload.data_size)
+            goto fail;
+    }
+    unsigned cap = w * h * 2 + 65536;
+    if (cap > 16777216) cap = 16777216;
+    if (v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, NULL, &v->coded))
+        goto fail;
+    return &v->base;
+fail:
+    va_close(&v->base);
+    return NULL;
+}

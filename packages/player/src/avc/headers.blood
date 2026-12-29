@@ -2,6 +2,7 @@ namespace player
 
 @derive(Copy)
 priv struct Sps {
+    vui_bit: u64 = 0
     depth: i64 = 8
     chroma: i64 = 1
     scaling: AvcScaling = AvcScaling {}
@@ -144,6 +145,7 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
         s.height -= s.top + ue(mut b)?*h
         if s.width <= 0 || s.height <= 0 { fail .Video }
     }
+    s.vui_bit = b.pos
     if flag(mut b)? {
         if flag(mut b)? { s.aspect = aspect_ratio(mut b)? }
         if flag(mut b)? { let _ = flag(mut b)? }
@@ -350,4 +352,18 @@ priv fn parse_slice(mut b: Bits, nal: u8, s: Sps, p: Pps) -> Slice fails { Error
         }
     }
     sh
+}
+
+pub struct AvcParameters {
+    bytes: Vec<u8>
+    vui_bit: u64
+    width: u64
+    height: u64
+}
+
+pub fn avc_parameters(nal: [u8]) -> AvcParameters fails { Error } {
+    if nal.is_empty() || nal.len() > 65535 || nal[0]&31 != 7 { fail .Video }
+    let data = rbsp(nal)?
+    let s = parse_sps(data)?
+    AvcParameters { bytes:move data, vui_bit:s.vui_bit, width:s.width.to_u64(), height:s.height.to_u64() }
 }

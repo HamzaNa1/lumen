@@ -64,6 +64,7 @@ priv fn http_ready() -> bool needs { std.sys.Fs } {
 
 priv fn server(dev: bool, fixture: bool) needs { std.sys.Env, Hash, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
     if !http_ready() { http_library()? }
+    video_headers()?
     if fixture { compile("fixture.main", "out/fixture-server", dev)? }
     else { compile("server.main", "out/lumen-server", dev)? }
 }
@@ -110,7 +111,7 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "fixture" => { server(true, true)?; return },
             "desktop" => { desktop(dev)?; return },
             "web" => { web()?; return },
-            "http" => { http_library()?; return },
+            "http" => { http_library()?; video_headers()?; return },
             _ => {}
         }
     }

@@ -30,6 +30,7 @@ priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
         if (kind == "scan" && !extras.is_empty()) || (kind == "summarize" && extras.len() != 3) { fail wire.bad(BENCH_HELP) }
         if rebuild {
             if !http_ready() { http_library()? }
+            video_headers()?
             compile("bench.main","out/lumen-bench",false)?
         }
         let argv:Vec<str> = [host.exe("out/lumen-bench"),kind.clone()]

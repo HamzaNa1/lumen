@@ -1,0 +1,41 @@
+namespace encode
+
+priv struct Writer {
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    word: u64 = 0
+    used: u64 = 0
+}
+
+@inline
+priv fn bit_count(b: Writer) -> u64 { b.data.len()*8+b.used }
+
+@inline
+@overflow(wrap)
+priv fn put(mut b: Writer, count: u64, value: u64) {
+    b.word = (b.word<<count) | (value&((1u64<<count)-1))
+    b.used += count
+    while b.used >= 8 {
+        b.used -= 8
+        b.data.push_byte(((b.word>>b.used)&255).to_u8())
+    }
+}
+
+@inline
+priv fn flag(mut b: Writer, yes: bool) { put(mut b,1,if yes {1} else {0}) }
+
+@inline
+priv fn ue(mut b: Writer, n: u64) {
+    let v = n+1
+    put(mut b,127-2*v.leading_zeros(),v)
+}
+
+@inline
+priv fn se(mut b: Writer, n: i64) {
+    ue(mut b,if n > 0 { n.to_u64()*2-1 } else { n.unsigned_abs()*2 })
+}
+
+priv fn align(mut b: Writer) {
+    if b.used != 0 { put(mut b,8-b.used,0) }
+}
+
+priv fn trailing(mut b: Writer) { flag(mut b,true); align(mut b) }

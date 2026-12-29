@@ -33,6 +33,10 @@ priv fn windows_executable(entry:str, dest:str) needs { Hash,std.sys.Env,std.sys
     compile.cwd = dir.clone()
     host.inherit(move compile)?
     let server = entry == "server.main" || entry == "fixture.main"
+    if server {
+        host.run(["x86_64-w64-mingw32-gcc","-O2","-c","apps/server/native/video.c","-o","$dir/video.o"])?
+        link.push("$dir/video.o")
+    }
     if server || entry == "qa.main" { fixture_libraries(mut link,dir,runtime,server)? }
     if entry == "qa.main" { link.append_move(["-lgdi32","-ldwmapi"]) }
     link.append_move(["-lmingw32","-lgcc","-lmingwex","-lucrt","-lucrtbase","-ld3d11","-lbcrypt","-lkernel32","-ladvapi32",
