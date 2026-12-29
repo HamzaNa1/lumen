@@ -40,6 +40,7 @@ pub struct Mp4Track {
     height: u64 = 0
     rate: u64 = 0
     channels: u64 = 0
+    preroll: u32 = 0
     config: Vec<u8> = []
 }
 
@@ -116,6 +117,17 @@ priv fn write_track(mut b: std.bytes.Bytes, spec: Mp4Track, id: u32, audio: bool
     b.push_u32_be(if audio { 0 } else { spec.width.to_u32()<<16 })
     b.push_u32_be(if audio { 0 } else { spec.height.to_u32()<<16 })
     end(mut b,tk)
+    if spec.preroll != 0 {
+        let edits = atom(mut b,"edts")
+        let list = atom(mut b,"elst")
+        b.push_u32_be(0)
+        b.push_u32_be(1)
+        b.push_u32_be(0)
+        b.push_u32_be(spec.preroll)
+        b.push_u32_be(65536)
+        end(mut b,list)
+        end(mut b,edits)
+    }
     let mdia = atom(mut b,"mdia")
     let timing = atom(mut b,"mdhd")
     zeroes(mut b,12)

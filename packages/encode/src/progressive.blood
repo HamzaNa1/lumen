@@ -1,0 +1,164 @@
+namespace encode
+
+@derive(Copy,Eq)
+pub enum PictureCodec { None, Copy, Avc, Device }
+@derive(Copy,Eq)
+pub enum SoundCodec { Copy, Aac }
+
+@derive(Copy)
+pub struct Conversion {
+    video: PictureCodec
+    audio: SoundCodec
+    start: f64 = 0.0
+    index: u64 = 0
+    threads: u64 = 0
+}
+
+pub enum Output {
+    More, Device, Chunk { bytes: std.bytes.Bytes }, End
+}
+
+pub struct Progressive {
+    priv src: Source
+    priv settings: Conversion
+    priv pass_video: CopyLane = CopyLane {}
+    priv pass_audio: CopyLane = CopyLane {}
+    priv image: stream.Mp4Track = stream.Mp4Track {}
+    priv sound: stream.Mp4Track = stream.Mp4Track {}
+    priv video: stream.SampleRun = stream.SampleRun {}
+    priv audio: stream.SampleRun = stream.SampleRun {}
+    priv voice: Option<SoundWriter> = .None
+    priv scale: Scaler = Scaler {}
+    priv encoder: Option<H264> = .None
+    priv frame: u64 = 0
+    priv time: f64 = 0.0
+    priv last_flush: f64 = 0.0
+    priv sequence: u32 = 0
+    priv pts: u64 = 0
+    priv waiting: bool = false
+    priv done: bool = false
+    format: Video = Video { width:0,height:0 }
+}
+
+pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> Progressive needs { std.tasks.Tasks } fails { player.Error } {
+    if !(settings.start >= 0.0 && settings.start <= 604800.0) || settings.index > 1024 ||
+        (settings.start > 0.0 && (settings.audio == .Copy || settings.video == .Copy)) { fail .Malformed }
+    let movie = player.Movie.window(size,settings.start)
+    let reader = Reader { size,limit:256*1024*1024,ahead:65536 }
+    reader.index(mut movie,load,cancelled)?
+    if movie.duration <= settings.start { fail .Malformed }
+    let image = stream.Mp4Track {}
+    let sound = stream.Mp4Track {}
+    let pass_video = CopyLane {}
+    let pass_audio = CopyLane {}
+    let select = player.Selection { seconds:settings.start,video:false,audio:0 }
+    if settings.video != .None && movie.track_index(.Video,1) is .Some(i) {
+        if settings.video == .Copy { pass_video = video_copy(movie.tracks[i],i,mut image,cancelled)? }
+        else { select.video = true }
+    }
+    let voice: Option<SoundWriter> = .None
+    if movie.track_index(.Audio,settings.index+1) is .Some(i) {
+        if settings.audio == .Copy { pass_audio = audio_copy(movie.tracks[i],i,mut sound)? }
+        else {
+            select.audio = settings.index+1
+            sound = stream.Mp4Track { rate:48000,channels:2,config:AAC_CONFIG.to_vec() }
+            voice = .Some(sound_writer(settings.start)?)
+        }
+    }
+    if !select.video && !pass_video.active && sound.rate == 0 { fail .Unsupported }
+    let src = indexed_source(move reader,move movie,select)?
+    Progressive { src,settings,pass_video,pass_audio,image,sound,voice }
+}
+
+pub fn Progressive.pixels(p: Progressive) -> [u8] { p.scale.pixels() }
+
+pub fn Progressive.accept(mut p: Progressive, packet: [u8]) fails { player.Error } {
+    if !p.waiting { fail .Video }
+    let key = p.frame%p.format.gop == 0
+    let (frame,config) = stream.avc_picture(packet,key) ?? { fail .Video }
+    if p.frame == 0 {
+        p.image = stream.Mp4Track { width:p.format.width,height:p.format.height,config:move config }
+    } else if key && config != p.image.config { fail .Video }
+    let length = std.num.max(1u64,(90000*p.format.divisor+p.format.rate/2)/p.format.rate)
+    p.video.push(frame.view_of(),p.pts,p.pts,length,key) ?? { fail .Limit }
+    p.frame += 1
+    p.waiting = false
+}
+
+priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelled: () -> bool)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    if item.frame.width == 0 { return }
+    let time = item.picture_time-p.settings.start
+    if !(time >= -31536000.0 && time <= 31536000.0) { fail .Limit }
+    if time < -0.000001 && item.end > p.settings.start+0.000001 {
+        p.src.recycle(mut item.frame)
+        return
+    }
+    let pts = (std.num.max(0.0,time)*90000.0).round().to_u64()
+    if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
+    if p.frame == 0 {
+        p.format = video_format(item.frame,p.src.fps,0,4000000)?
+        let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
+        p.format.bitrate = std.num.clamp(density/6,500000u64,50000000u64)
+        if p.settings.video == .Avc { p.encoder = .Some(H264.new(p.format,p.settings.threads)?) }
+    }
+    let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled)?
+    p.src.recycle(mut item.frame)
+    p.pts = pts
+    p.waiting = true
+    if p.settings.video == .Device { return }
+    let .Some(encoder) = std.mem.replace(mut p.encoder,.None) else { fail .Video }
+    let packet = encoder.picture(p.scale.pixels(),cancelled)?
+    p.encoder = .Some(move encoder)
+    p.accept(packet.view_of())?
+}
+
+priv fn initialization(mut p: Progressive) -> Output fails { player.Error } {
+    let bytes = stream.mp4_header(p.image,p.sound) ?? { fail .Unsupported }
+    p.sequence = 1
+    .Chunk { bytes:move bytes }
+}
+
+priv fn flush_progressive(mut p: Progressive) -> Output fails { player.Error } {
+    let bytes = stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,p.audio) ?? { fail .Malformed }
+    p.video.clear()
+    p.audio.clear()
+    p.last_flush = p.time
+    p.sequence += 1
+    .Chunk { bytes:move bytes }
+}
+
+pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> Output needs { std.tasks.Tasks } fails { player.Error } {
+    if p.waiting || cancelled() { fail .Limit }
+    if p.sequence == 0 && (!p.src.video || p.frame > 0) { return initialization(mut p)? }
+    let data = !p.video.samples.is_empty() || !p.audio.samples.is_empty()
+    let key = if p.pass_video.active {
+        p.src.playback.sample(p.pass_video.lane,p.pass_video.index) is .Some(s) && s.key
+    } else { p.frame > 0 && p.frame%48 == 0 && !p.video.samples.is_empty() }
+    if p.sequence > 0 && data && (p.done || p.time >= p.last_flush+0.99999 || key ||
+        p.video.data.len()+p.audio.data.len() >= 16777216) { return flush_progressive(mut p)? }
+    if p.done {
+        if p.sequence < 2 { fail .Malformed }
+        return .End
+    }
+    let chunk = p.src.next(load,cancelled)?
+    let end = p.src.duration
+    let item = match move chunk {
+        .Some(next) => move next,
+        .None => {
+            p.done = true
+            player.Chunk { start:end,end }
+        }
+    }
+    p.time = item.end-p.settings.start
+    copy_packets(mut p.src,mut p.pass_video,mut p.video,item.end,p.done,load,cancelled)?
+    copy_packets(mut p.src,mut p.pass_audio,mut p.audio,item.end,p.done,load,cancelled)?
+    if std.mem.replace(mut p.voice,.None) is .Some(writer) {
+        encode_sound(mut writer,mut p.audio,item,p.done,cancelled)?
+        p.voice = .Some(move writer)
+    }
+    progressive_picture(mut p,mut item,cancelled)?
+    if p.waiting { .Device } else { .More }
+}

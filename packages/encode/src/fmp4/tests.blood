@@ -1,0 +1,44 @@
+namespace encode
+
+priv fn convert_fixture(data: [u8], settings: Conversion) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+    let mux = Progressive.open(data.len(),settings,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+    let out = std.bytes.Bytes.new()
+    loop {
+        match mux.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? {
+            .Chunk { bytes } => out.push_bytes(bytes.view_of()),
+            .More => continue,
+            .End => break,
+            .Device => fail .Unsupported,
+        }
+    }
+    move out
+}
+
+test "progressive MP4 retains B-frame composition, audio time bases and independent copy choices" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion.mp4","motion.m2ts"] {
+            let input = std.sys.Fs.read("tests/fixtures/$name")?
+            let original = player.index(input)?
+            for (video,audio) in [(PictureCodec.Copy,SoundCodec.Copy),(.Copy,.Aac),(.Avc,.Copy),(.Avc,.Aac)] {
+                let bytes = convert_fixture(input,Conversion { video,audio,threads:2 })?
+                let movie = player.index(bytes.view_of())?
+                assert movie.tracks.len() == 2 && movie.tracks[0].samples.len() == 24
+                assert (movie.duration-original.duration).abs() < 0.025
+                let t = movie.tracks[0]
+                for i in 0u64..24 {
+                    let source = original.tracks[0]
+                    let expected = if video == .Copy { i } else { source.decode_index(i) }
+                    assert (t.samples[i].pts-source.samples[expected].pts).abs() < 0.00002
+                }
+                let s = movie.tracks[1]
+                assert s.kind == .Audio && s.samples.len() >= 46 && s.samples.len() <= 48
+                if audio == .Copy { assert s.rate == original.tracks[1].rate }
+                else { assert s.rate == 48000 && s.channels == 2 }
+            }
+        }
+        let input = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let bytes = convert_fixture(input,Conversion { video:.None,audio:.Aac,start:18.25 })?
+        let movie = player.index(bytes.view_of())?
+        assert movie.tracks.len() == 1 && movie.tracks[0].kind == .Audio && (movie.duration-1.76).abs() < 0.02
+    }
+}

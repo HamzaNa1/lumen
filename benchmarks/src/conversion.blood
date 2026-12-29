@@ -1,0 +1,32 @@
+namespace bench
+
+priv fn measure_conversion(clip: str, mode: str)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
+    let source = std.sys.Fs.read(clip) ?? { fail wire.internal("Cannot read the benchmark video") }
+    let settings = match mode {
+        "copy" => encode.Conversion { video:.Copy,audio:.Copy },
+        "h264" => encode.Conversion { video:.Avc,audio:.Aac },
+        _ => fail wire.bad("Unknown conversion")
+    }
+    let started = std.sys.Clock.now()
+    let mux = encode.Progressive.open(source.len(),settings,|at,n| {
+        std.bytes.Bytes.from_vec(source[at..at+n].to_vec())
+    },|| false) ?? { fail wire.internal("Cannot open $mode") }
+    let first = 0u64
+    let out = std.bytes.Bytes.new()
+    loop {
+        let next = mux.next(|at,n| { std.bytes.Bytes.from_vec(source[at..at+n].to_vec()) },|| false)
+            ?? { fail wire.internal("Conversion failed for $mode after ${out.len()} bytes") }
+        match move next {
+            .Chunk { bytes } => {
+                if first == 0 { first = std.sys.Clock.now()-started }
+                out.push_bytes(bytes.view_of())
+            }
+            .End => break,
+            .More => continue,
+            .Device => fail wire.internal("Expected CPU conversion"),
+        }
+    }
+    let elapsed = std.sys.Clock.now()-started
+    record("blood-$mode.mp4",clip,Measurement { bytes:move out,first_ns:first,total_ns:elapsed },true)?
+}

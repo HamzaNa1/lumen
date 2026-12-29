@@ -58,7 +58,8 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
     if args.len() == 2 && args[1] == "--audio" { audio_benchmark()?; return }
     if args.len() == 2 && args[1] == "--fuzz" { fuzz_probes()?; fuzz_outputs()?; return }
     let hls = args.len() >= 2 && args[1] == "--hls"
-    if !hls { probes(if args.len() > 2 { args[2..] } else { args[..0] })? }
+    let progressive = args.len() >= 2 && args[1] == "--progressive"
+    if !hls && !progressive { probes(if args.len() > 2 { args[2..] } else { args[..0] })? }
     if args.len() >= 2 && args[1] == "--probes" { return }
     let clip = "$MEDIA_DIR/source.mp4"
     if !host.file(clip) {
@@ -67,6 +68,11 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
             "-crf","18","-g","48","-c:a","aac","-b:a","192k","-ac","2",clip.clone()])?
     }
     host.output("output\tfirst_ms\ttotal_ms\tbytes\tSSIM\tPSNR")
+    if progressive {
+        let input = if args.len() > 2 { args[2] } else { clip }
+        for mode in ["copy","h264"] { measure_conversion(input,mode)? }
+        return
+    }
     if hls {
         let selected = if args.len() > 2 { args[2] } else { "" }
         let threads = if args.len() > 3 { std.num.parse_u64(args[3]) ?? 0 } else { 0u64 }
@@ -120,5 +126,6 @@ priv fn media(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Process,st
         else { args.append_move(["-cluster_time_limit","1000"]) }
         args.append_move(["-f",format.clone()])
         record("ref-$mode.$format",clip,reference(args)?,true)?
+        if mode != "vp8" { measure_conversion(clip,mode)? }
     }
 }
