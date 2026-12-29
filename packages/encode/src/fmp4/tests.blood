@@ -37,6 +37,22 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
                 else { assert s.rate == 48000 && s.channels == 2 }
             }
         }
+        for name in ["balance.m4a","bands.m4a","single-rate.m4a","playback.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let source = player.index(data)?
+            let .Some(lane) = source.track_index(.Audio,1) else { fail player.Error.Malformed }
+            let original = source.tracks[lane]
+            let copy = convert_fixture(data,Conversion { video:.None,audio:.Copy })?
+            let output = player.index(copy.view_of())?
+            let sound = output.tracks[0]
+            assert sound.samples.len() == original.samples.len()
+            for i in 0u64..original.samples.len() {
+                let a = original.samples[i]
+                let b = sound.samples[i]
+                assert (a.pts-b.pts).abs() < 0.5/original.rate.to_f64()
+                assert data[a.offset..a.offset+a.size.to_u64()] == copy.view_of()[b.offset..b.offset+b.size.to_u64()]
+            }
+        }
         let input = std.sys.Fs.read("tests/fixtures/playback.mp4")?
         let bytes = convert_fixture(input,Conversion { video:.None,audio:.Aac,start:18.25 })?
         let movie = player.index(bytes.view_of())?
