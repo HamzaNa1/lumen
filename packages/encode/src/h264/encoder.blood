@@ -44,10 +44,15 @@ pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
     e
 }
 
-priv fn quality_factor(v: Video, pixels: [u8], crf: i64) -> i64 {
+priv fn quality_factor(v: Video, pixels: [u8], crf: Option<i64>) -> i64 {
     let activity = 1.0+luma_activity(v,pixels)
-    let correction = std.num.clamp(2.4*(activity/5.0).log2(),2.0,6.0)
-    std.num.clamp(crf+correction.round().to_i64()+4,12i64,51i64)
+    let detail = 2.4*(activity/5.0).log2()
+    if crf is .Some(q) {
+        // Local quantization already protects smooth areas in mostly flat pictures.
+        let correction = std.num.clamp(detail.abs(),2.0,6.0)
+        return std.num.clamp(q+correction.round().to_i64()+5,12i64,51i64)
+    }
+    32+std.num.clamp(detail,2.0,6.0).round().to_i64()
 }
 
 priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: u64, qp: i64, budget: u64,
@@ -127,22 +132,21 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     let w = 16*e.cols
     let h = 16*e.rows
     let drain = v.bitrate*v.divisor/v.rate
-    let average = std.num.max(256u64,if e.crf is .Some(_) { drain*9/10 } else { drain*3/4 })
+    let constant_quality = e.crf is .Some(_)
+    let average = std.num.max(256u64,if constant_quality { drain*9/10 } else { drain*3/4 })
     let target = if key { average*5 } else { average }
     let available = 2*v.bitrate-e.buffer
-    let factor = if e.crf is .Some(crf) { quality_factor(v,pixels,crf) } else { 18i64 }
+    let factor = if constant_quality || key { quality_factor(v,pixels,e.crf) } else { 18i64 }
+    let minimum = if constant_quality { std.num.max(12i64,factor-2) } else { 12i64 }
     let qp = std.num.max(e.qp,factor)
-    if key {
-        qp = if e.crf is .Some(_) { std.num.max(12i64,qp-2) }
-            else { std.num.max(qp,quality_factor(v,pixels,25)+3) }
-    }
+    if key && constant_quality { qp = std.num.max(12i64,qp-2) }
     if !key && w*h >= 320*180 && w*h <= 4194304 {
         if e.half.is_empty() { e.half = Vec.filled(w*h*3,0i16) }
         half_samples(e.reference.view_of(),w,h,e.bands.len(),mut e.half)
     }
     let out = std.bytes.Bytes.new()
     loop {
-        let src = AvcInput { video:v,pixels,key,minimum:if e.crf is .Some(_) { factor-2 } else { 12i64 },
+        let src = AvcInput { video:v,pixels,key,constant_quality,minimum,
             ref:Reference { width:w,height:h,data:e.reference.view_of(),half:e.half.view_of() } }
         let bytes = encode_bands(mut e.bands,src,e.tables,e.frame,qp,target,cancelled,stop)?
         if bytes <= SEGMENT_BYTES && bytes*8 <= available && (bytes*8 < target*3 || qp == MAX_AVC_TARGET) {
@@ -238,6 +242,14 @@ test "AVC decoder references agree after multiple slices, inter partitions, filt
 
 test "AVC keeps scene changes and fine detail within the two-second buffer" {
     provide { std.tasks.PoolTasks } {
+        let edge = [0i16;256]
+        let texture = [0i16;256]
+        for i in 0u64..256 {
+            if i%16 >= 8 { edge[i] = 255 }
+            if i%2 == 0 { texture[i] = 255 }
+        }
+        assert detail_qp(edge,32,true) < detail_qp(texture,32,true)
+        assert detail_qp(texture,32,true) < detail_qp(texture,32,false)
         let v = Video { width:238,height:130,rate:24,bitrate:250000,main:true }
         let encoder = H264.new(v,3)?
         let parallel = H264.new(v,3)?
