@@ -97,7 +97,7 @@ priv fn sad8(a: [i16], pitch: u64, b: [i16], start: u64, stride: u64, height: u6
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
 
-@inline
+@inline(always)
 priv fn block_sad(a: [i16], b: [i16], from: u64, pitch: u64, w: u64, h: u64) -> u64 {
     if w == 16 { sad16(a,16,b,from,pitch,h) } else { sad8(a,16,b,from,pitch,h) }
 }
@@ -155,9 +155,11 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
     if s.score <= threshold { return }
     let best = s.best
     let cost = s.score
-    s.score = 100000000
-    try_vector(mut s,(best.x.to_i64()+2)&(-4i64),(best.y.to_i64()+2)&(-4i64))
-    if s.score == 100000000 { try_vector(mut s,0,0) }
+    if (best.x|best.y)&3 != 0 {
+        s.score = 100000000
+        try_vector(mut s,(best.x.to_i64()+2)&(-4i64),(best.y.to_i64()+2)&(-4i64))
+        if s.score == 100000000 { try_vector(mut s,0,0) }
+    }
     if full && s.score > threshold*5 {
         for step in [32i64,16,8] { diamond(mut s,step) }
     }
@@ -173,7 +175,8 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
     if s.score > threshold { diamond(mut s,1) }
 }
 
-priv fn choose_motion(original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround, previous: Vector, lambda: u64, mut mb: Coded) -> u64 {
+priv fn choose_motion(original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround,
+    previous: Vector, lambda: u64, mut mb: Coded) -> u64 {
     let cost = 100000000u64
     let seed = previous
     for kind in [P16,P16X8,P8X16,P8] {
@@ -235,19 +238,26 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
 
 @overflow(wrap)
 priv fn averaged_sad(src: [i16], a: [i16], at: u64, pitch: u64, b: [i16], start: u64, stride: u64, w: u64, h: u64) -> u64 {
+    if w == 16 {
+        let zero = std.simd.i16x16.splat(0)
+        let one = std.simd.i16x16.splat(1)
+        let sum = zero
+        for y in 0u64..h {
+            let prediction = (std.simd.i16x16.load_slice(a,at+y*pitch)+std.simd.i16x16.load_slice(b,start+y*stride)+one)>>one
+            let diff = std.simd.i16x16.load_slice(src,y*16)-prediction
+            sum += std.simd.i16x16.max(diff,zero-diff)
+        }
+        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    }
     let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
     let sum = zero
     for y in 0u64..h {
-        let x = 0u64
-        while x < w {
-            let prediction = (std.simd.i16x8.load_slice(a,at+y*pitch+x)+std.simd.i16x8.load_slice(b,start+y*stride+x)+one)>>one
-            let diff = std.simd.i16x8.load_slice(src,y*16+x)-prediction
-            sum += std.simd.i16x8.max(diff,zero-diff)
-            x += 8
-        }
+        let prediction = (std.simd.i16x8.load_slice(a,at+y*pitch)+std.simd.i16x8.load_slice(b,start+y*stride)+one)>>one
+        let diff = std.simd.i16x8.load_slice(src,y*16)-prediction
+        sum += std.simd.i16x8.max(diff,zero-diff)
     }
-    (std.simd.i16x8.reduce_add(sum).to_i64()&65535).to_u64()
+    std.simd.i16x8.reduce_add(sum).to_u64()
 }
 
 priv fn subpel_sad(s: Search, x: u64, y: u64, fx: u64, fy: u64) -> u64 {
