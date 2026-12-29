@@ -32,7 +32,7 @@ pub struct VideoSegment {
     priv exhausted: bool = false
     priv threads: u64
     priv cpu: PictureEncoder = .Empty
-    priv spare: Vec<u8> = []
+    priv pictures: Pictures = Pictures {}
 }
 
 pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, bitrate: u64, threads: u64,
@@ -68,7 +68,7 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
 
 pub fn VideoSegment.pixels(part: VideoSegment) -> [u8] { part.scale.pixels() }
 
-pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+priv fn read_picture(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     -> bool needs { std.tasks.Tasks } fails { player.Error } {
     if part.stub { return false }
     if part.index >= 1024 || cancelled() { fail .Limit }
@@ -77,7 +77,7 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
         let item = move chunk
         if item.frame.width == 0 { continue }
         let pts = (item.picture_time*90000.0).round().to_u64()
-        if pts >= part.end { return false }
+        if pts >= part.end { part.terminal = false; part.exhausted = true; break }
         if pts <= part.pts { continue }
         let _ = part.scale.frame(mut item.frame,part.video,part.threads,cancelled)?
         part.src.recycle(mut item.frame)
@@ -85,7 +85,11 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
         part.pts = pts
         return true
     }
-    if !part.terminal { return false }
+    false
+}
+
+priv fn repeat_picture(mut part: VideoSegment) -> bool {
+    if part.stub || !part.exhausted || !part.terminal { return false }
     let next = part.pts+(90000*part.video.divisor+part.video.rate/2)/part.video.rate
     // Container and catalog clocks can each round a frame boundary to the nearest millisecond.
     if next+90 >= part.end { return false }
@@ -94,27 +98,49 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
     true
 }
 
+pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    read_picture(mut part,load,cancelled)? || repeat_picture(mut part)
+}
+
+priv fn read_group(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    for i in 0u64..group_size(part.video) {
+        if i > 0 { stage_picture(mut part.pictures,mut part.scale.output,part.pts) }
+        if !read_picture(mut part,load,cancelled)? {
+            if i == 0 { return false }
+            let last = part.pictures.ready.pop() ?? { fail .Video }
+            part.scale.output = move last.pixels
+            break
+        }
+    }
+    true
+}
+
 pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
     if cancelled() { fail .Limit }
     let encoder = std.mem.replace(mut part.cpu,.Empty)
     if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.threads)? } }
-    if part.stub || part.exhausted || part.threads == 1 || std.tasks.Tasks.width() < 3 || part.video.height < 480 {
+    if part.pictures.ready.is_empty() && (part.stub || part.exhausted || !pipeline(part.video,part.threads)) {
         let (cpu,packet) = encode_frame(move encoder,part.pixels(),cancelled)?
         mux.write(packet.view_of(),part.pts,part.index == 0)?
         part.cpu = move cpu
         return part.advance(load,cancelled)?
     }
-    let pts = part.pts
     let key = part.index == 0
-    let pixels = std.mem.replace(mut part.scale.output,std.mem.replace(mut part.spare,[]))
-    let (cpu,packet,more) = encode_ahead<bool>(move encoder,pixels,|| try part.advance(load,cancelled))?
+    stage_picture(mut part.pictures,mut part.scale.output,part.pts)
+    let group = std.mem.replace(mut part.pictures.ready,[])
+    let (cpu,packets,more) = encode_ahead<bool>(move encoder,group,|| try read_group(mut part,load,cancelled))?
     if cancelled() { fail .Limit }
-    if part.exhausted { part.scale.output = move pixels }
-    else { part.spare = move pixels }
     part.cpu = move cpu
-    mux.write(packet.view_of(),pts,key)?
-    more
+    for i in 0u64..group.len() { mux.write(packets[i].view_of(),group[i].pts,key && i == 0)? }
+    if !more {
+        let last = group.pop() ?? { fail .Video }
+        part.scale.output = move last.pixels
+    }
+    recycle_pictures(mut part.pictures,move group)
+    more || repeat_picture(mut part)
 }
 
 test "pipelined HLS keeps the decoded frame through terminal padding and joins on cancellation" {

@@ -90,8 +90,10 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
     loop {
         if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
         let more = if settings.encoder == "cpu" {
-            piece.write(mut mux,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
-                ?? { fail service_unavailable("Cannot convert this video track") }
+            piece.write(mut mux,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+                if work.revoked { fail wire.missing() }
+                fail service_unavailable("Cannot convert this video track")
+            }
         } else {
             let packet = device_packet(mut device,piece.video,settings.encoder,gpu,piece.pixels())?
             mux.write(packet.view_of(),piece.pts,piece.index == 0) ?? { fail service_unavailable("Invalid encoded video") }

@@ -57,5 +57,16 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
         let bytes = convert_fixture(input,Conversion { video:.None,audio:.Aac,start:18.25 })?
         let movie = player.index(bytes.view_of())?
         assert movie.tracks.len() == 1 && movie.tracks[0].kind == .Audio && (movie.duration-1.76).abs() < 0.02
+        for (video,audio) in [(PictureCodec.Avc,SoundCodec.Aac),(.Vp8,.Opus)] {
+            let result = convert_fixture(input,Conversion {video,audio,start:17.5,threads:2})?
+            let film = player.index(result.view_of())?
+            let .Some(lane) = film.track_index(.Video,1) else { fail player.Error.Malformed }
+            let frames = film.tracks[lane].samples
+            assert frames.len() == 60
+            for i in 0u64..frames.len() {
+                assert frames[i].key == (i%48 == 0)
+                assert (frames[i].pts-i.to_f64()/24.0).abs() < 0.001
+            }
+        }
     }
 }

@@ -161,8 +161,10 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
     defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
     loop {
         if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
-        let next = mux.next(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ??
-            { fail service_unavailable("Cannot convert the selected media tracks") }
+        let next = mux.next(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+            if work.revoked { fail wire.missing() }
+            fail service_unavailable("Cannot convert the selected media tracks")
+        }
         match move next {
             .More => continue,
             .Device => {
@@ -171,9 +173,9 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
             }
             .Chunk { bytes } => {
                 let first = !res.sent
+                if first { work.next_grant = 0 }
+                if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
                 if first {
-                    work.next_grant = 0
-                    if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
                     check_revision(media)?
                     res.sent = true
                     res.prepared = std.sys.Clock.now()

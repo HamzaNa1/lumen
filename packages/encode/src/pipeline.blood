@@ -21,27 +21,61 @@ priv fn encode_frame(move encoder: PictureEncoder, pixels: [u8], cancelled: () -
     }
 }
 
-priv fn encode_pending(pending: std.sync.Channel<PictureEncoder>, pixels: [u8], stop: std.sync.Atomic<u64>)
-    -> (PictureEncoder,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
-    let encoder = pending.recv() ?? { fail .Video }
-    encode_frame(move encoder,pixels,|| stop.load(.Relaxed) != 0)?
+priv struct PendingPicture {
+    pixels: Vec<u8>
+    pts: u64
 }
 
-// Keep at most one frame in flight. All exits join the encoder before releasing either plane buffer.
-priv fn encode_ahead<T>(move encoder: PictureEncoder, pixels: [u8],
-    advance: () -> Result<T,player.Error>) -> (PictureEncoder,std.bytes.Bytes,T)
+priv struct Pictures {
+    ready: Vec<PendingPicture> = []
+    spare: Vec<Vec<u8>> = []
+}
+
+priv fn stage_picture(mut q: Pictures, mut plane: Vec<u8>, pts: u64) {
+    let pixels = std.mem.replace(mut plane,q.spare.pop() ?? [])
+    q.ready.push(PendingPicture { pixels:move pixels,pts })
+}
+
+priv fn recycle_pictures(mut q: Pictures, move group: Vec<PendingPicture>) {
+    for frame in move group { q.spare.push(move frame.pixels) }
+}
+
+priv fn pipeline(v: Video, threads: u64) -> bool needs { std.tasks.Tasks } {
+    threads != 1 && std.tasks.Tasks.width() >= 3 && v.height >= 360
+}
+
+// AVC often reconstructs a reference picture and three dependent pictures together.
+// Keep both sides of the pipeline bounded to four pictures and 12 MiB each at 1080p.
+priv fn group_size(v: Video) -> u64 {
+    std.num.clamp(8388608u64/(v.width*v.height),1u64,4u64)
+}
+
+priv fn encode_pending(pending: std.sync.Channel<PictureEncoder>, frames: [PendingPicture], stop: std.sync.Atomic<u64>)
+    -> (PictureEncoder,Vec<std.bytes.Bytes>) needs { std.tasks.Tasks } fails { player.Error } {
+    let encoder = pending.recv() ?? { fail .Video }
+    let packets: Vec<std.bytes.Bytes> = []
+    for frame in frames {
+        let (cpu,packet) = encode_frame(move encoder,frame.pixels,|| stop.load(.Relaxed) != 0)?
+        packets.push(move packet)
+        encoder = move cpu
+    }
+    (move encoder,move packets)
+}
+
+priv fn encode_ahead<T>(move encoder: PictureEncoder, frames: [PendingPicture],
+    advance: () -> Result<T,player.Error>) -> (PictureEncoder,Vec<std.bytes.Bytes>,T)
     needs { std.tasks.Tasks } fails { player.Error } {
     let pending = std.sync.Channel.new<PictureEncoder>(1)
     defer std.sync.Channel.release(move pending)
     let _ = pending.send(move encoder)
     let stop = std.sync.Atomic.new(0u64)
     let (encoded,advanced) = scope {
-        let task = fork { try encode_pending(pending,pixels,stop) }
+        let task = fork { try encode_pending(pending,frames,stop) }
         let next = advance()
         if next.is_err() { stop.store(1,.Relaxed) }
         (std.tasks.Task.join_ok(move task),move next)
     }
     let more = match move advanced { .Ok(value) => move value, .Err(e) => fail e }
-    let (cpu,packet) = match move encoded { .Ok(result) => move result, .Err(e) => fail e }
-    (move cpu,move packet,move more)
+    let (cpu,packets) = match move encoded { .Ok(result) => move result, .Err(e) => fail e }
+    (move cpu,move packets,move more)
 }
