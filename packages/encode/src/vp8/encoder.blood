@@ -27,17 +27,18 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
     let v = e.video
     let w = (v.width+15)/16
     let h = (v.height+15)/16
-    let strength = std.num.min(63u64,(q+1)/3).to_u8()
+    let quant = std.num.min(127u64,q)
+    let strength = ((quant+1)/3).to_u8()
     let partitions = if h >= 4 { 2u64 } else { 0u64 }
     let header = VpBits {}
-    vp_header(mut header,key,q,strength,refresh,partitions)
+    vp_header(mut header,key,quant,strength,refresh,partitions)
     let parts: Vec<VpBits> = []
     for _ in 0u64..(1u64<<partitions) { parts.push(VpBits {}) }
     let filters = Vec.filled(w*h,player.VpFilter {})
     let modes = Vec.filled(w,player.VpMode {})
     let contexts = Vec.filled(w,[0u8;9])
     let search = Vec.filled(w,VpMatch {})
-    let lambda = 1+q/7
+    let lambda = 1+q/7+q*q/320
     let length = 0u64
     for row in 0u64..h {
         if cancelled() { fail .Limit }
@@ -77,8 +78,9 @@ pub fn Vp8.picture(mut e: Vp8, pixels: [u8], cancelled: () -> bool)
     let target = if key { 5*drain } else { drain }
     let q = if key { e.q-std.num.min(e.q/3,8u64) } else { e.q }
     let bytes = vp_picture(mut e,pixels,key,refresh,q,cancelled)?
-    while q < 127 && (bytes.len()*8 > target*3 || e.buffer+bytes.len()*8 > v.bitrate*2) {
-        q = std.num.min(127u64,q+16)
+    while q < 383 && (bytes.len()*8 > target*2 || e.buffer+bytes.len()*8 > v.bitrate*2) {
+        let jump = std.num.clamp(bytes.len()*64/target,8u64,48u64)
+        q = std.num.min(383u64,q+jump)
         bytes = vp_picture(mut e,pixels,key,refresh,q,cancelled)?
     }
     let bits = bytes.len()*8
@@ -86,7 +88,7 @@ pub fn Vp8.picture(mut e: Vp8, pixels: [u8], cancelled: () -> bool)
     if e.buffer > v.bitrate*2 { fail .Limit }
     if !key {
         e.average = if e.average == 0 { bits } else { (e.average*3+bits)/4 }
-        if e.buffer > v.bitrate || e.average*5 > drain*6 { e.q = std.num.min(127u64,q+3) }
+        if e.buffer > v.bitrate || e.average*5 > drain*6 { e.q = std.num.min(383u64,q+3) }
         else if e.average*5 < drain*4 { e.q = std.num.max(4u64,q-std.num.min(q,2u64)) }
         else { e.q = q }
     }

@@ -112,10 +112,11 @@ priv fn vp_macroblock(original: [i16], last: [u8], golden: [u8], mut recon: [u8]
     best: VpMatch, key: bool, q: u64, mut tokens: VpTokens) -> player.VpMode {
     let pred = [0i16;384]
     let mode = player.VpMode {}
-    let spatial = if key || best.score > 500+16*q { vp_spatial(original,mut recon,pos,true,mut pred,mut mode) }
+    let cost = q*q/8
+    let spatial = if key || best.score > 500+16*q+cost { vp_spatial(original,mut recon,pos,true,mut pred,mut mode) }
         else { 1000000u64 }
-    if key || spatial+20+4*q < best.score {
-        if spatial >= 450+q*20 { mode.mode = 4 }
+    if key || spatial+20+4*q+cost < best.score {
+        if spatial >= 450+q*20+cost*6 { mode.mode = 4 }
         else {
             let map = [0u8,2,3,1]
             mode.blocks = [map[mode.mode];16]

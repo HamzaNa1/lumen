@@ -50,3 +50,26 @@ test "VP8 references survive WebM, multiple token partitions, motion, filtering 
         assert index == 24
     }
 }
+
+test "VP8 sustains a noisy source and recurring keys at a constrained bitrate" {
+    provide { std.tasks.PoolTasks } {
+        let video = Video { width:160,height:96,bitrate:34000,gop:24 }
+        let raw = Vec.filled(video.width*video.height*3/2,128u8)
+        let state = 1234567u32
+        let encoder = Vp8.new(video,2)?
+        let bytes = 0u64
+        for i in 0u64..72 {
+            for j in 0u64..video.width*video.height {
+                state ^= state<<13
+                state ^= state>>17
+                state ^= state<<5
+                raw[j] = (16+state%220).to_u8()
+            }
+            let frame = encoder.picture(raw,|| false)?
+            assert (frame.view_of()[0]&1 == 0) == (i%24 == 0)
+            bytes += frame.len()
+            assert encoder.buffer <= video.bitrate*2
+        }
+        assert bytes*8 <= video.bitrate*5
+    }
+}
