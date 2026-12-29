@@ -6,7 +6,6 @@ priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
     let started = std.sys.Clock.now()
     let bytes = std.bytes.Bytes.new()
     let index = 0u64
-    let time = 0u64
     let width = 0i64
     if level.height == 0 {
         bytes = encode.audio_segment(source.len(),0,0,4000,|at,n| {
@@ -15,16 +14,11 @@ priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
     } else {
         let part = encode.VideoSegment.open(source.len(),0,4000,level.height.to_u64(),level.kbps.to_u64()*1000,threads,
             |at,n| { std.bytes.Bytes.from_vec(source[at..at+n].to_vec()) },|| false) ?? { fail wire.internal("Cannot open video") }
-        let encoder = encode.H264.new(part.video,threads) ?? { fail wire.internal("Cannot open H.264") }
         width = part.video.width.to_i64()
         let mux = encode.Transport.video()
         loop {
-            let frame_start = std.sys.Clock.now()
-            let packet = encoder.picture(part.pixels(),|| false) ?? { fail wire.internal("H.264 failed at ${part.index}") }
-            time += std.sys.Clock.now()-frame_start
-            mux.write(packet.view_of(),part.pts,part.index == 0) ?? { fail wire.internal("Invalid transport data") }
-            if !(part.advance(|at,n| { std.bytes.Bytes.from_vec(source[at..at+n].to_vec()) },|| false)
-                ?? { fail wire.internal("Video input failed at ${part.index}") }) { break }
+            if !(part.write(mut mux,|at,n| { std.bytes.Bytes.from_vec(source[at..at+n].to_vec()) },|| false)
+                ?? { fail wire.internal("Video conversion failed at ${part.index}") }) { break }
         }
         index = part.index+1
         bytes = encode.Transport.finish(move mux) ?? { fail wire.internal("Empty video piece") }
@@ -33,8 +27,8 @@ priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
     let spec = stream.Segment { index:0,duration:4000,audio:level.height == 0,width,height:level.height }
     let _ = stream.fragment(bytes.view_of(),spec)?
     record("blood-${level.id()}.ts",clip,Measurement { bytes:move bytes,first_ns:elapsed,total_ns:elapsed },level.height > 0)?
-    if time > 0 {
-        let fps = std.text.fmt_f64_fixed(index.to_f64()*1000000000.0/time.to_f64(),2)
-        host.output("$index pictures, ${time/1000000} ms encoder, $fps fps, ${(elapsed-time)/1000000} ms decode/scale/mux")
+    if index > 0 {
+        let fps = std.text.fmt_f64_fixed(index.to_f64()*1000000000.0/elapsed.to_f64(),2)
+        host.output("$index pictures, $fps fps including decode, scaling and muxing")
     }
 }

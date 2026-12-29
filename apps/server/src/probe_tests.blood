@@ -27,10 +27,8 @@ test "the browser decodes the final audio and video segments when the sound last
             } else {
                 let piece = encode.VideoSegment.open(size,start,probe.duration.to_u64(),360,800000,0,
                     |at,n| { media_range(fd,at,n) },|| false)?
-                let encoder = encode.H264.new(piece.video)?
                 let mux = encode.Transport.video()
-                piece.write(mut mux,mut encoder,|| false)?
-                assert !piece.advance(|at,n| { media_range(fd,at,n) },|| false)?
+                assert !piece.write(mut mux,|at,n| { media_range(fd,at,n) },|| false)?
                 encode.Transport.finish(move mux)?
             }
             let spec = stream.Segment {index,duration,audio,width:640,height:360}

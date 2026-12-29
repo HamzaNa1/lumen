@@ -84,24 +84,20 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
     let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
         threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
         ?? { fail service_unavailable("Cannot read this video track") }
-    let cpu: Option<encode.H264> = .None
     let device: Option<DeviceEncoder> = .None
     defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
-    if settings.encoder == "cpu" {
-        cpu = .Some(encode.H264.new(piece.video,threads) ?? { fail service_unavailable("Unsupported video format") })
-    }
     let mux = encode.Transport.video()
     loop {
         if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
-        if std.mem.replace(mut cpu,.None) is .Some(encoder) {
-            piece.write(mut mux,mut encoder,|| poll_media(mut work,r)) ?? { fail service_unavailable("Cannot convert this video track") }
-            cpu = .Some(move encoder)
+        let more = if settings.encoder == "cpu" {
+            piece.write(mut mux,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+                ?? { fail service_unavailable("Cannot convert this video track") }
         } else {
             let packet = device_packet(mut device,piece.video,settings.encoder,gpu,piece.pixels())?
             mux.write(packet.view_of(),piece.pts,piece.index == 0) ?? { fail service_unavailable("Invalid encoded video") }
+            piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+                ?? { fail service_unavailable("Cannot decode this video track") }
         }
-        let more = piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
-            ?? { fail service_unavailable("Cannot decode this video track") }
         if !more { break }
     }
     encode.Transport.finish(move mux) ?? { fail service_unavailable("Empty video piece") }

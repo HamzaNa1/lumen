@@ -31,6 +31,8 @@ pub struct VideoSegment {
     priv terminal: bool
     priv exhausted: bool = false
     priv threads: u64
+    priv cpu: Option<H264> = .None
+    priv spare: Vec<u8> = []
 }
 
 pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, bitrate: u64, threads: u64,
@@ -91,8 +93,72 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
     true
 }
 
-pub fn VideoSegment.write(part: VideoSegment, mut mux: Transport, mut encoder: H264, cancelled: () -> bool)
-    needs { std.tasks.Tasks } fails { player.Error } {
-    let packet = encoder.picture(part.pixels(),cancelled)?
-    mux.write(packet.view_of(),part.pts,part.index == 0)?
+priv fn encode_frame(pending: std.sync.Channel<H264>, pixels: [u8], stop: std.sync.Atomic<u64>)
+    -> (H264,std.bytes.Bytes) needs { std.tasks.Tasks } fails { player.Error } {
+    let encoder = pending.recv() ?? { fail .Video }
+    let packet = encoder.picture(pixels,|| stop.load(.Relaxed) != 0)?
+    (move encoder,move packet)
+}
+
+pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    if cancelled() { fail .Limit }
+    let encoder = std.mem.replace(mut part.cpu,.None) ?? H264.new(part.video,part.threads)?
+    if part.stub || part.exhausted || part.threads == 1 || std.tasks.Tasks.width() < 3 || part.video.height < 480 {
+        let packet = encoder.picture(part.pixels(),cancelled)?
+        mux.write(packet.view_of(),part.pts,part.index == 0)?
+        part.cpu = .Some(move encoder)
+        return part.advance(load,cancelled)?
+    }
+
+    // At most one frame is in flight. The decoder owns the next plane buffer until the join.
+    let pts = part.pts
+    let key = part.index == 0
+    let pixels = std.mem.replace(mut part.scale.output,std.mem.replace(mut part.spare,[]))
+    let pending = std.sync.Channel.new<H264>(1)
+    defer std.sync.Channel.release(move pending)
+    let _ = pending.send(move encoder)
+    let stop = std.sync.Atomic.new(0u64)
+    let (encoded,advanced) = scope {
+        let task = fork { try encode_frame(pending,pixels,stop) }
+        let next = try part.advance(load,cancelled)
+        if next.is_err() { stop.store(1,.Relaxed) }
+        (std.tasks.Task.join_ok(move task),move next)
+    }
+    let more = match move advanced { .Ok(value) => value, .Err(e) => fail e }
+    let (cpu,packet) = match move encoded { .Ok(result) => move result, .Err(e) => fail e }
+    if cancelled() { fail .Limit }
+    if part.exhausted { part.scale.output = move pixels }
+    else { part.spare = move pixels }
+    part.cpu = .Some(move cpu)
+    mux.write(packet.view_of(),pts,key)?
+    more
+}
+
+test "pipelined HLS keeps the decoded frame through terminal padding and joins on cancellation" {
+    provide { std.sys.Host,std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let part = VideoSegment.open(data.len(),0,1250,480,1500000,2,
+            |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        let mux = Transport.video()
+        let last = 0u64
+        loop {
+            assert part.pts == part.index*3750
+            let sum = std.bytes.load_u64_le(part.pixels(),800)
+            if part.index >= 24 { assert sum == last }
+            last = sum
+            if !part.write(mut mux,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? { break }
+        }
+        assert part.index == 29 && part.exhausted
+        let segment = Transport.finish(move mux)?
+        let fragment = stream.fragment(segment.view_of(),stream.Segment {index:0,width:800,height:480,audio:false,duration:1250})?
+        assert player.index(fragment.view_of())?.tracks[0].samples.len() == 30
+        let next = VideoSegment.open(data.len(),0,1000,480,1500000,2,
+            |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        let stopped = Transport.video()
+        let polls = 0u64
+        assert (try next.write(mut stopped,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },
+            || { polls += 1; polls > 1 })) is .Err(.Limit)
+        assert stopped.data.is_empty()
+    }
 }
