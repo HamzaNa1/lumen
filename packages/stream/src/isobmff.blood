@@ -240,7 +240,7 @@ pub fn sound_block(ms: i64, rate: i64) -> i64 { (ms*rate+1023999)/1024000 }
 // and its predecessor. The browser has the split block already. A fresh decoder needs both.
 priv fn split_audio_block(track: Track, start: i64) -> bool {
     if !track.audio || track.rate != 48000 || start*48%1024 == 0 || track.units.len() < 2 { return false }
-    let pts = 126000+(start*48/1024-1)*1920
+    let pts = TS_OFFSET.to_i64()+(start*48/1024-1)*1920
     track.units[0].pts == pts%WRAP
 }
 
@@ -268,17 +268,21 @@ priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64,
     (from,from+length)
 }
 
-priv fn emit_video(mut b: std.bytes.Bytes, track: Track, ticks: i64) fails { wire.Error } {
+priv fn emit_video(mut b: std.bytes.Bytes, track: Track, start: i64, ticks: i64) fails { wire.Error } {
     let units = track.units
     let n = units.len()
     let base = units[0].dts
     let first = units[0].pts
-    let span = if n == 1 { ticks } else { relative(units[n-1].dts,base)*n.to_i64()/(n-1).to_i64() }
+    let origin = (TS_OFFSET.to_i64()+start*90)%WRAP
+    // Cover the switch boundary with the IDR and keep subsequent pictures on their source clock.
+    let aligned = relative(first,origin) < ticks && relative(units[n-1].dts,origin) < ticks && units.all(|u| u.dts == u.pts)
+    let span = if aligned || n == 1 { ticks } else { relative(units[n-1].dts,base)*n.to_i64()/(n-1).to_i64() }
     if span <= 0 || span > 900000 { fail invalid() }
     let dts = 0i64
     for i in 0..n {
-        let next = if i+1 == n { ticks } else { relative(units[i+1].dts,base)*ticks/span }
-        let pts = relative(units[i].pts,first)*ticks/span
+        let next = if i+1 == n { ticks } else if aligned { relative(units[i+1].dts,origin) }
+            else { relative(units[i+1].dts,base)*ticks/span }
+        let pts = if aligned { dts } else { relative(units[i].pts,first)*ticks/span }
         if next <= dts || next > ticks || pts < 0 || pts >= ticks { fail invalid() }
         let offset = pts-dts
         b.push_u32_be((next-dts).to_u32())
@@ -330,7 +334,7 @@ pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error
     let (from,to) = if spec.audio {
         emit_audio(mut bytes,track,start,start+spec.duration,spec.include_preroll)?
     } else {
-        emit_video(mut bytes,track,spec.duration*90)?
+        emit_video(mut bytes,track,start,spec.duration*90)?
         (0u64,track.payload.len())
     }
     let count = (bytes.len()-run-20)/if spec.audio { 8u64 } else { 16u64 }

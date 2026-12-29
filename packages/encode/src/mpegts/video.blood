@@ -87,7 +87,8 @@ pub fn VideoSegment.advance(mut part: VideoSegment, load: (u64,u64) -> std.bytes
     }
     if !part.terminal { return false }
     let next = part.pts+(90000*part.video.divisor+part.video.rate/2)/part.video.rate
-    if next >= part.end { return false }
+    // Container and catalog clocks can each round a frame boundary to the nearest millisecond.
+    if next+90 >= part.end { return false }
     part.pts = next
     part.index += 1
     true
@@ -134,6 +135,20 @@ test "pipelined HLS keeps the decoded frame through terminal padding and joins o
         let segment = Transport.finish(move mux)?
         let fragment = stream.fragment(segment.view_of(),stream.Segment {index:0,width:800,height:480,audio:false,duration:1250})?
         assert player.index(fragment.view_of())?.tracks[0].samples.len() == 30
+        let short = std.sys.Fs.read("tests/fixtures/avc-batch.mp4")?
+        let tail = VideoSegment.open(short.len(),0,417,144,480000,1,
+            |at,n| { std.bytes.Bytes.from_vec(short[at..at+n].to_vec()) },|| false)?
+        let output = Transport.video()
+        while tail.write(mut output,|at,n| { std.bytes.Bytes.from_vec(short[at..at+n].to_vec()) },|| false)? {}
+        let packaged = Transport.finish(move output)?
+        let spec = stream.Segment { index:0,width:tail.video.width.to_i64(),height:144,audio:false,duration:417 }
+        let mp4 = stream.fragment(packaged.view_of(),spec)?
+        let movie = player.index(mp4.view_of())?
+        assert movie.tracks[0].samples.len() == 10
+        for i in 0u64..10 {
+            assert (movie.tracks[0].samples[i].pts-i.to_f64()/24.0).abs() < 0.00001
+        }
+        assert (movie.duration-0.417).abs() < 0.00001
         let next = VideoSegment.open(data.len(),0,1000,480,1500000,2,
             |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
         let stopped = Transport.video()

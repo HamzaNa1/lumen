@@ -81,4 +81,15 @@ test "a long film keeps a 64-bit time base across the transport timestamp wrap" 
     let tfdt = std.bytes.find(output.view_of(),0,output.len(),"tfdt")
     assert tfdt < output.len() && output.byte(tfdt+4) == 1
     assert std.bytes.load_u64_be(output.view_of(),tfdt+8) == sound_block(47000*wire.PIECE_MS,48000).to_u64()*1024
+    let video = Track { audio:false }
+    let start = (WRAP-126000-6000)/90
+    for offset in [540i64,3510,12555] {
+        let time = (start*90+126000+offset)%WRAP
+        video.units.push(Unit { size:100,key:video.units.is_empty(),dts:time,pts:time })
+    }
+    let samples = std.bytes.Bytes.new()
+    emit_video(mut samples,video,start,16920)?
+    for i in 0u64..3 {
+        assert std.bytes.load_u32_be(samples.view_of(),i*16) == [3510u32,9045,4365][i]
+    }
 }

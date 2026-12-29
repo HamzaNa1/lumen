@@ -1,6 +1,7 @@
 namespace stream
 
 priv const WRAP: i64 = 8589934592
+pub const TS_OFFSET: u64 = 126000
 priv const PACKET: u64 = 188
 
 @derive(Copy)

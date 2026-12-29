@@ -1,7 +1,6 @@
 namespace encode
 
 pub const SEGMENT_BYTES: u64 = 16*1024*1024
-pub const TS_OFFSET: u64 = 126000
 
 pub fn Transport.video() -> Transport { Transport { audio:false } }
 
@@ -77,7 +76,7 @@ pub fn Transport.write(mut t: Transport, data: [u8], pts: u64, key: bool) fails 
     }
     // An AAC unit presents the previous 1024 samples of MDCT overlap.
     let delay = if t.audio { AAC_SAMPLES*90000/AUDIO_RATE } else { 0u64 }
-    let time = (pts+TS_OFFSET-delay)&0x1ffffffff
+    let time = (pts+stream.TS_OFFSET-delay)&0x1ffffffff
     let i = 0u64
     while i < data.len() {
         let start = t.data.len()
@@ -108,18 +107,18 @@ pub fn Transport.write(mut t: Transport, data: [u8], pts: u64, key: bool) fails 
 
 test "transport carries complete access units across stuffing and the 33 bit clock wrap" {
     let mux = Transport { audio:false }
-    let base = 8589934592-TS_OFFSET-100
+    let base = 8589934592-stream.TS_OFFSET-100
     for n in [1u64,161,162,163,345,346,347,16384] {
         let packet = Vec.filled(n,121u8)
         mux.write(packet,base+mux.units*3600,mux.units == 0)?
     }
-    let stream = mux.data.view_of()
-    assert psi_crc(stream[5..21]) == 0 && psi_crc(stream[193..214]) == 0
+    let packets = mux.data.view_of()
+    assert psi_crc(packets[5..21]) == 0 && psi_crc(packets[193..214]) == 0
     let sequence = 0u8
     let bytes = 0u64
     let units = 0u64
-    for i in 0u64..stream.len()/188 {
-        let packet = stream[i*188..i*188+188]
+    for i in 0u64..packets.len()/188 {
+        let packet = packets[i*188..i*188+188]
         assert packet[0] == 0x47
         if packet[1]&31 != 1 { continue }
         assert packet[3]&15 == sequence
@@ -128,7 +127,7 @@ test "transport carries complete access units across stuffing and the 33 bit clo
         if packet[1]&64 != 0 {
             assert packet[5]&16 != 0 && packet[start..start+4] == b"\0\0\x01\xe0"
             let pcr = std.bytes.load_u32_be(packet,6).to_u64()*2+(packet[10]>>7).to_u64()
-            assert pcr == (base+TS_OFFSET+units*3600)%8589934592
+            assert pcr == (base+126000+units*3600)%8589934592
             units += 1
             start += 14
         }
