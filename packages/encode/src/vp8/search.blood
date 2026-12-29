@@ -33,10 +33,24 @@ priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
 
 @overflow(wrap)
 priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original: [i16], fx: u64, fy: u64) -> u64 {
-    let x = std.simd.i16x16.splat(fx.to_i16())
-    let y = std.simd.i16x16.splat(fy.to_i16())
     let zero = std.simd.i16x16.splat(0)
     let sum = zero
+    if fx == 0 || fy == 0 {
+        let step = if fy == 0 { 1u64 } else { stride }
+        let weight = std.simd.i16x16.splat((fx+fy).to_i16())
+        for i in 0u64..16 {
+            let from = at+i*stride
+            let a = vp_samples(src,from)
+            let b = vp_samples(src,from+step)
+            let v = if fx+fy == 4 { (a+b+std.simd.i16x16.splat(1))>>std.simd.i16x16.splat(1) }
+                else { a+(((b-a)*weight+std.simd.i16x16.splat(4))>>std.simd.i16x16.splat(3)) }
+            let diff = std.simd.i16x16.load_slice(original,i*16)-v
+            sum += std.simd.i16x16.max(diff,zero-diff)
+        }
+        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    }
+    let x = std.simd.i16x16.splat(fx.to_i16())
+    let y = std.simd.i16x16.splat(fy.to_i16())
     let a = vp_mix_row(src,at,x)
     for i in 0u64..16 {
         let b = vp_mix_row(src,at+(i+1)*stride,x)

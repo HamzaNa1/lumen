@@ -97,49 +97,13 @@ priv fn vp_signed8(v: simd<i16,8>) -> simd<i16,8> {
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_unpack_pair(values: [i16;8]) -> (simd<i16,8>,simd<i16,8>) {
-    let bits = std.simd.i16x8.from_array(values)
-    let mask = std.simd.i16x8.splat(255)
-    (bits&mask,(bits>>std.simd.i16x8.splat(8))&mask)
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn vp_read_pair(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>) {
-    if across == 1 { return (vp_load8(pix,at),vp_load8(pix,at+step)) }
-    let values = [0i16;8]
-    for k in 0u64..8 { values[k] = std.bytes.load_u16_le(pix,at+k*across).to_i16() }
-    vp_unpack_pair(values)
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn vp_read4(pix: [u8], at: u64, step: u64, across: u64) -> (simd<i16,8>,simd<i16,8>,simd<i16,8>,simd<i16,8>) {
-    if across == 1 { return (vp_load8(pix,at-2*step),vp_load8(pix,at-step),vp_load8(pix,at),vp_load8(pix,at+step)) }
-    let a = [0i16;8]
-    let b = [0i16;8]
-    for j in 0u64..8 {
-        let v = std.bytes.load_u32_le(pix,at-2+j*across)
-        a[j] = v.to_i16()
-        b[j] = (v>>16).to_i16()
-    }
-    let (p1,p0) = vp_unpack_pair(a)
-    let (q0,q1) = vp_unpack_pair(b)
-    (p1,p0,q0,q1)
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn vp_write_edge(mut pix: [u8], across: u64, at: u64, v: simd<i16,8>) {
-    if across == 1 { vp_store8(mut pix,at,v); return }
-    let a = std.simd.i16x8.to_array(vp_clip8(v))
-    for k in 0u64..8 { pix[at+k*across] = a[k].to_u8() }
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, inner: i32, threshold: i32, mb: bool) {
-    let (p1,p0,q0,q1) = vp_read4(pix,at,step,across)
+    let v = [std.simd.i16x8.splat(0);8]
+    let stride = if across == 1 { step } else { across }
+    let start = at-4*step
+    for i in 0u64..8 { v[i] = vp_load8(pix,start+i*stride) }
+    if across != 1 { transpose_samples(mut v) }
+    let (p1,p0,q0,q1) = (v[2],v[3],v[4],v[5])
     if !std.simd.boolx8.any((p0 != q0)|(p1 != q1)) { return }
     let one = std.simd.i16x8.splat(1)
     let two = std.simd.i16x8.splat(2)
@@ -156,8 +120,7 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
     let changes = vp_diff8(delta,zero) > (if mb { two } else { three })
     let permit = allowed & (var <= std.simd.i16x8.splat(inner.to_i16())) & changes
     if !std.simd.boolx8.any(permit) { return }
-    let (p3,p2) = vp_read_pair(pix,at-4*step,step,across)
-    let (q2,q3) = vp_read_pair(pix,at+2*step,step,across)
+    let (p3,p2,q2,q3) = (v[0],v[1],v[6],v[7])
     let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
         std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))
     let pass = permit & (outer <= std.simd.i16x8.splat(inner.to_i16()))
@@ -175,21 +138,22 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
         b = std.simd.i16x8.select(high,b,d)
         c = (std.simd.i16x8.splat(18)*strong+bias)>>shift
         let e = (std.simd.i16x8.splat(9)*strong+bias)>>shift
-        vp_write_edge(mut pix,across,at-3*step,p2+e)
-        vp_write_edge(mut pix,across,at+2*step,q2-e)
+        v[1] = p2+e
+        v[6] = q2-e
     } else { c = std.simd.i16x8.select(high,zero,(a+one)>>one) }
+    v[2] = p1+c
+    v[3] = p0+b
+    v[4] = q0-a
+    v[5] = q1-c
     if across == 1 {
-        vp_store8(mut pix,at-2*step,p1+c)
-        vp_store8(mut pix,at-step,p0+b)
-        vp_store8(mut pix,at,q0-a)
-        vp_store8(mut pix,at+step,q1-c)
-        return
-    }
-    let shift = std.simd.i16x8.splat(8)
-    let lo = std.simd.i16x8.to_array(vp_clip8(p1+c)|(vp_clip8(p0+b)<<shift))
-    let hi = std.simd.i16x8.to_array(vp_clip8(q0-a)|(vp_clip8(q1-c)<<shift))
-    for j in 0u64..8 {
-        std.bytes.store_u32_le_slice(mut pix,at-2+j*across,lo[j].to_u16().to_u32()|(hi[j].to_u32()<<16))
+        if mb {
+            vp_store8(mut pix,at-3*step,v[1])
+            vp_store8(mut pix,at+2*step,v[6])
+        }
+        for i in 2u64..6 { vp_store8(mut pix,start+i*stride,v[i]) }
+    } else {
+        transpose_samples(mut v)
+        for i in 0u64..8 { vp_store8(mut pix,start+i*stride,v[i]) }
     }
 }
 
