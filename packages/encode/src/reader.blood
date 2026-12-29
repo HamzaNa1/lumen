@@ -16,8 +16,8 @@ pub fn Reader.fetch(mut reader: Reader, at: u64, need: u64, ahead: u64,
     if at > reader.size || need > reader.size-at || reader.size > 9007199254740991 { fail .Truncated }
     if need == 0 || need > 33554432 || cancelled() { fail .Limit }
     if at < reader.start || at+need > reader.start+reader.page.len() {
-        let n = std.num.min(reader.size-at,std.num.max(need,ahead))
-        if reader.read > reader.limit || n > reader.limit-reader.read { fail .Limit }
+        if reader.read > reader.limit || need > reader.limit-reader.read { fail .Limit }
+        let n = std.num.min(reader.limit-reader.read,std.num.min(reader.size-at,std.num.max(need,ahead)))
         reader.start = at
         reader.page = load(at,n)
         if reader.page.len() != n { fail .Truncated }
@@ -41,7 +41,7 @@ priv fn read_interval(mut reader: Reader, mut movie: player.Movie,
 pub fn Reader.index(mut reader: Reader, mut movie: player.Movie,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
     loop {
-        if movie.needed >= 8192 && read_interval(mut reader,mut movie,load,cancelled)? { break }
+        if read_interval(mut reader,mut movie,load,cancelled)? { break }
         let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { reader.ahead },load,cancelled)?
         if movie.feed(data)? { break }
     }
@@ -95,7 +95,13 @@ test "header probe enforces a read budget and skips media data" {
         assert info.streams[1].rate == 48000 && info.streams[1].selected
         let piece = player.Movie.interval(file.len(),player.Selection { seconds:12.0,audio:0 },16.0)
         let reader = Reader { size:file.len(),limit:12288 }
-        reader.index(mut piece,|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)?
+        let unused = std.bytes.find(file,0,file.len(),b"stco")+512
+        let read_earlier_chunks = false
+        reader.index(mut piece,|at,n| {
+            if at <= unused && at+n > unused { read_earlier_chunks = true }
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false)?
+        assert !read_earlier_chunks
         assert !piece.tracks[0].samples.is_empty() && piece.tracks[1].samples.is_empty()
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
         assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false,128)) is .Err(.Limit)

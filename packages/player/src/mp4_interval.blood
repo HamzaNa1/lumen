@@ -2,27 +2,30 @@ namespace player
 
 @derive(Copy)
 priv struct FileAtom {
-    kind: u32
-    start: u64
-    end: u64
+    kind: u32 = 0
+    start: u64 = 0
+    end: u64 = 0
 }
 
-priv fn loaded(move result: Result<std.bytes.Bytes,Error>) -> std.bytes.Bytes fails { Error } {
-    match move result { .Ok(bytes) => move bytes, .Err(e) => fail e }
+priv fn atom_bytes(at: u64, n: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> std.bytes.Bytes fails { Error } {
+    let bytes = match load(at,n) { .Ok(data) => move data, .Err(e) => fail e }
+    if bytes.len() != n { fail .Truncated }
+    move bytes
 }
 
 priv fn file_atom(at: u64, end: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> FileAtom fails { Error } {
     if at > end || end-at < 8 { fail .Truncated }
-    let bytes = loaded(load(at,std.num.min(16u64,end-at)))?
+    let bytes = atom_bytes(at,std.num.min(16u64,end-at),load)?
     let box = atom(bytes.view_of(),end-at)?
     FileAtom { kind:box.kind,start:at+box.head,end:at+box.size }
 }
 
-priv fn FileAtom.child(box: FileAtom, name: str, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> FileAtom fails { Error } {
+priv fn FileAtom.child(box: FileAtom, name: str, load: (u64,u64) -> Result<std.bytes.Bytes,Error>,
+    required: bool = true) -> FileAtom fails { Error } {
     let pos = box.start
     let kind = tag(name)
     for _ in 0u64..1024 {
-        if pos == box.end { fail .Malformed }
+        if pos == box.end { if required { fail .Malformed }; return FileAtom {} }
         let entry = file_atom(pos,box.end,load)?
         if entry.kind == kind { return entry }
         pos = entry.end
@@ -31,11 +34,102 @@ priv fn FileAtom.child(box: FileAtom, name: str, load: (u64,u64) -> Result<std.b
 }
 
 priv fn FileAtom.prefix(box: FileAtom, length: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> std.bytes.Bytes fails { Error } {
-    let n = std.num.min(length,box.end-box.start)
-    if n == 0 { fail .Truncated }
-    let bytes = loaded(load(box.start,n))?
-    if bytes.len() != n { fail .Truncated }
-    bytes
+    box.range(0,std.num.min(length,box.end-box.start),load)?
+}
+
+priv fn FileAtom.range(box: FileAtom, offset: u64, n: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>)
+    -> std.bytes.Bytes fails { Error } {
+    if n == 0 { return std.bytes.Bytes.new() }
+    if offset > box.end-box.start || n > box.end-box.start-offset { fail .Truncated }
+    atom_bytes(box.start+offset,n,load)?
+}
+
+priv struct FileTables {
+    description: FileAtom = FileAtom {}
+    sizes: FileAtom = FileAtom {}
+    offsets: FileAtom = FileAtom {}
+    times: FileAtom = FileAtom {}
+    composition: FileAtom = FileAtom {}
+    mapping: FileAtom = FileAtom {}
+    sync: FileAtom = FileAtom {}
+}
+
+priv fn file_tables(box: FileAtom, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> FileTables fails { Error } {
+    let tables = FileTables {}
+    let pos = box.start
+    for _ in 0u64..1024 {
+        if pos == box.end { return tables }
+        let entry = file_atom(pos,box.end,load)?
+        let k = entry.kind
+        if k == tag("stsz") { tables.sizes = entry }
+        else if k == tag("stco") || k == tag("co64") {
+            if tables.offsets.kind != 0 { fail .Malformed }
+            tables.offsets = entry
+        } else if k == tag("stsd") { tables.description = entry }
+        else if k == tag("stts") { tables.times = entry }
+        else if k == tag("ctts") { tables.composition = entry }
+        else if k == tag("stsc") { tables.mapping = entry }
+        else if k == tag("stss") { tables.sync = entry }
+        pos = entry.end
+    }
+    fail .Limit
+}
+
+priv fn load_samples(mut t: Track, m: Movie, tables: FileTables, quicktime: bool,
+    load: (u64,u64) -> Result<std.bytes.Bytes,Error>) fails { Error } {
+    let head = tables.sizes.range(0,12,load)?
+    let fixed = std.bytes.load_u32_be(head.view_of(),4)
+    let count = std.bytes.load_u32_be(head.view_of(),8).to_u64()
+    if count == 0 { return }
+    if fixed == 0 && tables.sizes.end-tables.sizes.start != 12+count*4 { fail .Malformed }
+    let offsets = tables.offsets.range(0,8,load)?
+    let width = if tables.offsets.kind == tag("co64") { 8u64 } else { 4u64 }
+    let chunks = std.bytes.load_u32_be(offsets.view_of(),4).to_u64()
+    if tables.offsets.end-tables.offsets.start != 8+chunks*width { fail .Malformed }
+    let times = tables.times.prefix(MAX_INDEX_BYTES,load)?
+    let composition = tables.composition.prefix(MAX_INDEX_BYTES,load)?
+    let mapping = tables.mapping.prefix(MAX_INDEX_BYTES,load)?
+    let sync = tables.sync.prefix(MAX_INDEX_BYTES,load)?
+    let clock = PacketClock { time:table_entries(times.view_of(),8)?,offset:table_entries(composition.view_of(),8)?,
+        signed:quicktime || (composition.len() > 0 && composition.view_of()[0] == 1) }
+    let map = SampleMap { fixed,count,chunks,width,runs:table_entries(mapping.view_of(),12)?,sync:table_entries(sync.view_of(),4)? }
+    let window = mp4_window(t,clock,map.sync,count,m.target,m.through)?
+    let span = chunks_for(map,window)?
+    let data = tables.offsets.range(8+span.first*width,(span.end-span.first)*width,load)?
+    let sizes = if fixed == 0 { tables.sizes.range(12+4*span.packet,4*(window.end-span.packet),load)? }
+        else { std.bytes.Bytes.new() }
+    expand_samples(mut t,map,window,span,sizes.view_of(),data.view_of(),m.size,MAX_SAMPLES-m.sample_count,0)?
+    apply_timeline(mut t,clock,window)?
+}
+
+priv fn load_track(mut m: Movie, box: FileAtom, scale: u64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>)
+    fails { Error } {
+    let media = box.child("mdia",load)?
+    let handler = media.child("hdlr",load)?.prefix(12,load)?
+    let .Some(kind) = track_kind(handler.view_of())? else { m.ordinal += 1; return }
+    let tk = box.child("tkhd",load)?.prefix(96,load)?
+    let t = track_header(m,kind,m.ordinal.to_i64(),tk.view_of())?
+    if wanted_track(m,kind) {
+        let mdhd = media.child("mdhd",load)?.prefix(32,load)?
+        let edts = box.child("edts",load,false)?.prefix(MAX_INDEX_BYTES,load)?
+        let _ = track_timing(mut t,mdhd.view_of(),edts.view_of(),scale)?
+        let stbl = media.child("minf",load)?.child("stbl",load)?
+        let tables = file_tables(stbl,load)?
+        let desc = tables.description.prefix(MAX_INDEX_BYTES,load)?
+        if desc.len() < 16 { fail .Truncated }
+        mp4_description(mut t,desc.view_of())?
+        if kind == .Video { track_matrix(mut t,tk.view_of()) }
+        if mp4_pcm(t) {
+            let body = box.prefix(MAX_INDEX_BYTES,load)?
+            read_mp4_track(mut m,body.view_of(),scale)?
+            return
+        }
+        let quicktime = std.bytes.load_u32_be(handler.view_of(),4) == tag("mhlr")
+        load_samples(mut t,m,tables,quicktime,load)?
+        m.sample_count += t.samples.len()
+    }
+    m.tracks.push(move t)
+    m.ordinal += 1
 }
 
 // Interleaved movies can have millions of offsets per track. Only the selected track needs a sample table.
@@ -52,7 +146,7 @@ pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Byt
         if pos == box.end { break }
         let entry = file_atom(pos,box.end,load)?
         if entry.kind == tag("mvex") { return false }
-        if entry.kind == tag("mvhd") {
+        if entry.kind == tag("mvhd") && scale == 0 {
             let header = entry.prefix(32,load)?
             let (clock,span) = scaled(header.view_of())?
             scale = clock
@@ -66,20 +160,7 @@ pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Byt
     if pos != box.end { fail .Limit }
     if duration <= 0.0 || tracks.len() < 2 { return false }
     m.duration = duration
-    for track in tracks {
-        let media = track.child("mdia",load)?
-        let handler = media.child("hdlr",load)?.prefix(12,load)?
-        let .Some(kind) = track_kind(handler.view_of())? else { m.ordinal += 1; continue }
-        if wanted_track(m,kind) {
-            let body = track.prefix(MAX_INDEX_BYTES,load)?
-            read_mp4_track(mut m,body.view_of(),scale)?
-        } else {
-            let tk = track.child("tkhd",load)?.prefix(24,load)?
-            let stub = track_header(m,kind,m.ordinal.to_i64(),tk.view_of())?
-            m.tracks.push(move stub)
-            m.ordinal += 1
-        }
-    }
+    for track in tracks { load_track(mut m,track,scale,load)? }
     finish_index(mut m)?
     true
 }

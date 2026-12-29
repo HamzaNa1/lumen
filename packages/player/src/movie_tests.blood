@@ -40,10 +40,18 @@ test "MP4 indexes edit lists, interleaved chunks and B frames without fetching m
         assert audio.samples[0].pts < 0.0
         assert audio.samples[1].pts == 0.0
         assert (movie.duration - 20.011).abs() < 0.00001
-        for i in 0u64..2 {
+        for (i,sparse) in [(0u64,false),(1,false),(0,true),(1,true)] {
             let select = Selection { video:i == 0,audio:i,seconds:13.125 }
             let piece = Movie.interval(data.len(),select,17.125)
-            while !piece.feed(data[piece.offset..piece.offset+piece.needed])? {}
+            let ranged = false
+            loop {
+                if sparse && piece.read_interval(|at,n| { .Ok(std.bytes.Bytes.from_vec(data[at..at+n].to_vec())) })? {
+                    ranged = true
+                    break
+                }
+                if piece.feed(data[piece.offset..piece.offset+piece.needed])? { break }
+            }
+            assert ranged == sparse
             assert piece.tracks[1-i].samples.is_empty()
             let clipped = piece.tracks[i]
             let full = movie.tracks[i]
