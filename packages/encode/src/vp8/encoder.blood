@@ -66,7 +66,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
         length += parts[part].bytes.len()-before
         if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
     }
-    player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h)
+    player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1)
     vp_frame(v,key,mut header,mut parts)?
 }
 

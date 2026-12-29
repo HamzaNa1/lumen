@@ -31,8 +31,8 @@ pub fn vp8_motion(src: [u8], pos: VpPos, plane: u64, motion: VpMotion, mut dst: 
     vp_mc_block(mut dst,0,n,src,offset,stride,(pos.h*n).to_i64(),(pos.x*n).to_i64(),(pos.y*n).to_i64(),n,n,mv,false)
 }
 
-pub fn vp8_filter_picture(mut pixels: [u8], filters: [VpFilter], level: u8, key: bool, w: u64, h: u64)
+pub fn vp8_filter_picture(mut pixels: [u8], filters: [VpFilter], level: u8, key: bool, w: u64, h: u64, parallel: bool = true)
     needs { std.tasks.Tasks } {
     let header = VpHeader { key,visible:true,version:0,level:level.to_i64() }
-    vp_filter(mut pixels,header,filters,w,h)
+    vp_filter(mut pixels,header,filters,w,h,parallel)
 }
