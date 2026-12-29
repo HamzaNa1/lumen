@@ -1,0 +1,117 @@
+namespace bench
+
+priv const MEDIA_DIR: str = "out/media-bench"
+
+priv struct Measurement {
+    bytes: std.bytes.Bytes
+    first_ns: u64
+    total_ns: u64
+}
+
+priv fn reference(args: Vec<str>) -> Measurement needs { std.sys.Process, std.sys.Clock } fails { wire.Error } {
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-nostdin","-v","error","-threads","2","-filter_threads","2"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.args.push("pipe:1")
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd,std.sys.SpawnOptions {
+        stdin:.Null, stdout:.Capture, stderr:.Inherit, own_group:true, reset_sigpipe:true
+    }) ?? { fail wire.internal("Cannot start the reference encoder") }
+    let bytes = std.bytes.Bytes.new()
+    let first = 0u64
+    let buf = std.bytes.Bytes.new()
+    loop {
+        buf.clear()
+        let n = child.read_stdout_within(mut buf,60000000000) ?? { child.abort(); fail wire.internal("Reference encode timed out") }
+        if n == 0 { break }
+        if first == 0 { first = std.sys.Clock.now()-start }
+        bytes.push_bytes(buf.view_of())
+        if bytes.len() > 67108864 { child.abort(); fail wire.internal("Reference output exceeded 64 MiB") }
+    }
+    if (child.wait() ?? .Code(1)) != .Code(0) || first == 0 { fail wire.internal("Reference encoding failed") }
+    Measurement { bytes,first_ns:first,total_ns:std.sys.Clock.now()-start }
+}
+
+priv fn metrics(source: str, output: str) -> str needs { std.sys.Process } fails { wire.Error } {
+    let graph = "[0:v]settb=1/24,setpts=N[orig];[1:v]settb=1/24,setpts=N[enc];[orig][enc]scale2ref=iw:ih[a][b];[a]format=yuv420p,split[x][y];[b]format=yuv420p,split[u][v];[x][u]ssim;[y][v]psnr"
+    let cmd = std.sys.argv_command(["ffmpeg","-nostdin","-hide_banner","-xerror","-i",source.clone(),"-i",output.clone(),
+        "-filter_complex",graph,"-f","null","-"])
+    cmd.stderr = .Capture
+    let report = std.sys.Process.run(cmd) ?? { fail wire.internal("Cannot compare $output") }
+    let ssim = report.stderr.rsplit_once(" All:") ?? { fail wire.internal("Missing SSIM") }
+    let psnr = report.stderr.rsplit_once(" average:") ?? { fail wire.internal("Missing PSNR") }
+    "${ssim.after.split(" ")[0]}\t${psnr.after.split(" ")[0]}"
+}
+
+priv fn record(name:str, input:str, result:Measurement, visual:bool) needs { std.sys.Fs,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let file = "$MEDIA_DIR/$name"
+    host.write(file,result.bytes.view_of())?
+    host.run(["ffmpeg","-nostdin","-v","error","-xerror","-i",file.clone(),"-f","null","-"])?
+    let quality = if visual { metrics(input,file)? } else { "-\t-" }
+    let first = std.text.fmt_f64_fixed(result.first_ns.to_f64()/1000000.0,2)
+    let total = std.text.fmt_f64_fixed(result.total_ns.to_f64()/1000000.0,2)
+    host.output("$name\t$first\t$total\t${result.bytes.len()}\t$quality")
+}
+
+priv fn media() needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    host.ensure_dir(MEDIA_DIR)?
+    let files: Vec<str> = []
+    let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
+    for entry in entries {
+        if entry.kind == .File && !entry.name.ends_with(".json") { files.push("tests/fixtures/${entry.name}") }
+    }
+    files.sort()
+    let start = std.sys.Clock.now()
+    let rejected: Vec<str> = []
+    for path in files {
+        let cmd = std.sys.argv_command(["ffprobe","-v","error","-show_format","-show_streams","-show_chapters","-of","json",path.clone()])
+        let probe = std.sys.Process.run_status(cmd) ?? { fail wire.internal("Cannot start ffprobe") }
+        if probe.status != .Code(0) { rejected.push(path.clone()) }
+    }
+    host.output("ffprobe\t${files.len()} files\t${(std.sys.Clock.now()-start)/1000000} ms\trejected: ${std.text.join(rejected,",")}")
+    let clip = "$MEDIA_DIR/source.mp4"
+    if !host.file(clip) {
+        host.run(["ffmpeg","-nostdin","-v","error","-f","lavfi","-i","testsrc2=size=1920x1080:rate=24:duration=4",
+            "-f","lavfi","-i","sine=frequency=997:sample_rate=48000:duration=4","-c:v","libx264","-preset","veryfast",
+            "-crf","18","-g","48","-c:a","aac","-b:a","192k","-ac","2",clip.clone()])?
+    }
+    host.output("output\tfirst_ms\ttotal_ms\tbytes\tSSIM\tPSNR")
+    for ext in ["jpg","png","webp"] {
+        let file = "$MEDIA_DIR/source.$ext"
+        if !host.file(file) { host.run(["ffmpeg","-nostdin","-v","error","-i",clip.clone(),"-frames:v","1",file.clone()])? }
+        let codec = if ext == "jpg" { "mjpeg" } else { "png" }
+        for width in [320i64,640,960] {
+            let result = reference(["-i",file.clone(),"-frames:v","1","-vf","scale=$width:-2:flags=lanczos","-threads","1",
+                "-c:v",codec.clone(),"-q:v","3","-f","image2pipe"])?
+            record("ref-$ext-$width.$codec",file,result,true)?
+        }
+    }
+    let levels = wire.qualities(1080,0,true)
+    levels.push(wire.Quality { height:0,kbps:wire.AUDIO_KBPS })
+    for q in levels {
+        let args:Vec<str> = ["-ss","0","-copyts","-start_at_zero","-i",clip.clone(),"-to","4","-sn","-dn"]
+        if q.height == 0 { args.append_move(["-map","0:a:0","-c:a","aac","-ac","2","-ar","48000","-b:a","192k"]) }
+        else {
+            args.append_move(["-map","0:V:0","-vf","scale=-2:${q.height}:out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                "-colorspace","bt709","-color_primaries","bt709","-color_trc","bt709","-c:v","libx264","-profile:v","main",
+                "-g","100000","-threads","2","-preset","veryfast","-crf","23","-sc_threshold","0","-forced-idr","1",
+                "-maxrate","${q.kbps}k","-bufsize","${q.kbps*2}k"])
+        }
+        args.append_move(["-muxdelay","0","-output_ts_offset","1.4","-mpegts_copyts","1","-f","mpegts"])
+        record("ref-${q.id()}.ts",clip,reference(args)?,q.height > 0)?
+    }
+    for mode in ["copy","h264","vp8"] {
+        let args:Vec<str> = ["-i",clip.clone()]
+        let format = if mode == "vp8" { "webm" } else { "mp4" }
+        match mode {
+            "vp8" => args.append_move(["-c:v","libvpx","-deadline","realtime","-cpu-used","4","-b:v","4M","-g","48","-c:a","libopus","-b:a","192k"]),
+            "h264" => args.append_move(["-c:v","libx264","-preset","veryfast","-crf","23","-profile:v","baseline","-bf","0","-g","48","-c:a","aac","-b:a","192k"]),
+            _ => args.append_move(["-c","copy"])
+        }
+        args.append_move(["-threads","2"])
+        if format == "mp4" { args.append_move(["-movflags","+frag_keyframe+empty_moov+default_base_moof","-frag_duration","1000000"]) }
+        else { args.append_move(["-cluster_time_limit","1000"]) }
+        args.append_move(["-f",format.clone()])
+        record("ref-$mode.$format",clip,reference(args)?,true)?
+    }
+}
