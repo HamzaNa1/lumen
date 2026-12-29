@@ -2,7 +2,6 @@ namespace bench
 
 priv fn measure_conversion(clip: str, mode: str, threads: u64)
     needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
-    let source = std.sys.Fs.read(clip) ?? { fail wire.internal("Cannot read the benchmark video") }
     let settings = match mode {
         "copy" => encode.Conversion { video:.Copy,audio:.Copy },
         "h264" => encode.Conversion { video:.Avc,audio:.Aac },
@@ -11,13 +10,15 @@ priv fn measure_conversion(clip: str, mode: str, threads: u64)
     }
     settings.threads = threads
     let started = std.sys.Clock.now()
-    let mux = encode.Progressive.open(source.len(),settings,|at,n| {
-        std.bytes.Bytes.from_vec(source[at..at+n].to_vec())
+    let (fd,size) = open_clip(clip)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let mux = encode.Progressive.open(size,settings,|at,n| {
+        server.media_range(fd,at,n)
     },|| false) ?? { fail wire.internal("Cannot open $mode") }
     let first = 0u64
     let out = std.bytes.Bytes.new()
     loop {
-        let next = mux.next(|at,n| { std.bytes.Bytes.from_vec(source[at..at+n].to_vec()) },|| false)
+        let next = mux.next(|at,n| { server.media_range(fd,at,n) },|| false)
             ?? { fail wire.internal("Conversion failed for $mode after ${out.len()} bytes") }
         match move next {
             .Chunk { bytes } => {
