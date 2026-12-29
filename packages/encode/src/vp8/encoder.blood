@@ -45,7 +45,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let length = 0u64
     for row in 0u64..h {
         if cancelled() { fail .Limit }
-        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,steps,e.threads,mut trials) }
+        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,steps,e.threads,modes,mut trials) }
         let left = player.VpMode {}
         let corner = player.VpMode {}
         let side = [0u8;9]
