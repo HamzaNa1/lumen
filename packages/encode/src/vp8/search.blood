@@ -60,17 +60,41 @@ priv fn vp_match(original: [i16], last: [u8], golden: [u8], pos: player.VpPos, l
     best
 }
 
+priv struct VpTrial {
+    best: VpMatch = VpMatch {}
+    pixels: [u8;384] = [0;384]
+    tokens: VpTokens = VpTokens {}
+}
+
 priv fn vp_search_row(v: Video, data: [u8], last: [u8], golden: [u8], row: u64,
-    lambda: u64, threads: u64, mut matches: [VpMatch]) needs { std.tasks.Tasks } {
-    let w = matches.len()
+    lambda: u64, steps: VpSteps, threads: u64, mut trials: [VpTrial]) needs { std.tasks.Tasks } {
+    let w = trials.len()
     let h = (v.height+15)/16
     let group = (w+threads-1)/threads
-    std.tasks.par_for_chunks_mut<VpMatch>(mut matches,group,|part,mut outputs| {
-        let original = [0i16;256]
+    std.tasks.par_for_chunks_mut<VpTrial>(mut trials,group,|part,mut outputs| {
+        let local = player.VpPos { x:0,y:0,w:1,h:1 }
         for j in 0u64..outputs.len() {
             let col = part*group+j
-            gather_plane(data,v.width,v.height,col*16,row*16,16,mut original)
-            outputs[j] = vp_match(original,last,golden,player.VpPos { x:col,y:row,w,h },lambda)
+            let pos = player.VpPos { x:col,y:row,w,h }
+            let original = read_mb(v,data,col*16,row*16)
+            let best = vp_match(original,last,golden,pos,lambda)
+            let src = if best.reference == 1 { last } else { golden }
+            let encoded = [0u8;384]
+            for i in 0u64..3 {
+                let offset = if i == 0 { 0u64 } else { (3+i)*64 }
+                player.vp8_motion(src,pos,i,best.mv,mut encoded[offset..])
+            }
+            let pred = [0i16;384]
+            for i in 0u64..24 {
+                let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(encoded,i*16))
+                std.simd.i16x16.store_slice(vec,mut pred,i*16)
+            }
+            let tokens = VpTokens {}
+            for plane in 0u64..3 {
+                vp_code_plane(original,pred,mut outputs[j].pixels,local,plane,steps,mut tokens)
+            }
+            outputs[j].tokens = move tokens
+            outputs[j].best = best
         }
     })
 }
@@ -108,36 +132,40 @@ priv fn vp_spatial(original: [i16], mut recon: [u8], pos: player.VpPos, luma: bo
     best
 }
 
-priv fn vp_macroblock(original: [i16], last: [u8], golden: [u8], mut recon: [u8], pos: player.VpPos,
-    best: VpMatch, key: bool, steps: VpSteps, mut tokens: VpTokens) -> player.VpMode {
-    let pred = [0i16;384]
-    let mode = player.VpMode {}
+priv fn vp_macroblock(v: Video, pixels: [u8], mut recon: [u8], pos: player.VpPos, mut trial: VpTrial,
+    key: bool, steps: VpSteps) -> player.VpMode {
+    let best = trial.best
     let q = steps.q
     let cost = q*q/8
-    let spatial = if key || best.score > 500+16*q+cost { vp_spatial(original,mut recon,pos,true,mut pred,mut mode) }
-        else { 1000000u64 }
-    if key || spatial+20+4*q+cost < best.score {
-        if spatial >= 450+q*20+cost*6 { mode.mode = 4 }
-        else {
-            let map = [0u8,2,3,1]
-            mode.blocks = [map[mode.mode];16]
-        }
-        let _ = vp_spatial(original,mut recon,pos,false,mut pred,mut mode)
-    } else {
-        mode = player.VpMode { reference:best.reference,mv:[best.mv;16] }
-        let src = if best.reference == 1 { last } else { golden }
-        let encoded = [0u8;384]
-        for i in 0u64..3 {
-            let offset = if i == 0 { 0u64 } else { (3+i)*64 }
-            player.vp8_motion(src,pos,i,best.mv,mut encoded[offset..])
-        }
-        for i in 0u64..24 {
-            let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(encoded,i*16))
-            std.simd.i16x16.store_slice(vec,mut pred,i*16)
+    if key || best.score > 500+16*q+cost {
+        let pred = [0i16;384]
+        let mode = player.VpMode {}
+        let original = read_mb(v,pixels,pos.x*16,pos.y*16)
+        let spatial = vp_spatial(original,mut recon,pos,true,mut pred,mut mode)
+        if key || spatial+20+4*q+cost < best.score {
+            if spatial >= 450+q*20+cost*6 { mode.mode = 4 }
+            else {
+                let map = [0u8,2,3,1]
+                mode.blocks = [map[mode.mode];16]
+            }
+            let _ = vp_spatial(original,mut recon,pos,false,mut pred,mut mode)
+            trial.tokens = VpTokens {}
+            if mode.mode == 4 { vp_code_small(original,mut recon,pos,steps,mut mode,mut trial.tokens) }
+            else { vp_code_plane(original,pred,mut recon,pos,0,steps,mut trial.tokens) }
+            for plane in 1u64..3 { vp_code_plane(original,pred,mut recon,pos,plane,steps,mut trial.tokens) }
+            return mode
         }
     }
-    if mode.mode == 4 { vp_code_small(original,mut recon,pos,steps,mut mode,mut tokens) }
-    else { vp_code_plane(original,pred,mut recon,pos,0,steps,mut tokens) }
-    for plane in 1u64..3 { vp_code_plane(original,pred,mut recon,pos,plane,steps,mut tokens) }
-    mode
+    for plane in 0u64..3 {
+        let size = if plane == 0 { 16u64 } else { 8u64 }
+        let offset = if plane == 0 { 0u64 } else { (3+plane)*64 }
+        let stride = pos.w*size
+        let start = offset*pos.w*pos.h+(pos.y*stride+pos.x)*size
+        for row in 0u64..size {
+            let at = start+row*stride
+            let src = offset+row*size
+            let _ = std.slice.copy_from(mut recon[at..at+size],trial.pixels[src..src+size])
+        }
+    }
+    player.VpMode { reference:best.reference,mv:[best.mv;16] }
 }

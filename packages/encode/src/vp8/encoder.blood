@@ -38,12 +38,13 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
     let filters = Vec.filled(w*h,player.VpFilter {})
     let modes = Vec.filled(w,player.VpMode {})
     let contexts = Vec.filled(w,[0u8;9])
-    let search = Vec.filled(w,VpMatch {})
+    let trials: Vec<VpTrial> = Vec.with_capacity(w)
+    for _ in 0u64..w { trials.push(VpTrial {}) }
     let lambda = 1+q/7+q*q/320
     let length = 0u64
     for row in 0u64..h {
         if cancelled() { fail .Limit }
-        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,e.threads,mut search) }
+        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,steps,e.threads,mut trials) }
         let left = player.VpMode {}
         let corner = player.VpMode {}
         let side = [0u8;9]
@@ -52,9 +53,8 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, c
         for col in 0u64..w {
             let pos = player.VpPos { x:col,y:row,w,h }
             let top = modes[col]
-            let original = read_mb(v,pixels,col*16,row*16)
-            let tokens = VpTokens {}
-            let mode = vp_macroblock(original,e.last,e.golden,mut e.recon,pos,search[col],key,steps,mut tokens)
+            let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut trials[col],key,steps)
+            let tokens = trials[col].tokens
             vp_mode_code(mut header,key,pos,mut mode,top,left,corner,tokens.mask == 0)
             vp_tokens(mut parts[part],tokens,mode.mode != 4,mut side,mut contexts[col])
             filters[row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
