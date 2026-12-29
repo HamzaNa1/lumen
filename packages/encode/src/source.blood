@@ -9,9 +9,10 @@ pub struct Source {
     video: bool
 }
 
-pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
+    cancelled: () -> bool, through: f64 = 0.0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
-    let movie = player.Movie.window(size,selection.seconds)
+    let movie = if through > 0.0 { player.Movie.interval(size,selection,through) } else { player.Movie.window(size,selection.seconds) }
     let reader = Reader { size,limit:256*1024*1024,ahead:65536 }
     reader.index(mut movie,load,cancelled)?
     indexed_source(move reader,move movie,selection)?

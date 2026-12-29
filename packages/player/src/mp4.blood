@@ -249,11 +249,80 @@ priv fn mp4_pcm_stride(t: Track, stbl: [u8], sizes: [u8], count: u64) -> u64 fai
     stride
 }
 
-priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64, quicktime: bool) fails { Error } {
+@derive(Copy)
+priv struct PacketWindow {
+    first: u64 = 0
+    end: u64
+    count: u64
+    sync: u64 = 0
+}
+
+priv fn composition(raw: u32, signed: bool) -> i64 {
+    // QuickTime wrote signed composition offsets before ISO introduced version 1.
+    if signed { signed32(raw) } else { raw.to_i64() }
+}
+
+priv fn decode_sample(times: [u8], count: u64, ticks: f64) -> u64 fails { Error } {
+    let at = 0u64
+    let left = ticks
+    for i in 0u64..times.len()/8 {
+        let n = std.bytes.load_u32_be(times,i*8).to_u64()
+        let duration = std.bytes.load_u32_be(times,i*8+4).to_u64()
+        if n == 0 || n > count-at { fail .Malformed }
+        if left <= 0.0 { return at }
+        let length = (n*duration).to_f64()
+        if left < length { return at+std.num.min(n-1,(left/duration.to_f64()).to_u64()) }
+        left -= length
+        at += n
+    }
+    count-1
+}
+
+priv fn mp4_window(t: Track, stbl: [u8], sync: [u8], count: u64, quicktime: bool, start: f64, through: f64)
+    -> PacketWindow fails { Error } {
+    let window = PacketWindow { end:count,count }
+    if through <= 0.0 { return window }
+    if !through.is_finite() || !start.is_finite() || through < start { fail .Malformed }
+    let times = table(stbl,"stts",8)?
+    let offsets = table(stbl,"ctts",8)?
+    let low = 0i64
+    let high = 0i64
+    if !offsets.is_empty() {
+        let signed = quicktime || child(stbl,"ctts")?[0] == 1
+        for i in 0u64..offsets.len()/8 {
+            let delta = composition(std.bytes.load_u32_be(offsets,i*8+4),signed)
+            low = std.num.min(low,delta)
+            high = std.num.max(high,delta)
+        }
+    }
+    // Include audio predictor history and packets decoded out of presentation order.
+    let preroll = if t.kind == .Audio { 3.0 } else { 0.1 }
+    let from = (start-preroll-t.start)*t.scale.to_f64()-high.to_f64()
+    let until = (through+0.25-t.start)*t.scale.to_f64()-low.to_f64()
+    window.first = decode_sample(times,count,from)?
+    window.end = decode_sample(times,count,until)?+1
+    if !sync.is_empty() {
+        let a = 0u64
+        let b = sync.len()/4
+        while a < b {
+            let mid = (a+b)/2
+            if std.bytes.load_u32_be(sync,mid*4).to_u64() <= window.first+1 { a = mid+1 } else { b = mid }
+        }
+        window.sync = (a-std.num.min(a,1u64))*4
+        let key = std.bytes.load_u32_be(sync,window.sync).to_u64()
+        if key == 0 || key > count { fail .Malformed }
+        window.first = std.num.min(window.first,key-1)
+    }
+    if window.first >= window.end || window.end > count { fail .Malformed }
+    window
+}
+
+priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64, quicktime: bool,
+    start: f64 = 0.0, through: f64 = 0.0) fails { Error } {
     let sizes = full(stbl,"stsz",12)?
     let fixed = std.bytes.load_u32_be(sizes,4)
     let count = std.bytes.load_u32_be(sizes,8).to_u64()
-    if count == 0 { t.timeline(stbl,quicktime)?; return }
+    if count == 0 { t.timeline(stbl,quicktime,PacketWindow { count,end:count })?; return }
     if fixed == 0 && sizes.len() != 12 + count*4 { fail .Malformed }
     let narrow = table(stbl,"stco",4)?
     let wide = table(stbl,"co64",8)?
@@ -261,41 +330,54 @@ priv fn mp4_samples(mut t: Track, stbl: [u8], total: u64, budget: u64, quicktime
     let sync = table(stbl,"stss",4)?
     let n = narrow.len()/4 + wide.len()/8
     if (!narrow.is_empty() && !wide.is_empty()) || n == 0 || n > count || runs.is_empty() || std.bytes.load_u32_be(runs,0) != 1 { fail .Malformed }
-    let r = 0u64
-    let s = 0u64
     let stride = if sync.is_empty() { mp4_pcm_stride(t,stbl,sizes,count)? } else { 0u64 }
+    let window = if stride != 0 { PacketWindow { end:count,count } } else { mp4_window(t,stbl,sync,count,quicktime,start,through)? }
     if stride == 0 {
-        if count > budget { fail .Limit }
-        t.samples = Vec.with_capacity<Sample>(count)
+        if window.end-window.first > budget { fail .Limit }
+        t.samples = Vec.with_capacity<Sample>(window.end-window.first)
     }
+    let s = window.sync
     let processed = 0u64
-    for chunk in 0u64..n {
-        let pos = if wide.is_empty() { std.bytes.load_u32_be(narrow,chunk*4).to_u64() } else { std.bytes.load_u64_be(wide,chunk*8) }
-        if r+12 < runs.len() && std.bytes.load_u32_be(runs,r+12).to_u64() == chunk+1 { r += 12 }
-        let per = std.bytes.load_u32_be(runs,r+4).to_u64()
-        if per == 0 || per > count-processed || std.bytes.load_u32_be(runs,r+8) != 1 { fail .Malformed }
-        processed += per
-        if stride != 0 {
-            if pos > total || per*stride > total-pos { fail .Truncated }
-            pcm_span(mut t,pos,per,stride,budget)?
-            continue
+    let chunk = 0u64
+    for r in 0u64..runs.len()/12 {
+        let end = if r+1 < runs.len()/12 { std.bytes.load_u32_be(runs,(r+1)*12).to_u64() } else { n+1 }
+        let per = std.bytes.load_u32_be(runs,r*12+4).to_u64()
+        if end <= chunk+1 || end > n+1 || per == 0 || std.bytes.load_u32_be(runs,r*12+8) != 1 { fail .Malformed }
+        let packets = (end-1-chunk)*per
+        if packets > count-processed { fail .Malformed }
+        let from = if window.first > processed { std.num.min(end-1,chunk+(window.first-processed)/per) } else { chunk }
+        let stop = if window.end > processed { std.num.min(end-1,chunk+(window.end-processed+per-1)/per) } else { chunk }
+        for c in from..stop {
+            let pos = if wide.is_empty() { std.bytes.load_u32_be(narrow,c*4).to_u64() } else { std.bytes.load_u64_be(wide,c*8) }
+            if stride != 0 {
+                if pos > total || per*stride > total-pos { fail .Truncated }
+                pcm_span(mut t,pos,per,stride,budget)?
+                continue
+            }
+            let base = processed+(c-chunk)*per
+            let skip = if fixed > 0 && base < window.first { window.first-base } else { 0u64 }
+            if pos > total || skip*fixed.to_u64() > total-pos { fail .Truncated }
+            pos += skip*fixed.to_u64()
+            for i in base+skip..std.num.min(base+per,window.end) {
+                let size = if fixed > 0 { fixed } else { std.bytes.load_u32_be(sizes,12+i*4) }
+                if size.to_u64() > MAX_PACKET { fail .Limit }
+                if size.to_u64() > total-pos { fail .Truncated }
+                if i >= window.first {
+                    let key = s < sync.len() && std.bytes.load_u32_be(sync,s).to_u64() == i+1
+                    if key { s += 4 }
+                    t.samples.push(Sample { offset:pos,size,pts:0.0,duration:0.0,key:key || sync.is_empty() })
+                }
+                pos += size.to_u64()
+            }
         }
-        for _ in 0u64..per {
-            let i = t.samples.len()
-            let size = if fixed > 0 { fixed } else { std.bytes.load_u32_be(sizes,12+i*4) }
-            if size.to_u64() > MAX_PACKET { fail .Limit }
-            if pos > total || size.to_u64() > total-pos { fail .Truncated }
-            let key = s < sync.len() && std.bytes.load_u32_be(sync,s).to_u64() == i+1
-            if key { s += 4 }
-            t.samples.push(Sample { offset: pos, size, pts: 0.0, duration: 0.0, key: key || sync.is_empty() })
-            pos += size.to_u64()
-        }
+        processed += packets
+        chunk = end-1
     }
-    if processed != count || r+12 != runs.len() || s != sync.len() { fail .Malformed }
-    if stride == 0 { t.timeline(stbl,quicktime)? }
+    if processed != count || (window.end == count && s != sync.len()) { fail .Malformed }
+    if stride == 0 { t.timeline(stbl,quicktime,window)? }
 }
 
-priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool) fails { Error } {
+priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool, window: PacketWindow) fails { Error } {
     let ticks = 0u64
     let rate = t.scale.to_f64()
     let signed = child(stbl,"ctts")?
@@ -306,21 +388,23 @@ priv fn Track.timeline(mut t: Track, stbl: [u8], quicktime: bool) fails { Error 
         for i in 0u64..rows.len()/8 {
             let n = std.bytes.load_u32_be(rows,i*8).to_u64()
             let raw = std.bytes.load_u32_be(rows,i*8+4)
-            if n == 0 || n > t.samples.len()-at { fail .Malformed }
+            if n == 0 || n > window.count-at { fail .Malformed }
+            let first = std.num.max(at,window.first)
+            let end = std.num.min(at+n,window.end)
             if name == "stts" {
-                for j in at..at+n {
-                    t.samples[j].pts = ticks.to_f64()/rate + t.start
-                    t.samples[j].duration = raw.to_f64()/rate
-                    ticks += raw.to_u64()
+                for j in first..end {
+                    let stamp = ticks+(j-at)*raw.to_u64()
+                    t.samples[j-window.first].pts = stamp.to_f64()/rate+t.start
+                    t.samples[j-window.first].duration = raw.to_f64()/rate
                 }
+                ticks += n*raw.to_u64()
             } else {
-                // QuickTime wrote signed composition offsets before ISO introduced version 1.
-                let delta = if signed[0] == 1 || quicktime { signed32(raw) } else { raw.to_i64() }
-                for j in at..at+n { t.samples[j].pts += delta.to_f64()/rate }
+                let delta = composition(raw,quicktime || signed[0] == 1)
+                for j in first..end { t.samples[j-window.first].pts += delta.to_f64()/rate }
             }
             at += n
         }
-        if at != t.samples.len() { fail .Malformed }
+        if at != window.count { fail .Malformed }
         t.ticks = ticks
     }
 }
@@ -345,6 +429,16 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
     track.metadata.selected = tk[3]&1 != 0
     if track.id == 0 || !start.is_finite() || start.abs() > 31536000.0 { fail .Malformed }
     for old in m.tracks { if old.id == track.id { fail .Malformed } }
+    if m.selected is .Some(selected) {
+        let wanted = match kind {
+            .Video => if selected.video { 1u64 } else { 0u64 }
+            .Audio => selected.audio
+            .Subtitle => selected.subtitle
+        }
+        let number = 1u64
+        for old in m.tracks { if old.kind == kind { number += 1 } }
+        if wanted != number { m.tracks.push(move track); return }
+    }
     let stbl = child(child(media,"minf")?,"stbl")?
     mp4_description(mut track,full(stbl,"stsd",16)?)?
     if kind == .Video { track_matrix(mut track,tk) }
@@ -362,7 +456,7 @@ priv fn Movie.mp4_track(mut m: Movie, trak: [u8], scale: u64) fails { Error } {
         mp4_summary(mut track,stbl,duration,m.size)?
     } else {
         let budget = if !m.headers { MAX_SAMPLES-m.sample_count } else if chapter { MAX_CHAPTERS } else { 262144u64 }
-        mp4_samples(mut track,stbl,m.size,budget,quicktime)?
+        mp4_samples(mut track,stbl,m.size,budget,quicktime,m.target,m.through)?
     }
     m.sample_count += track.samples.len()
     m.tracks.push(move track)
@@ -410,6 +504,8 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
         let moov = data[box.head..box.size]
         let (scale,duration) = scaled(full(moov,"mvhd",20)?)?
         m.duration = duration
+        let extensions = child(moov,"mvex")?
+        if !extensions.is_empty() || duration == 0.0 { m.selected = .None; m.through = 0.0 }
         if m.headers { m.duration = 0.0; let _ = try mp4_chapters(mut m,moov) }
         let at = 0u64
         while at < moov.len() {
@@ -417,7 +513,6 @@ priv fn mp4_box(mut m: Movie, data: [u8]) -> bool fails { Error } {
             if entry.kind == tag("trak") { m.mp4_track(moov[at+entry.head..at+entry.size],scale)? }
             at += entry.size
         }
-        let extensions = child(moov,"mvex")?
         if m.headers && extensions.is_empty() {
             if m.duration == 0.0 { m.duration = duration }
             return true

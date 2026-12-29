@@ -74,19 +74,21 @@ priv fn adaptive_jump(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Env, std.sys
     let item = fixed_clip(mut d,lab,admin,21600)?
     let playback = play(mut d,lab,admin,item)?
     let base = "${wire.text(playback,"streamUrl")}/adaptive/0"
-    for path in ["360p/0.ts","360p/2000.ts"] {
-        let r = request(mut d,lab,"GET","$base/$path",[bearer(wire.text(playback,"grantToken"))],200)?
-        check(!r.bytes.is_empty() && r.bytes[0] == 0x47,"Missing MPEG transport stream header at $path.")?
-    }
+    let grant = wire.text(playback,"grantToken")
+    let first = piece(mut d,lab,base,grant,"360p/0.ts",360)?
+    let video = piece(mut d,lab,base,grant,"360p/2000.ts",360)?
+    let audio = piece(mut d,lab,base,grant,"audio/2000.ts",0)?
+    check(close_to(video-first,8000.0,1.0/24.0) && close_to(video,audio,1.0/24.0+2.0*1024.0/48000.0),
+        "A distant seek lost its original video or audio timestamp.")?
     let session = wire.text(playback,"sessionId")
     let folder = std.path.join(lab.config.root,"data/transcode/$session-0")
     let segments = filenames(folder)?
-    check(segments.len() == 2,"Expected two cached segments before a forced shutdown.")?
+    check(segments.len() == 3,"Expected three cached segments before a forced shutdown.")?
     let .Some(srv) = (move lab.running.take()) else { fail wire.bad("No fixture to interrupt.") }
     abort_server(move srv)
     let keep = std.path.join(folder,"unrelated.ts")
     host.write(keep,"untouched")?
-    check(filenames(folder)?.len() == 3,"Fixture did not leave the expected files after a forced shutdown.")?
+    check(filenames(folder)?.len() == 4,"Fixture did not leave the expected files after a forced shutdown.")?
     advance(mut lab,3600000)?
     let settings = lab.config.settings.clone()
     start(mut lab,settings)?

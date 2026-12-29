@@ -23,7 +23,7 @@ pub fn AudioSegment.open(size: u64, audio_index: u64, start_ms: u64, duration_ms
     let until = (end+2)*AAC_SAMPLES
     let from = (begin-std.num.min(begin,AAC_SAMPLES)).to_f64()/48000.0
     let selection = player.Selection { seconds:from,video:false,audio:audio_index+1 }
-    let source = Source.open(size,selection,load,cancelled)?
+    let source = Source.open(size,selection,load,cancelled,until.to_f64()/48000.0)?
     let stereo = Resampler { position:begin }
     let pcm = Vec.with_capacity<f32>(2*(until-begin))
     AudioSegment { source,stereo,pcm,first,warm,end,until }

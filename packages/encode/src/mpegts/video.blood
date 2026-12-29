@@ -42,7 +42,7 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
     let terminal = total_ms-start_ms <= 4000
     let stub = terminal && total_ms-start_ms <= 100
     let seconds = (if terminal && start_ms >= 1000 { start_ms-1000 } else { start_ms }).to_f64()/1000.0
-    let src = Source.open(size,player.Selection { seconds,audio:0 },load,cancelled)?
+    let src = Source.open(size,player.Selection { seconds,audio:0 },load,cancelled,(start_ms+4000).to_f64()/1000.0)?
     let start = start_ms*90
     let end = std.num.min(start_ms+4000,total_ms)*90
     let last = player.Frame.empty()

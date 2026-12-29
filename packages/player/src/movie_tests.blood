@@ -40,6 +40,22 @@ test "MP4 indexes edit lists, interleaved chunks and B frames without fetching m
         assert audio.samples[0].pts < 0.0
         assert audio.samples[1].pts == 0.0
         assert (movie.duration - 20.011).abs() < 0.00001
+        for i in 0u64..2 {
+            let select = Selection { video:i == 0,audio:i,seconds:13.125 }
+            let piece = Movie.interval(data.len(),select,17.125)
+            while !piece.feed(data[piece.offset..piece.offset+piece.needed])? {}
+            assert piece.tracks[1-i].samples.is_empty()
+            let clipped = piece.tracks[i]
+            let full = movie.tracks[i]
+            assert !clipped.samples.is_empty() && clipped.samples.len() < full.samples.len()
+            if i == 0 { assert clipped.samples[0].key }
+            for frame in 0u64..96 {
+                let at = select.seconds+frame.to_f64()/24.0
+                let a = full.samples[full.decode_index(full.frame_at(at))]
+                let b = clipped.samples[clipped.decode_index(clipped.frame_at(at))]
+                assert a.offset == b.offset && a.size == b.size && a.pts == b.pts && a.duration == b.duration && a.key == b.key
+            }
+        }
     }
 }
 
