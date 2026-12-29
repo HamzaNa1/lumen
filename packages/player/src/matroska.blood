@@ -20,6 +20,7 @@ priv struct Matroska {
     cues: u64 = 0
     first: u64 = 0
     seeking: bool = false
+    unindexed: bool = false
     attachments: u64 = 0
     resume: u64 = 0
     probe_resume: u64 = 0
@@ -311,10 +312,13 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
                 }
             }
             m.mkv.first = m.offset
-            if m.target >= 1.0 && m.mkv.cues > 0 && m.duration > 0.0 {
-                m.mkv.seeking = true
-                mkv_range(mut m,m.mkv.cues)
-                return false
+            if m.target >= 1.0 && m.duration > 0.0 {
+                if m.mkv.cues > 0 {
+                    m.mkv.seeking = true
+                    mkv_range(mut m,m.mkv.cues)
+                    return false
+                }
+                m.mkv.unindexed = !el.unknown && !m.headers
             }
         }
         m.mkv.cluster_end = end

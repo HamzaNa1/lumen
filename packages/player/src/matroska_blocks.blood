@@ -49,8 +49,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     if pos >= size || pos > bytes.len() { fail .Truncated }
     let flags = bytes[pos-1]
     let mode = (flags>>1)&3
-    let rel = std.bytes.load_u16_be(bytes,track.width).to_i64()
-    if rel >= 32768 { rel -= 65536 }
+    let rel = std.bytes.load_i16_be(bytes,track.width)
     let seconds = (m.mkv.timestamp+rel.to_f64())*m.mkv.scale-m.tracks[i].delay
     if seconds < -60.0 || seconds > 31536000.0 { fail .Malformed }
     let sizes: Vec<u64> = if mode == 0 { [size-pos] } else { lace_sizes(bytes,mode,mut pos)? }

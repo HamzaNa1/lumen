@@ -133,7 +133,7 @@ priv fn load_track(mut m: Movie, box: FileAtom, scale: u64, load: (u64,u64) -> R
 }
 
 // Interleaved movies can have millions of offsets per track. Only the selected track needs a sample table.
-pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> bool fails { Error } {
+priv fn mp4_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> bool fails { Error } {
     if m.format != .Mp4 || m.needed < 8192 || m.needed > MAX_INDEX_BYTES || m.selected.is_none() ||
         !m.tracks.is_empty() || m.offset > m.size || m.needed > m.size-m.offset { return false }
     let box = file_atom(m.offset,m.offset+m.needed,load)?

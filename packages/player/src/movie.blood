@@ -125,6 +125,20 @@ pub fn Movie.interval(size: u64, selected: Selection, through: f64) -> Movie {
 
 pub fn Movie.with_captions(mut m: Movie) { m.preroll = 10.0 }
 
+pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> bool fails { Error } {
+    if m.mkv.unindexed {
+        m.mkv.unindexed = false
+        let start = recording_start(m,load)?
+        if start > m.mkv.first {
+            m.jumped = true
+            m.mkv.cluster_end = 0
+            mkv_range(mut m,start)
+        }
+        return false
+    }
+    mp4_interval(mut m,load)?
+}
+
 pub fn Movie.extend(mut m: Movie, through: f64) -> bool {
     if !m.more || m.buffered >= through { return false }
     m.target = through
