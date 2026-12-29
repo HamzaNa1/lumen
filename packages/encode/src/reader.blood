@@ -115,3 +115,33 @@ test "header probe enforces a read budget and skips media data" {
         }
     }
 }
+
+test "a durationless Matroska recording finds its final block without walking intervening clusters" {
+    let head = std.bytes.Bytes.new()
+    let _ = head.push_hex_decoded("1a45dfa38018538067ff1654ae6b97ae95d781018381018685565f565038e086b08110ba8110")?
+    let _ = head.push_hex_decoded("1f43b675ffe78100a3858100008000")?
+    let group = std.bytes.Bytes.new()
+    ebml_field(mut group,0xa1,b"\x81\x00\x19\x80\x00")
+    ebml_uint(mut group,0x9b,40)
+    let cluster = std.bytes.Bytes.new()
+    ebml_uint(mut cluster,0xe7,7200000)
+    ebml_field(mut cluster,0xa0,group.view_of())
+    let tail = std.bytes.Bytes.new()
+    ebml_field(mut tail,0x1f43b675,cluster.view_of())
+    ebml_field(mut tail,0xec,b"a stray \x1f\x43\xb6\x75\x80")
+    let size = 40u64*1024*1024*1024
+    let report = probe(size,|at,n| {
+        let bytes = std.bytes.Bytes.new()
+        if at < head.len() && n <= 4096 {
+            bytes.push_bytes(head.view_range(at,std.num.min(at+n,head.len())))
+            while bytes.len() < n { bytes.push_byte(0) }
+        } else if at+n == size && n >= tail.len() && n <= 1048576 {
+            bytes.push_bytes(Vec.filled(n-tail.len(),0u8))
+            bytes.push_bytes(tail.view_of())
+        }
+        bytes
+    },|| false,2097152)?
+    assert report.duration == 7200065
+    assert report.read <= 1048576+3*4096
+    assert report.streams.len() == 1 && report.streams[0].codec == "vp8"
+}

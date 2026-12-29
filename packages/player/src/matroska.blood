@@ -23,6 +23,7 @@ priv struct Matroska {
     attachments: u64 = 0
     resume: u64 = 0
     probe_resume: u64 = 0
+    tail: u64 = 0
     chapters: u64 = 0
     tags: u64 = 0
     fonts: Option<Sample> = .None
@@ -226,6 +227,7 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
         if data.len() < std.num.min(m.size,32u64) { mkv_range(mut m,0); return false }
     }
     if m.offset >= m.mkv.end { fail .Truncated }
+    if m.mkv.tail != 0 && m.mkv.cluster_end == 0 { return mkv_read_tail(mut m,data[..m.needed])? }
     if m.mkv.resume != 0 {
         matroska_fonts(mut m,data)
         mkv_range(mut m,m.mkv.resume)
@@ -289,6 +291,12 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
         if m.headers && m.subtitle < 0 && mkv_before_cluster(mut m) { return false }
         if mkv_probed(m) { return true }
         if m.mkv.first == 0 {
+            if m.target >= 0.0 && m.subtitle < 0 && m.duration == 0.0 && m.mkv.end-m.offset > 1048576 && !m.tracks.is_empty() {
+                m.mkv.tail = m.offset
+                m.needed = 1048576
+                m.offset = m.mkv.end-m.needed
+                return false
+            }
             let ass = false
             for track in m.tracks { if !m.headers && track.kind == .Subtitle && ass_codec(track.codec) { ass = true } }
             if ass && m.mkv.attachments > m.offset && m.mkv.fonts is .None {
@@ -326,7 +334,10 @@ priv fn matroska_feed(mut m: Movie, data: [u8]) -> bool fails { Error } {
             matroska_metadata(mut m,id,bytes)?
         }
     }
-    if m.mkv.cluster_end != 0 && mkv_probed(m) { return true }
+    if m.mkv.tail != 0 {
+        if m.sample_count > 65536 { fail .Limit }
+        if next == m.mkv.cluster_end { mkv_timed(mut m)?; return false }
+    } else if m.mkv.cluster_end != 0 && mkv_probed(m) { return true }
     mkv_range(mut m,next)
     if next == m.mkv.end { m.more = false; return true }
     if next == m.mkv.cluster_end {

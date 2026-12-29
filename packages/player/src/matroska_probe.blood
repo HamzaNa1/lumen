@@ -89,3 +89,59 @@ priv fn mkv_probed(m: Movie) -> bool {
     for t in m.tracks { if t.needs_preview() && t.samples.is_empty() { return false } }
     true
 }
+
+// Untimed live captures need the last cluster. Its signature can also occur in compressed data.
+priv fn mkv_last_cluster(data: [u8]) -> Element fails { Error } {
+    let cluster = element(data,data.len())?
+    if cluster.id != CLUSTER { fail .Malformed }
+    let pos = cluster.end
+    for _ in 0u64..256 {
+        if pos == data.len() { break }
+        let el = element(data[pos..],data.len()-pos)?
+        if el.id != CUES && el.id != MKV_TAGS && el.id != MKV_CHAPTERS && el.id != ATTACHMENTS &&
+            el.id != SEEK_HEAD && el.id != 0xec && el.id != 0xbf { fail .Malformed }
+        pos += el.end
+    }
+    if pos != data.len() { fail .Limit }
+    pos = cluster.header
+    let timestamp = false
+    for _ in 0u64..256 {
+        let el = element(data[pos..cluster.end],cluster.end-pos)?
+        if el.id == 0xe7 { timestamp = el.end > el.header && el.end-el.header <= 8 }
+        if el.id == 0xa3 || el.id == 0xa0 {
+            if !timestamp || el.end-el.header < 5 { fail .Malformed }
+            return cluster
+        }
+        pos += el.end
+    }
+    fail .Limit
+}
+
+priv fn mkv_timed(mut m: Movie) fails { Error } {
+    if !(m.buffered > 0.0 && m.buffered <= 31536000.0) { fail .Malformed }
+    m.duration = m.buffered
+    m.buffered = 0.0
+    m.sample_count = 0
+    for t in mut m.tracks { t.samples = []; t.vorbis.previous = 0 }
+    mkv_range(mut m,m.mkv.tail)
+    m.mkv.cluster_end = 0
+    m.mkv.tail = 0
+}
+
+priv fn mkv_read_tail(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    let end = data.len()
+    for _ in 0u64..32 {
+        let .Some(pos) = std.bytes.rfind(data[..end],b"\x1f\x43\xb6\x75") else { break }
+        end = pos
+        if (try mkv_last_cluster(data[pos..])) is .Ok(cluster) {
+            m.mkv.cluster_end = m.offset+pos+cluster.end
+            mkv_range(mut m,m.offset+pos+cluster.header)
+            return false
+        }
+    }
+    let cap = std.num.min(16777216u64,m.mkv.end-m.mkv.tail)
+    if m.needed >= cap { fail .Limit }
+    m.needed = std.num.min(cap,4*m.needed)
+    m.offset = m.mkv.end-m.needed
+    false
+}
