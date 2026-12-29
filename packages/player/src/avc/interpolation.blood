@@ -44,12 +44,18 @@ priv struct AvcBlock {
 }
 
 @overflow(wrap)
-priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16]) {
+priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16], planes: bool = false) {
     // Split each signed first pass into quotient and remainder. Both six-tap sums fit in 16 bits.
     let high = [0i16;168]
     let low = [0i16;168]
     for j in 0u64..b.h+5 {
         let v = avc_taps(data,at+j*b.stride-2*b.stride,1,mid)
+        if planes && j >= 2 && j < b.h+2 {
+            let start = col+(j-2)*b.w-2*b.stride
+            let vertical = avc_taps(data,at+(j-2)*b.stride,b.stride,mid)
+            std.simd.i16x8.store_slice(avc_half(v,mid),mut out,start)
+            std.simd.i16x8.store_slice(avc_half(vertical,mid),mut out,start+b.stride)
+        }
         std.simd.i16x8.store_slice(v>>std.simd.i16x8.splat(6),mut high,8*j)
         std.simd.i16x8.store_slice(v&std.simd.i16x8.splat(63),mut low,8*j)
     }
@@ -120,5 +126,27 @@ priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
         // Short partitions overwrite unused lanes on the next row of the 16x16 scratch buffer.
         std.simd.i16x8.store_slice(value+std.simd.i16x8.splat(512),mut out,y*b.w)
         first = second
+    }
+}
+
+// Each output row holds three half-pixel planes. Border predictions use the decoder’s clamped sampler.
+pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
+    if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
+        tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
+    let mid = std.simd.i16x8.splat(128)
+    let top = std.num.max(row,2u64)
+    let end = std.num.min(row+tile.len()/(w*3),h-3)
+    if top >= end { return }
+    let y = top
+    while y < end {
+        let n = std.num.min(16u64,end-y)
+        let block = AvcBlock { stride:w,height:h,x:0,y,w:w*3,h:n,origin:0,fx:2,fy:2 }
+        let x = 2u64
+        loop {
+            avc_diagonal(src,y*w+x,block,mid,((y-row)*3+2)*w+x,mut tile,true)
+            if x+11 == w { break }
+            x = std.num.min(w-11,x+8)
+        }
+        y += n
     }
 }

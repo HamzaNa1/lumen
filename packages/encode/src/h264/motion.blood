@@ -3,6 +3,7 @@ namespace encode
 @derive(Copy)
 priv struct Reference {
     data: [i16]
+    half: [i16]
     width: u64
     height: u64
 }
@@ -126,6 +127,9 @@ priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     if cost >= s.score { return }
     if (dx|dy)&3 == 0 {
         cost += block_sad(s.src,s.ref.data,y.to_u64()*s.ref.width+x.to_u64(),s.ref.width,s.w,s.h)
+    } else if !s.ref.half.is_empty() && x >= 2 && y >= 2 &&
+            x+s.w.to_i64()+4 <= s.ref.width.to_i64() && y+s.h.to_i64()+4 <= s.ref.height.to_i64() {
+        cost += subpel_sad(s,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64())
     } else {
         let pred = [0i16;256]
         player.avc_inter_block(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
@@ -144,7 +148,7 @@ priv fn diamond(mut s: Search, step: i64) {
 }
 
 priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
-    let threshold = s.w*s.h*std.num.max(s.lambda,2u64)/2
+    let threshold = s.w*s.h*std.num.clamp(s.lambda,2u64,10u64)/2
     try_vector(mut s,0,0)
     if s.prediction != (Vector {}) { try_vector(mut s,s.prediction.x.to_i64(),s.prediction.y.to_i64()) }
     if seed != s.prediction && seed != (Vector {}) { try_vector(mut s,seed.x.to_i64(),seed.y.to_i64()) }
@@ -169,9 +173,9 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool) {
     if s.score > threshold { diamond(mut s,1) }
 }
 
-priv fn choose_motion(original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround, lambda: u64, mut mb: Coded) -> u64 {
+priv fn choose_motion(original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround, previous: Vector, lambda: u64, mut mb: Coded) -> u64 {
     let cost = 100000000u64
-    let seed = Vector {}
+    let seed = previous
     for kind in [P16,P16X8,P8X16,P8] {
         let trial = Coded { valid:true,kind,qp:mb.qp }
         let w = if kind == P16 || kind == P16X8 { 16u64 } else { 8u64 }
@@ -224,6 +228,70 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
             for j in 0u64..rows {
                 let pos = start+(py/factor+j)*pitch+px/factor
                 let _ = std.slice.copy_from(mut prediction[pos..pos+cols],temp[j*cols..j*cols+cols])
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn averaged_sad(src: [i16], a: [i16], at: u64, pitch: u64, b: [i16], start: u64, stride: u64, w: u64, h: u64) -> u64 {
+    let zero = std.simd.i16x8.splat(0)
+    let one = std.simd.i16x8.splat(1)
+    let sum = zero
+    for y in 0u64..h {
+        let x = 0u64
+        while x < w {
+            let prediction = (std.simd.i16x8.load_slice(a,at+y*pitch+x)+std.simd.i16x8.load_slice(b,start+y*stride+x)+one)>>one
+            let diff = std.simd.i16x8.load_slice(src,y*16+x)-prediction
+            sum += std.simd.i16x8.max(diff,zero-diff)
+            x += 8
+        }
+    }
+    (std.simd.i16x8.reduce_add(sum).to_i64()&65535).to_u64()
+}
+
+priv fn subpel_sad(s: Search, x: u64, y: u64, fx: u64, fy: u64) -> u64 {
+    let w = s.ref.width
+    let stride = w*3
+    let half = s.ref.half
+    let a = y*stride+x
+    if (fx|fy)&1 == 0 {
+        let offset = a+((fx>>1)+fy-1)*w
+        return block_sad(s.src,half,offset,stride,s.w,s.h)
+    }
+    let dx = set(fx == 3)
+    let dy = set(fy == 3)
+    if fx == 0 || fy == 0 {
+        return averaged_sad(s.src,s.ref.data,(y+dy)*w+x+dx,w,half,a+set(fx == 0)*w,stride,s.w,s.h)
+    }
+    if fx == 2 || fy == 2 {
+        let other = if fx == 2 { a+dy*stride } else { a+w+dx }
+        return averaged_sad(s.src,half,other,stride,half,a+2*w,stride,s.w,s.h)
+    }
+    averaged_sad(s.src,half,a+dy*stride,stride,half,a+dx+w,stride,s.w,s.h)
+}
+
+test "cached AVC half samples give the decoder's prediction for every quarter-pixel phase" {
+    provide { std.tasks.PoolTasks } {
+        let w = 96u64
+        let h = 64u64
+        let data = Vec.filled(w*h,0i16)
+        let half = Vec.filled(3*w*h,0i16)
+        for i in 0u64..data.len() { data[i] = ((3*i*i+71*i+i/17)&255).to_i16() }
+        half_samples(data,w,h,3,mut half)
+        let ref = Reference { width:w,height:h,data:data.view_of(),half:half.view_of() }
+        for width in [8u64,16] {
+            for height in [8u64,16] {
+                for (x,y) in [(2u64,2u64),(31,19),(w-width-4,h-height-4)] {
+                    let s = Search { src:data[..256],ref,x,y,w:width,h:height,prediction:Vector {},lambda:1 }
+                    for pos in 1u64..16 {
+                        let fx = pos%4
+                        let fy = pos/4
+                        let expected = [0i16;256]
+                        player.avc_inter_block(data,w,h,x,y,width,height,fx.to_i16(),fy.to_i16(),false,mut expected)
+                        assert subpel_sad(s,x,y,fx,fy) == block_sad(s.src,expected,0,width,width,height)
+                    }
+                }
             }
         }
     }

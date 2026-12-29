@@ -74,7 +74,7 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
     let qp = std.num.min(s.target,51i64)
     let mb = Coded { valid:true,kind:INTRA16,qp }
     let inter = if src.key { 1000000u64 } else {
-        choose_motion(original,src.ref,x,y+16*s.start,neighbors,lambda,mut mb)
+        choose_motion(original,src.ref,x,y+16*s.start,neighbors,s.blocks[y/16*s.cols+x/16].motion[0],lambda,mut mb)
     }
     if src.key || inter > 1024+lambda*300 {
         let mode = 2u8
