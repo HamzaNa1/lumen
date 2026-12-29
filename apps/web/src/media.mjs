@@ -660,7 +660,10 @@ export function createWebMediaController(videoHost, deliverEvent) {
         const loading = st.currentRendition || st.renditions[0]
         let best = st.renditions[0]
         for (const r of st.renditions) {
-          const headroom = r.height > loading.height ? 0.7 : 0.9
+          const upgrade = r.height > loading.height
+          // A fast transfer says nothing about encode time. Resume an unbuffered seek before upgrading.
+          if (upgrade && !st.lastVideoRenditionId) break
+          const headroom = upgrade ? 0.7 : 0.9
           if (r.bandwidth <= st.throughputBps * headroom) best = r
         }
         return best

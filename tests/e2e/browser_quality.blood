@@ -47,7 +47,7 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     d.exact_count(p,"internal:role=menuitemradio[name=/^1080p/]",0)?
     d.visible(p,"internal:role=menuitemradio[name=/^720p/]")?
     d.routes(p,[pw.Rule {contains:"/master.m3u8",count:1,key:"auto"},
-        pw.Rule {contains:"p/",suffix:".ts",skip:1,count:1,key:"prefetch"}])?
+        pw.Rule {contains:"p/",suffix:".ts",skip:1,count:2,key:"video"}])?
     d.click(p,"internal:role=menuitemradio[name=/^Auto/]")?
     let playlist = d.hold_request(p,"auto")?
     d.key(p,"ArrowRight")?
@@ -55,8 +55,11 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     video_blob(mut d,p,true)?
     playing(mut d,p)?
     check(playback_seconds(mut d,p)? >= 10.0,"A seek during the quality change was lost.")?
-    let _ = d.hold_request(p,"prefetch")?
+    let _ = d.hold_request(p,"video")?
     d.key(p,"ArrowRight")?
+    let jump = d.hold_request(p,"video")?
+    check(jump.path.contains("/360p/"),"Auto upgraded the video while the viewer was waiting for a seek.")?
+    d.release(jump)?
     let end = pw.deadline(pw.TIMEOUT)
     while playback_seconds(mut d,p)? < 20.0 { pending(end,"seek on Auto")? }
     playing(mut d,p)?
