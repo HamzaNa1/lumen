@@ -41,7 +41,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let contexts = Vec.filled(w,[0u8;9])
     let trials: Vec<VpTrial> = Vec.with_capacity(w)
     for _ in 0u64..w { trials.push(VpTrial {}) }
-    let lambda = 1+q/7+q*q/320
+    let lambda = 1+q/26+q*q/1536
     let length = 0u64
     for row in 0u64..h {
         if cancelled() { fail .Limit }
