@@ -17,6 +17,14 @@ priv fn color_write(mut dst: [u8], at: u64, sum: simd<i32,8>, white: i32) {
     for i in 0u64..8 { dst[at+i] = x[i].to_u8() }
 }
 
+@inline(always)
+priv fn luma_delta(offset: simd<i32,8>) -> simd<i16,16> {
+    let a = std.simd.i32x8.to_array(offset>>std.simd.i32x8.splat(12))
+    std.simd.i16x16.from_array([
+        a[0].to_i16(),a[0].to_i16(),a[1].to_i16(),a[1].to_i16(),a[2].to_i16(),a[2].to_i16(),a[3].to_i16(),a[3].to_i16(),
+        a[4].to_i16(),a[4].to_i16(),a[5].to_i16(),a[5].to_i16(),a[6].to_i16(),a[6].to_i16(),a[7].to_i16(),a[7].to_i16()])
+}
+
 @overflow(wrap)
 priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt601: bool) {
     let (r,b) = match matrix {
@@ -53,14 +61,23 @@ priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt6
             let cr = cb+n/4
             let a = color8(pixels,cb)-std.simd.i32x8.splat(128)
             let c = color8(pixels,cr)-std.simd.i32x8.splat(128)
-            let offset = std.simd.i32x8.to_array(lum+a*std.simd.i32x8.splat(yu.to_i32())+c*std.simd.i32x8.splat(yv.to_i32()))
-            let left = std.simd.i32x8.from_array([offset[0],offset[0],offset[1],offset[1],offset[2],offset[2],offset[3],offset[3]])
-            let right = std.simd.i32x8.from_array([offset[4],offset[4],offset[5],offset[5],offset[6],offset[6],offset[7],offset[7]])
-            for pos in [at,at+w] {
-                let even = color8(pixels,pos)*yscale+left
-                let odd = color8(pixels,pos+8)*yscale+right
-                color_write(mut pixels,pos,even,235)
-                color_write(mut pixels,pos+8,odd,235)
+            let shift = lum+a*std.simd.i32x8.splat(yu.to_i32())+c*std.simd.i32x8.splat(yv.to_i32())
+            if full {
+                let offset = std.simd.i32x8.to_array(shift)
+                let left = std.simd.i32x8.from_array([offset[0],offset[0],offset[1],offset[1],offset[2],offset[2],offset[3],offset[3]])
+                let right = std.simd.i32x8.from_array([offset[4],offset[4],offset[5],offset[5],offset[6],offset[6],offset[7],offset[7]])
+                for pos in [at,at+w] {
+                    let even = color8(pixels,pos)*yscale+left
+                    let odd = color8(pixels,pos+8)*yscale+right
+                    color_write(mut pixels,pos,even,235)
+                    color_write(mut pixels,pos+8,odd,235)
+                }
+            } else {
+                let delta = luma_delta(shift)
+                for pos in [at,at+w] {
+                    let y = std.simd.i16x16.widen_u8(std.simd.u8x16.load(pixels,pos))
+                    std.simd.u8x16.store(narrow16(y+delta,16,235),mut pixels,pos)
+                }
             }
             color_write(mut pixels,cb,chroma+a*std.simd.i32x8.splat(uu.to_i32())+c*std.simd.i32x8.splat(uv.to_i32()),240)
             color_write(mut pixels,cr,chroma+a*std.simd.i32x8.splat(vu.to_i32())+c*std.simd.i32x8.splat(vv.to_i32()),240)

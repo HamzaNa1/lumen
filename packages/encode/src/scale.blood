@@ -89,6 +89,25 @@ priv fn vertical16(src: player.Yuv, at: u64) -> simd<i16,16> {
 priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, filter: AxisFilter) {
     let row = p.offset+filter.start*p.stride
     let x = 0u64
+    while x+64 <= p.width {
+        let a = std.simd.i16x16.splat(0)
+        let b = a
+        let c = a
+        let d = a
+        for k in 0u64..filter.count {
+            let at = row+x+k*p.stride
+            let w = std.simd.i16x16.splat(filter.weights[k])
+            a += vertical16(src,at)*w
+            b += vertical16(src,at+16)*w
+            c += vertical16(src,at+32)*w
+            d += vertical16(src,at+48)*w
+        }
+        std.simd.i16x16.store_slice(a,mut line,x)
+        std.simd.i16x16.store_slice(b,mut line,x+16)
+        std.simd.i16x16.store_slice(c,mut line,x+32)
+        std.simd.i16x16.store_slice(d,mut line,x+48)
+        x += 64
+    }
     while x+16 <= p.width {
         let v = std.simd.i16x16.splat(0)
         for k in 0u64..filter.count {
@@ -106,25 +125,37 @@ priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, fi
 }
 
 @inline(always)
-priv fn horizontal_filter(line: [i16], f: AxisFilter) -> u8 {
-    let sum = 8192i32
-    for i in 0u64..f.count { sum += line[f.start+i].to_i32()*f.weights[i].to_i32() }
-    std.num.clamp(sum>>14,0i32,255i32).to_u8()
+@overflow(wrap)
+priv fn horizontal_filter(line: [i16], f: AxisFilter) -> i32 {
+    let sum = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,f.start),std.simd.i16x8.load_slice(f.weights,0))
+    if f.count > 8 {
+        sum += std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,f.start+8),std.simd.i16x8.load_slice(f.weights,8))
+    }
+    (std.simd.i32x4.reduce_add(sum)+8192)>>14
 }
 
 priv fn scale_rows(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, mut dst: [u8]) {
     let w = t.dest_width
-    let line = Vec.filled(p.width,0i16)
+    // The last group can read seven zero-weight lanes past the last source pixel.
+    let line = Vec.filled(p.width+7,0i16)
     for y in 0u64..dst.len()/w {
         vertical_filter(mut line,src,p,t.y[begin+y])
-        for x in 0u64..w { dst[y*w+x] = horizontal_filter(line,t.x[x]) }
+        let x = 0u64
+        while x+4 <= w {
+            let packed = std.simd.i32x4.from_array([horizontal_filter(line,t.x[x]),horizontal_filter(line,t.x[x+1]),
+                horizontal_filter(line,t.x[x+2]),horizontal_filter(line,t.x[x+3])])
+            let values = std.simd.i32x4.to_array(std.simd.i32x4.clamp(packed,0,255))
+            for k in 0u64..4 { dst[y*w+x+k] = values[k].to_u8() }
+            x += 4
+        }
+        for i in x..w { dst[y*w+i] = std.num.clamp(horizontal_filter(line,t.x[i]),0i32,255i32).to_u8() }
     }
 }
 
 @inline(always)
-priv fn narrow16(v: simd<i16,16>) -> simd<u8,16> {
+priv fn narrow16(v: simd<i16,16>, low: i16 = 0, high: i16 = 255) -> simd<u8,16> {
     let b = std.simd.i16x16.to_array(std.simd.i16x16.min(std.simd.i16x16.max(v,
-        std.simd.i16x16.splat(0)),std.simd.i16x16.splat(255)))
+        std.simd.i16x16.splat(low)),std.simd.i16x16.splat(high)))
     std.simd.u8x16.from_array([
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8(),
         b[8].to_u8(),b[9].to_u8(),b[10].to_u8(),b[11].to_u8(),b[12].to_u8(),b[13].to_u8(),b[14].to_u8(),b[15].to_u8()])
@@ -203,3 +234,32 @@ pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, thread
 }
 
 pub fn Scaler.pixels(s: Scaler) -> [u8] { s.output.view_of() }
+
+test "bicubic rows match scalar taps at both edges, on short rows and across vector tails" {
+    let data = [0u8;1056]
+    for i in 0u64..data.len() { data[i] = ((i*113+i*i*31)%256).to_u8() }
+    for width in [1u64,13,64,83] {
+        let p = player.YuvPlane { width,height:11,stride:96,offset:3 }
+        let src = player.Yuv { bytes:data,wide:[],planes:[p;3],depth:8,full:false,matrix:1,transfer:1 }
+        for w in [3u64,17,42,99] {
+            let t = Planes {}
+            prepare_axes(mut t,p,w,7)
+            let out = Vec.filled(w*7,0u8)
+            scale_rows(src,p,t,0,mut out)
+            for y in 0u64..7 {
+                let fy = t.y[y]
+                for x in 0u64..w {
+                    let fx = t.x[x]
+                    let sum = 8192i64
+                    for j in 0u64..fy.count {
+                        let at = p.offset+(fy.start+j)*p.stride+fx.start
+                        for k in 0u64..fx.count {
+                            sum += data[at+k].to_i64()*fy.weights[j].to_i64()*fx.weights[k].to_i64()
+                        }
+                    }
+                    assert out[y*w+x] == std.num.clamp(sum>>14,0i64,255i64).to_u8()
+                }
+            }
+        }
+    }
+}
