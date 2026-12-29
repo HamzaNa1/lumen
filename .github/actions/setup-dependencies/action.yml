@@ -14,12 +14,20 @@ runs:
       if: inputs.legacy == 'true'
       with:
         bun-version: 1.4.5
+    - name: Reuse Linux build packages across pull request jobs
+      if: runner.os == 'Linux' && github.event_name == 'pull_request'
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/lumen-apt/*.deb
+        key: lumen-apt-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-dependencies/action.yml') }}
     - name: Install Linux build dependencies
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        mkdir -p "$RUNNER_TEMP/lumen-apt"
         sudo apt-get -o Acquire::Retries=3 update
-        sudo apt-get install -y --no-install-recommends clang-19 lld-19 wabt patchelf build-essential ffmpeg libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
+        sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/lumen-apt" install -y --no-install-recommends \
+          clang-19 lld-19 wabt patchelf build-essential ffmpeg libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
         echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
     - name: Install Apple Silicon build dependencies
       if: runner.os == 'macOS'

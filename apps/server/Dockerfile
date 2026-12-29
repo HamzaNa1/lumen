@@ -15,7 +15,8 @@ ENV PATH="/opt/blood:/usr/lib/llvm-19/bin:${PATH}"
 WORKDIR /src
 COPY . .
 RUN blood pkg fetch && blood build build.main --dev -o /usr/local/bin/lumen-build
-RUN lumen-build server
+# Avoid rotating the default Blood store across overlay layers. Only builds in /src can share this store.
+RUN BLOOD_DB=/tmp/lumen-build-store lumen-build server
 
 FROM scratch AS app
 COPY --from=build /src/out/lumen-server /bin/lumen-server
@@ -25,7 +26,7 @@ COPY LICENSE /LICENSE
 COPY packages/net/LICENSE.civetweb /licenses/civetweb
 
 FROM build AS service
-RUN lumen-build service
+RUN BLOOD_DB=/tmp/lumen-build-store lumen-build service
 
 FROM scratch AS linux-package
 COPY --from=app / /
