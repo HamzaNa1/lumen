@@ -726,7 +726,7 @@ function libraryLinks(libraries, dispatch) {
   return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
 }
 
-function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
+function renderWorkspaceShell(s, dispatch, vpWidth, focusAfter) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
   const shell = el('div', { className: 'app-shell', 'data-navigation': String(isMobile && !!s.navOpen) })
@@ -776,6 +776,10 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     ]))
   }
 
+  return shell
+}
+
+function renderWorkspacePage(s, dispatch, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
     page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
@@ -1144,8 +1148,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     ]))
   }
 
-  shell.appendChild(page)
-  return shell
+  return page
 }
 
 function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
@@ -1603,6 +1606,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let lastGeometry = ''
   let lastGridIds = []
   let lastGridKey = ''
+  let lastShellKey = ''
   let lastMatchKey = ''
   let lastMatchTab = ''
   let autoLoadedCursor = ''
@@ -1841,18 +1845,30 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
       const lib = state.section === 'library' && state.libraries?.find(l => l.id === state.library)
-      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, lib?.kind === 'music', state.capabilities, state.admin])
-      if (gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
+      const shellKey = JSON.stringify([vpWidth < 768, state.navOpen, state.admin, state.capabilities,
+        state.username, state.serverName, state.menu, keyPayload.watch])
+      const keepShell = mode === 'workspace' && shellKey === lastShellKey
+      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.choiceOpen, state.dialog,
+        state.query, state.error, state.listing?.genres, lib?.kind === 'music'])
+      if (keepShell && librariesChanged) updateLibraryLinks(state.libraries)
+      if (keepShell && gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
         if (librariesChanged) {
           const heading = semanticBase.querySelector('.page-header h1')
           if (heading && lib?.name && heading.textContent !== lib.name) heading.textContent = lib.name
-          updateLibraryLinks(state.libraries)
         }
       } else {
         mode = 'workspace'
         playerMirror = null
         autoLoadedCursor = ''
-        semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter))
+        // A Home response can arrive between pointerdown and pointerup on a navigation link.
+        const page = renderWorkspacePage(state, dispatch, focusAfter)
+        if (keepShell) semanticBase.querySelector('main.page').replaceWith(page)
+        else {
+          const shell = renderWorkspaceShell(state, dispatch, vpWidth, focusAfter)
+          shell.appendChild(page)
+          semanticBase.replaceChildren(shell)
+          lastShellKey = shellKey
+        }
         lastGridKey = gridKey
         const grid = semanticBase.querySelector('.media-grid')
         const items = state.listing?.items || []
