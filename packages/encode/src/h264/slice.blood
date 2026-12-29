@@ -70,13 +70,29 @@ priv struct AvcInput {
     minimum: i64
 }
 
+@overflow(wrap)
+priv fn detail_qp(pixels: [i16], target: i64) -> i64 {
+    if target >= 48 { return std.num.min(target,51i64) }
+    // Sample both halves of the block. Spend more bits in smooth areas, where small errors persist.
+    let zero = std.simd.i16x8.splat(0)
+    let sum = zero
+    for i in 0u64..8 {
+        let at = i*32+(i&1)*7
+        let diff = std.simd.i16x8.load_slice(pixels,at)-std.simd.i16x8.load_slice(pixels,at+1)
+        sum += std.simd.i16x8.max(diff,zero-diff)
+    }
+    let change = std.simd.i16x8.reduce_add(sum)
+    let adjust = if change < 96 { -7i64 } else if change < 288 { -3i64 }
+        else if change < 640 { 0i64 } else if change < 1280 { 2i64 } else { 4i64 }
+    std.num.clamp(target+adjust,12i64,51i64)
+}
+
 priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u64,
     neighbors: Surround, lambda: u64, mut r: Residual) -> Coded {
     let pred = [0i16;384]
     let w = s.cols*16
     let n = w*s.rows*16
-    let qp = std.num.min(s.target,51i64)
-    let mb = Coded { valid:true,kind:INTRA16,qp }
+    let mb = Coded { valid:true,kind:INTRA16 }
     let inter = if src.key { 1000000u64 } else {
         choose_motion(original,src.ref,x,y+16*s.start,neighbors,s.blocks[y/16*s.cols+x/16].motion[0],lambda,mut mb)
     }
@@ -93,23 +109,35 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
             return Coded { valid:true,kind:SKIP,qp:s.qp }
         }
     }
-    if src.key || inter > 1024+lambda*300 {
+    let qp = detail_qp(original,s.target)
+    mb.qp = qp
+    if !src.key { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
+    let chroma = if src.key { 0u64 } else { sad8(original[256..],8,pred,256,8,16) }
+    // A flat luma match can still move a saturated edge into the wrong block.
+    let color = chroma > 96+24*lambda && chroma*3 > inter
+    if src.key || color || inter > 1024+lambda*300 {
         let mode = 2u8
-        let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut pred)
-        if src.key || spatial+20*lambda < inter {
-            mb = Coded { valid:true,kind:if spatial > 384+96*lambda { INTRA4 } else { INTRA16 },qp,luma:mode }
-            choose_chroma(original[256..],s.recon[n..],w/2,x/2,y/2,mut mb,mut pred[256..])
+        let spatial_pred = [0i16;384]
+        let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut spatial_pred)
+        let cost = (if color { spatial*3/4 } else { spatial })+20*lambda
+        if src.key || cost < inter+chroma {
+            let trial = Coded { valid:true,kind:if spatial > 384+96*lambda { INTRA4 } else { INTRA16 },qp,luma:mode }
+            let uv = choose_chroma(original[256..],s.recon[n..],w/2,x/2,y/2,mut trial,mut spatial_pred[256..])
+            if src.key || cost+uv < inter+chroma {
+                mb = trial
+                pred = spatial_pred
+            }
         }
     }
-    if !intra(mb) { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
-    let q = quantizer(qp,intra(mb),s.target-qp)
+    let attenuation = std.num.max(0i64,s.target-51)
+    let q = quantizer(qp,intra(mb),attenuation)
     if mb.kind == INTRA4 {
         intra_small(original,mut s.recon,w,x,y,neighbors,lambda,q,mut mb,mut r)
     } else {
         residual_plane(original,mut pred[..256],q,0,mut mb,mut r)
         save_prediction(mut s.recon,w,x,y,16,pred)
     }
-    let uv = quantizer(player.chroma_qp(qp),intra(mb),s.target-qp)
+    let uv = quantizer(player.chroma_qp(qp),intra(mb),attenuation)
     for k in 0u64..2 {
         let at = 256+k*64
         residual_plane(original[at..at+64],mut pred[at..at+64],uv,k+1,mut mb,mut r)
@@ -125,7 +153,7 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
 
 priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
     if s.row >= s.rows { return }
-    let lambda = std.num.max(1u64,(0.85*((s.target.to_f64()-12.0)/6.0).exp2()).round().to_u64())
+    let lambda = std.num.max(1u64,(0.5*((s.target.to_f64()-12.0)/6.0).exp2()).round().to_u64())
     for col in 0u64..s.cols {
         let i = s.row*s.cols+col
         let original = read_mb(src.video,src.pixels,col*16,(s.row+s.start)*16)
