@@ -56,10 +56,16 @@ priv fn mux_picture(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64,
     unit.size
 }
 
+priv fn mux_aac_rate(bytes: u64, rate: u64, samples: u64) -> u64 {
+    if samples == 0 { 0u64 } else { (bytes.to_f64()*8.0*rate.to_f64()/samples.to_f64()).round().to_u64() }
+}
+
 priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, final: bool) -> u64 fails { Error } {
     if data.len() < 7 { if final { fail .Truncated }; return 0 }
-    if !final && data.len() < DTS_MAX_BYTES { return 0 }
-    let h = sound_header(mut l.sound,data)?
+    let h = if !final && data.len() < DTS_MAX_BYTES {
+        if !t.codec.is_empty() && t.codec != "mp4a" { return 0 }
+        adts_header(data) ?? { return 0 }
+    } else { sound_header(mut l.sound,data)? }
     if h.size > data.len() { if final { fail .Truncated }; return 0 }
     if h.size == 0 { fail .Malformed }
     if h.samples == 0 { return h.size }
@@ -81,7 +87,7 @@ priv fn mux_sound(mut t: Track, mut l: MuxLane, data: [u8], at: u64, pts: f64, f
     l.sound.samples += h.samples
     if h.codec == "mp4a" {
         l.aac_bytes += h.size
-        t.metadata.bitrate = (l.aac_bytes.to_f64()*8.0*t.rate.to_f64()/l.sound.samples.to_f64()).round().to_u64()
+        t.metadata.bitrate = mux_aac_rate(l.aac_bytes,t.rate,l.sound.samples)
     }
     h.size
 }

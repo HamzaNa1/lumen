@@ -41,7 +41,7 @@ priv fn mux_ready(mut m: Movie) -> bool {
         end = std.num.min(end,lane.next)
     }
     m.buffered = end
-    if end <= m.target+2.0 { return false }
+    if !m.headers && end <= m.target+2.0 { return false }
     m.more = true
     true
 }
@@ -49,7 +49,7 @@ priv fn mux_ready(mut m: Movie) -> bool {
 priv fn mux_request(mut m: Movie, offset: u64) {
     let n = m.mux.stride
     m.offset = if n > 0 { offset-offset%n } else { offset }
-    m.needed = std.num.min(262144u64,m.size-m.offset)
+    m.needed = if m.mux.phase == .Tail { m.size-m.offset } else { std.num.min(262144u64,m.size-m.offset) }
 }
 
 priv fn mux_jump(mut m: Movie, offset: u64) {
@@ -71,6 +71,58 @@ priv fn mux_jump(mut m: Movie, offset: u64) {
     m.mux.phase = .Media
 }
 
+// A single PES timestamp can cover several audio frames.
+priv fn mux_audio_span(data: [u8]) -> f64 {
+    let f = Elementary {}
+    let pos = 0u64
+    let span = 0.0
+    for _ in 0u64..4096 {
+        if data.len()-pos < 7 { break }
+        let frame = sound_header(mut f,data[pos..]) ?? { break }
+        if frame.size == 0 || frame.size > data.len()-pos { break }
+        if frame.rate > 0 { span += frame.samples.to_f64()/frame.rate.to_f64() }
+        pos += frame.size
+        f.samples += frame.samples
+    }
+    span
+}
+
+priv fn mux_end(mut m: Movie, lane: MuxLane) -> f64 {
+    let stamp = lane.times[0]
+    let last = mpeg_time(stamp.pts,m.mux.base)
+    for point in lane.times {
+        let time = mpeg_time(point.pts,m.mux.base)
+        if time > last { last = time; stamp = point }
+    }
+    if !lane.video {
+        let data = lane.data.view_of()
+        if m.headers && m.tracks.find_index(|t| t.id == lane.id && t.codec == "mp4a") is .Some(i) {
+            let start = lane.times[0].at
+            let pos = start
+            let samples = 0u64
+            while pos < data.len() {
+                let frame = adts_header(data[pos..]) ?? { break }
+                if frame.size > data.len()-pos || frame.rate != m.tracks[i].rate { break }
+                pos += frame.size
+                samples += frame.samples
+            }
+            let head = m.mux.lanes[i]
+            m.tracks[i].metadata.bitrate = mux_aac_rate(head.aac_bytes+pos-start,m.tracks[i].rate,head.sound.samples+samples)
+        }
+        let span = mux_audio_span(data[stamp.at..])
+        if span > 0.0 { return last+span }
+    }
+    for t in m.tracks {
+        if t.id != lane.id { continue }
+        if lane.video {
+            let fps = video_info(t).fps
+            if fps > 0.0 { return last+1.0/fps }
+        }
+        if !t.samples.is_empty() { return last+t.samples[t.samples.len()-1].duration }
+    }
+    last
+}
+
 priv fn mux_probe(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
     let scan = Multiplex { stride: m.mux.stride }
     let start = m.offset
@@ -87,14 +139,14 @@ priv fn mux_probe(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
     for lane in scan.lanes {
         if lane.times.is_empty() { continue }
         if tail {
-            for stamp in lane.times { time = std.num.max(time,mpeg_time(stamp.pts,m.mux.base)) }
+            time = std.num.max(time,mux_end(mut m,lane))
         } else {
             time = mpeg_time(lane.times[0].pts,m.mux.base)
             if lane.video { break }
         }
     }
     if tail {
-        if time > 0.0 { m.duration = time+0.1 }
+        if time > 0.0 { m.duration = time }
         m.mux.low = m.mux.resume
         m.mux.high = m.size
         let target = std.num.min(m.duration,m.target)

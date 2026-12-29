@@ -27,6 +27,21 @@ test "transport packet boundaries preserve AVC pictures, ADTS and the clock on a
             let data = reframe_transport(source,stride)
             let movie = index(data)?
             assert movie.tracks.len() == 2 && movie.mux.stride == stride
+            let cut = data.len()/stride/2*stride
+            let padded = std.bytes.Bytes.new()
+            padded.push_bytes(data[..cut])
+            let stuffing = Vec.filled(stride,255u8)
+            stuffing.put_u32_be(if stride == 192 { 4u64 } else { 0u64 },0x471fff10)
+            for _ in 0u64..16000 { padded.push_bytes(stuffing) }
+            padded.push_bytes(data[cut..])
+            let probe = Movie.headers(padded.len())
+            let read = 0u64
+            loop {
+                read += probe.needed
+                if probe.feed(padded.view_range(probe.offset,probe.offset+probe.needed))? { break }
+            }
+            assert read <= MUX_WINDOW+262144+stride+8
+            assert (probe.duration-movie.duration).abs() < 0.00002
             let p = Playback.open(move movie,Selection {})?
             let at = 0u64
             for i in 0u64..24 {
