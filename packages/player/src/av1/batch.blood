@@ -37,7 +37,7 @@ priv struct A1Pending {
 
 priv fn a1_schedule(d: Av1, mut f: A1Frame, a: A1Block) -> bool {
     if f.predictions.is_empty() || a.lossless || a.w < 2 || a.h < 2 || a.blend < 2 || a.cell.inter_intra || a.cell.motion != 0 { return false }
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     for k in 0u64..1+a1_num(a.cell.refs[1] > 0) {
         let ref = a.cell.refs[k].to_u64()
         if ref == 0 || ((a.cell.y == 16 || a.cell.y == 24) && h.gm[ref].kind > 1) { return false }

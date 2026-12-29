@@ -19,7 +19,7 @@ priv fn a1_zero_context(uv: bool, top: u64, left: u64, whole: bool) -> u64 {
 }
 
 priv fn a1_transform(mut f: A1Frame, mut t: A1Tile, a: A1Block, p: u64, x: u64, y: u64, tx: u64) fails { Error } {
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     let info = f.pic.planes[p]
     let right = (4*h.cols)>>info.sx
     let bottom = (4*h.rows)>>info.sy

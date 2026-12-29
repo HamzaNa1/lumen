@@ -46,7 +46,7 @@ priv fn a1_read_delta(mut r: A1Reader, base: u64, ctx: u64) -> i64 fails { Error
 }
 
 priv fn a1_levels(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Error } {
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     if !a.cell.skip && !h.coded_lossless && !h.intrabc && h.s.cdef {
         let stride = (h.cols+15)/16
         let pos = (a.y/16)*stride+a.x/16
@@ -111,7 +111,7 @@ priv fn a1_intra_modes(mut f: A1Frame, mut t: A1Tile, mut a: A1Block) fails { Er
 }
 
 priv fn a1_block(d: Av1, mut f: A1Frame, mut t: A1Tile, x: u64, y: u64, size: u64) fails { Error } {
-    let h = f.pic.h
+    let h: view A1Header = f.pic.h
     let w = A1_BW[size]
     let height = A1_BH[size]
     let has_uv = !h.s.mono && (w > h.s.sx || x&1 == 1) && (height > h.s.sy || y&1 == 1)
