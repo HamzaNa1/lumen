@@ -102,9 +102,11 @@ pub fn Vp8.picture(mut e: Vp8, pixels: [u8], cancelled: () -> bool)
         e.average = if e.average == 0 { bits } else { (e.average*3+bits)/4 }
         if e.buffer > v.bitrate || e.average*5 > drain*6 {
             e.q = std.num.min(383u64,q+if q < 96 { 3u64 } else { 2u64 })
-        }
-        else if e.average*5 < drain*4 { e.q = std.num.max(4u64,q-std.num.min(q,2u64)) }
-        else { e.q = q }
+        } else if e.average*5 < drain*4 {
+            // A detailed keyframe can overestimate the cost of a nearly stationary scene.
+            let step = if bits < drain && e.average*2 < drain { std.num.clamp(q/6,2u64,16u64) } else { 2u64 }
+            e.q = std.num.max(4u64,q-std.num.min(q,step))
+        } else { e.q = q }
     }
     if refresh { let _ = std.slice.copy_from(mut e.golden,e.recon) }
     std.mem.swap(mut e.last,mut e.recon)
