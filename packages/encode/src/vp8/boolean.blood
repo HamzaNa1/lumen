@@ -1,0 +1,96 @@
+namespace encode
+
+priv struct VpBits {
+    bytes: Vec<u8> = []
+    range: u64 = 255
+    low: u64 = 0
+    used: u64 = 0
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_bit(mut b: VpBits, prob: u8, value: bool) {
+    let split = 1+(((b.range-1)*prob.to_u64())>>8)
+    if value { b.low += split; b.range -= split }
+    else { b.range = split }
+    let shift = b.range.leading_zeros()-56
+    b.range <<= shift
+    b.low <<= shift
+    b.used += shift
+    if b.used >= 8 {
+        let v = b.low>>b.used
+        if v >= 256 {
+            let at = b.bytes.len()
+            while at != 0 {
+                at -= 1
+                b.bytes[at] += 1
+                if b.bytes[at] != 0 { break }
+            }
+        }
+        b.bytes.push((v&255).to_u8())
+        b.low &= (1u64<<b.used)-1
+        b.used -= 8
+    }
+}
+
+priv fn vp_literal(mut b: VpBits, n: u64, value: u64) {
+    for k in 0u64..n { vp_bit(mut b,128,(value>>(n-k-1))&1 != 0) }
+}
+
+priv fn vp_finish(mut b: VpBits) { vp_literal(mut b,32,0) }
+
+priv const VP_SKIP_PROB: u8 = 150
+priv const VP_INTRA_PROB: u8 = 14
+priv const VP_LAST_PROB: u8 = 224
+
+priv fn vp_header(mut b: VpBits, key: bool, quant: u64, level: u8, refresh: bool, partitions: u64) {
+    if key { vp_literal(mut b,2,0) }
+    vp_literal(mut b,2,0)
+    vp_literal(mut b,6,level.to_u64())
+    vp_literal(mut b,4,0)
+    vp_literal(mut b,2,partitions)
+    vp_literal(mut b,7,quant)
+    vp_literal(mut b,5,0)
+    if !key {
+        vp_bit(mut b,128,refresh)
+        vp_bit(mut b,128,false)
+        if !refresh { vp_literal(mut b,2,0) }
+        vp_literal(mut b,4,0)
+    }
+    vp_bit(mut b,128,false)
+    if !key { vp_bit(mut b,128,true) }
+    for p in player.VP8_UPDATE { vp_bit(mut b,p,false) }
+    vp_bit(mut b,128,true)
+    vp_literal(mut b,8,VP_SKIP_PROB.to_u64())
+    if !key {
+        vp_literal(mut b,8,VP_INTRA_PROB.to_u64())
+        vp_literal(mut b,8,VP_LAST_PROB.to_u64())
+        vp_literal(mut b,8,245)
+        vp_literal(mut b,2,0)
+        for p in player.VP8_MV_UPDATE { vp_bit(mut b,p,false) }
+    }
+}
+
+priv fn vp_frame(v: Video, key: bool, mut modes: VpBits, mut parts: [VpBits]) -> std.bytes.Bytes fails { player.Error } {
+    vp_finish(mut modes)
+    let size = modes.bytes.len()
+    if size >= 524288 { fail .Limit }
+    let out = std.bytes.Bytes.with_capacity(size+10)
+    out.push_u24_le(((size<<5)|16|set(!key)).to_u32())
+    if key {
+        out.push_bytes([0x9du8,0x01,0x2a])
+        out.push_u16_le(v.width.to_u16())
+        out.push_u16_le(v.height.to_u16())
+    }
+    out.push_bytes(modes.bytes)
+    for i in 0u64..parts.len() {
+        vp_finish(mut parts[i])
+        if parts[i].bytes.len() >= SEGMENT_BYTES { fail .Limit }
+        if i+1 < parts.len() { out.push_u24_le(parts[i].bytes.len().to_u32()) }
+    }
+    for part in parts {
+        if out.len()+part.bytes.len() > SEGMENT_BYTES { fail .Limit }
+        out.push_bytes(part.bytes)
+    }
+    move out
+}

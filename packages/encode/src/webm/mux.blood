@@ -1,0 +1,121 @@
+namespace encode
+
+priv fn ebml_bytes(mut b: std.bytes.Bytes, n: u64, value: u64) {
+    for k in 0u64..n { b.push_byte(((value>>((n-1-k)*8))&255).to_u8()) }
+}
+
+priv fn ebml_size(mut b: std.bytes.Bytes, id: u64, size: u64) {
+    ebml_bytes(mut b,(71-id.leading_zeros())/8,id)
+    let n = 1u64
+    while n < 8 && size >= (1u64<<(7*n))-1 { n += 1 }
+    ebml_bytes(mut b,n,size|(1u64<<(7*n)))
+}
+
+priv fn ebml_uint(mut b: std.bytes.Bytes, id: u64, value: u64) {
+    let len = std.num.max(1u64,(71-value.leading_zeros())/8)
+    ebml_size(mut b,id,len)
+    ebml_bytes(mut b,len,value)
+}
+
+priv fn ebml_field(mut b: std.bytes.Bytes, id: u64, bytes: [u8]) {
+    ebml_size(mut b,id,bytes.len())
+    b.push_bytes(bytes)
+}
+
+priv fn ebml_float(mut b: std.bytes.Bytes, id: u64, value: f64) {
+    ebml_size(mut b,id,8)
+    b.push_u64_be(value.to_bits())
+}
+
+priv fn webm_entry(mut tracks: std.bytes.Bytes, id: u64, audio: bool, v: Video) {
+    let entry = std.bytes.Bytes.new()
+    ebml_uint(mut entry,0xd7,id)
+    ebml_uint(mut entry,0x73c5,id)
+    ebml_uint(mut entry,0x83,if audio {2} else {1})
+    ebml_uint(mut entry,0x9c,0)
+    let spec = std.bytes.Bytes.new()
+    if audio {
+        ebml_field(mut entry,0x86,b"A_OPUS")
+        ebml_uint(mut entry,0x56aa,6500000)
+        ebml_uint(mut entry,0x56bb,80000000)
+        ebml_uint(mut entry,0x23e383,20000000)
+        let head = std.bytes.Bytes.new()
+        head.push_str("OpusHead")
+        head.push_byte(1)
+        head.push_byte(2)
+        head.push_u16_le(312)
+        head.push_u32_le(48000)
+        head.push_u16_le(0)
+        head.push_byte(0)
+        ebml_field(mut entry,0x63a2,head.view_of())
+        ebml_float(mut spec,0xb5,48000.0)
+        ebml_uint(mut spec,0x9f,2)
+        ebml_field(mut entry,0xe1,spec.view_of())
+    } else {
+        ebml_field(mut entry,0x86,b"V_VP8")
+        ebml_uint(mut entry,0x23e383,(v.divisor*1000000000+v.rate/2)/v.rate)
+        ebml_uint(mut spec,0xb0,v.width)
+        ebml_uint(mut spec,0xba,v.height)
+        let color = std.bytes.Bytes.new()
+        for code in [0x55b1u64,0x55b9,0x55ba,0x55bb] { ebml_uint(mut color,code,1) }
+        ebml_field(mut spec,0x55b0,color.view_of())
+        ebml_field(mut entry,0xe0,spec.view_of())
+    }
+    ebml_field(mut tracks,0xae,entry.view_of())
+}
+
+priv fn webm_header(v: Video, audio: bool, duration: f64) -> std.bytes.Bytes fails { player.Error } {
+    if (v.width == 0 && !audio) || (v.width > 0 && !v.valid()) || !(duration > 0.0 && duration <= 31536000.0) { fail .Malformed }
+    let b = std.bytes.Bytes.new()
+    let h = std.bytes.Bytes.new()
+    ebml_uint(mut h,0x4286,1)
+    ebml_uint(mut h,0x42f7,1)
+    ebml_uint(mut h,0x42f2,4)
+    ebml_uint(mut h,0x42f3,8)
+    ebml_field(mut h,0x4282,b"webm")
+    ebml_uint(mut h,0x4287,4)
+    ebml_uint(mut h,0x4285,2)
+    ebml_field(mut b,0x1a45dfa3,h.view_of())
+    b.push_u32_be(0x18538067)
+    b.push_u64_be(0x01ffffffffffffff)
+    let info = std.bytes.Bytes.new()
+    ebml_uint(mut info,0x2ad7b1,1000000)
+    ebml_float(mut info,0x4489,duration*1000.0)
+    ebml_field(mut info,0x4d80,b"Lumen")
+    ebml_field(mut info,0x5741,b"Lumen")
+    ebml_field(mut b,0x1549a966,info.view_of())
+    let tracks = std.bytes.Bytes.new()
+    if v.width != 0 { webm_entry(mut tracks,1,false,v) }
+    if audio { webm_entry(mut tracks,if v.width == 0 { 1 } else { 2 },true,v) }
+    ebml_field(mut b,0x1654ae6b,tracks.view_of())
+    move b
+}
+
+priv fn webm_piece(has_video: bool, video: stream.SampleRun, audio: stream.SampleRun)
+    -> std.bytes.Bytes fails { player.Error } {
+    let b = std.bytes.Bytes.with_capacity(video.data.len()+audio.data.len()+2048)
+    b.push_u32_be(0x1f43b675)
+    b.push_u32_be(0)
+    let v = 0u64
+    let a = 0u64
+    let start = 0u64
+    while v < video.samples.len() || a < audio.samples.len() {
+        let v_time = if v < video.samples.len() { (video.samples[v].pts+45)/90 } else { std.u64.MAX }
+        let a_time = if a < audio.samples.len() { (audio.samples[a].pts+24)/48 } else { std.u64.MAX }
+        let time = std.num.min(v_time,a_time)
+        if v+a == 0 { start = time; ebml_uint(mut b,0xe7,start) }
+        if time < start || time-start > 32767 { fail .Malformed }
+        let picture = v_time <= a_time
+        let sample = if picture { video.samples[v] } else { audio.samples[a] }
+        ebml_size(mut b,0xa3,sample.size+4)
+        b.push_byte(if picture || !has_video { 0x81 } else { 0x82 })
+        b.push_u16_be((time-start).to_u16())
+        b.push_byte(if sample.key { 0x80 } else { 0 })
+        let end = sample.offset+sample.size
+        if picture { b.push_bytes(video.data.view_range(sample.offset,end)); v += 1 }
+        else { b.push_bytes(audio.data.view_range(sample.offset,end)); a += 1 }
+    }
+    if v+a == 0 || b.len() >= 0x10000000 { fail .Limit }
+    b.put_u32_be(4,(0x10000000+b.len()-8).to_u32())
+    move b
+}

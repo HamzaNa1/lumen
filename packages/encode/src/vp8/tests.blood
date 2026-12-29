@@ -1,0 +1,52 @@
+namespace encode
+
+test "VP8 references survive WebM, multiple token partitions, motion, filtering and golden refresh" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let v = Video { width:158,height:94,bitrate:250000,gop:16 }
+        let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
+            std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+        },|| false)?
+        let encoder = Vp8.new(v,3)?
+        let scaler = Scaler {}
+        let run = stream.SampleRun {}
+        let webm = webm_header(v,false,1.0)?
+        let expected: Vec<Vec<u8>> = []
+        while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            let item = move chunk
+            if item.frame.width == 0 { continue }
+            let input = scaler.frame(mut item.frame,v,2,|| false)?
+            let i = encoder.frame
+            let bytes = encoder.picture(input,|| false)?
+            expected.push(encoder.last.clone())
+            run.push(bytes.view_of(),i*3750,i*3750,3750,i%v.gop == 0)?
+            if i == 15 || i == 23 {
+                let piece = webm_piece(true,run,stream.SampleRun {})?
+                webm.push_bytes(piece.view_of())
+                run.clear()
+            }
+        }
+        let file = webm.view_of()
+        let decoded = Source.open(file.len(),player.Selection { audio:0 },|at,n| {
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false)?
+        let index = 0u64
+        while decoded.next(|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            if chunk.frame.width == 0 { continue }
+            let .Some(image) = chunk.frame.yuv() else { fail player.Error.Video }
+            let reference = expected[index]
+            for i in 0u64..3 {
+                let plane = image.planes[i]
+                let pitch = if i == 0 { 160u64 } else { 80u64 }
+                let base = if i == 0 { 0u64 } else { (3+i)*80*48 }
+                for y in 0u64..plane.height {
+                    for x in 0u64..plane.width {
+                        assert sample8(image,plane.offset+y*plane.stride+x).to_u8() == reference[base+y*pitch+x]
+                    }
+                }
+            }
+            index += 1
+        }
+        assert index == 24
+    }
+}

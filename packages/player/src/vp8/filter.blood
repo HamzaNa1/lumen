@@ -1,7 +1,7 @@
 namespace player
 
 @derive(Copy)
-priv struct VpFilter {
+pub struct VpFilter {
     level: u8 = 0
     inner: bool = false
 }

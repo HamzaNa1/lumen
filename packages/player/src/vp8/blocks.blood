@@ -1,0 +1,38 @@
+namespace player
+
+pub fn vp8_large(mut pixels: [u8], pos: VpPos, plane: u64, mode: u64) {
+    let (_,stride,n,start) = vp_plane(pos,plane)
+    let modes = [0u64,2,3,1]
+    vp_predict_large(mut pixels,start,stride,n,pos.x,pos.y,modes[mode],[])
+}
+
+pub fn vp8_small(pixels: [u8], pos: VpPos, block: u64, mut predictions: [i16;160]) {
+    let (_,stride,_,start) = vp_plane(pos,0)
+    let bx = 4*(block%4)
+    let by = 4*(block/4)
+    let right = [127i64;4]
+    if pos.y != 0 && bx == 12 {
+        for i in 0u64..4 { right[i] = pixels[start-stride+if pos.x+1 < pos.w { 16+i } else { 15u64 }].to_i64() }
+    }
+    let edges = vp_edges(pixels,start+by*stride+bx,stride,pos.x*16+bx,pos.y*16+by,right,[])
+    let dc = 4i64
+    for i in 1u64..5 { dc += edges.top[i]+edges.left[i] }
+    for mode in 0u64..10 {
+        for y in 0u64..4 {
+            for x in 0u64..4 { predictions[16*mode+4*y+x] = vp_intra_sample(edges,mode,x,y,dc>>3).to_i16() }
+        }
+    }
+}
+
+pub fn vp8_motion(src: [u8], pos: VpPos, plane: u64, motion: VpMotion, mut dst: [u8]) {
+    let (offset,stride,n,_) = vp_plane(pos,plane)
+    let mv = motion
+    if plane != 0 { mv.x /= 2; mv.y /= 2 }
+    vp_mc_block(mut dst,0,n,src,offset,stride,(pos.h*n).to_i64(),(pos.x*n).to_i64(),(pos.y*n).to_i64(),n,n,mv,false)
+}
+
+pub fn vp8_filter_picture(mut pixels: [u8], filters: [VpFilter], level: u8, key: bool, w: u64, h: u64)
+    needs { std.tasks.Tasks } {
+    let header = VpHeader { key,visible:true,version:0,level:level.to_i64() }
+    vp_filter(mut pixels,header,filters,w,h)
+}
