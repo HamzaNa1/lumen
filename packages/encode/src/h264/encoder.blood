@@ -41,20 +41,7 @@ pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
 }
 
 priv fn quality_factor(v: Video, pixels: [u8], crf: i64) -> i64 {
-    let contrast = 0u64
-    let count = 0u64
-    let row = 0u64
-    while row < v.height {
-        let at = row*v.width
-        let x = 1u64
-        while x < v.width {
-            contrast += (pixels[at+x].to_i64()-pixels[at+x-1].to_i64()).unsigned_abs()
-            count += 1
-            x += 4
-        }
-        row += 4
-    }
-    let activity = 1.0+contrast.to_f64()/count.to_f64()
+    let activity = 1.0+luma_activity(v,pixels)
     let correction = std.num.clamp(2.4*(activity/5.0).log2(),2.0,6.0)
     std.num.clamp(crf+correction.round().to_i64()+4,12i64,51i64)
 }

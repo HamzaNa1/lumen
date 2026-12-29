@@ -1,5 +1,22 @@
 namespace encode
 
+priv fn luma_activity(v: Video, pixels: [u8]) -> f64 {
+    let contrast = 0u64
+    let count = 0u64
+    let row = 0u64
+    while row < v.height {
+        let at = row*v.width
+        let x = 1u64
+        while x < v.width {
+            contrast += (pixels[at+x].to_i64()-pixels[at+x-1].to_i64()).unsigned_abs()
+            count += 1
+            x += 4
+        }
+        row += 4
+    }
+    contrast.to_f64()/count.to_f64()
+}
+
 priv enum PictureEncoder {
     Avc { state: H264 }
     Vp8 { state: Vp8 }
