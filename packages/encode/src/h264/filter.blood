@@ -37,7 +37,7 @@ priv fn filter_band(mut recon: [i16], blocks: [Coded], cols: u64, rows: u64) {
                     let qp = (a.qp+b.qp+1)/2
                     player.avc_loop_edge(mut recon[..size],x,y,width,vertical,strength,false,qp)
                     if k&1 != 0 { continue }
-                    let chroma = (player.chroma_qp(a.qp)+player.chroma_qp(b.qp)+1)/2
+                    let chroma = (encoder_chroma_qp(a.qp)+encoder_chroma_qp(b.qp)+1)/2
                     player.avc_loop_edge(mut recon[size..size+size/4],x/2,y/2,width/2,vertical,strength,true,chroma)
                     player.avc_loop_edge(mut recon[size+size/4..],x/2,y/2,width/2,vertical,strength,true,chroma)
                 }

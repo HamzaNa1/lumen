@@ -1,6 +1,10 @@
 namespace encode
 
 priv const MAX_AVC_TARGET: i64 = 87
+priv const AVC_CHROMA_OFFSET: i64 = -2
+
+@inline(always)
+priv fn encoder_chroma_qp(qp: i64) -> i64 { player.chroma_qp(qp+AVC_CHROMA_OFFSET) }
 
 pub struct H264 {
     priv video: Video
@@ -25,7 +29,7 @@ pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
     let cols = (v.width+15)/16
     let rows = (v.height+15)/16
     let size = cols*rows*384
-    let headers = avc_headers(v,v.main)?
+    let headers = parameter_sets(v,v.main,AVC_CHROMA_OFFSET)?
     if crf is .Some(q) && (q < 12 || q > 51) { fail .Video }
     let e = H264 { video:v,headers,cols,rows,crf,reference:Vec.filled(size,0i16) }
     let count = std.num.min(parallelism(threads),std.num.max(1u64,rows/2))

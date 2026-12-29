@@ -322,7 +322,7 @@ test "AVC plane rejection leaves no AC or DC symbols at the quantizer boundary" 
             let luma = plane != 2
             let separate = plane != 0
             let scale = std.num.min(qp,51i64)
-            let q = quantizer(if luma { scale } else { player.chroma_qp(scale) },plane == 1,qp-scale)
+            let q = quantizer(if luma { scale } else { encoder_chroma_qp(scale) },plane == 1,qp-scale)
             for delta in [0i16,1,2,3,5,7,9,13,16,31,63,127] {
                 let original = [128i16;256]
                 for mode in 0u64..4 {

@@ -77,6 +77,11 @@ pub struct Headers {
 }
 
 pub fn avc_headers(v: Video, cabac: bool) -> Headers fails { player.Error } {
+    // The device drivers use the default chroma quantizer.
+    parameter_sets(v,cabac,0)?
+}
+
+priv fn parameter_sets(v: Video, cabac: bool, chroma_offset: i64) -> Headers fails { player.Error } {
     if !v.valid() || (cabac && !v.main) { fail .Video }
     let b = Writer {}
     put(mut b,8,if v.main { 77 } else { 66 })
@@ -114,7 +119,7 @@ pub fn avc_headers(v: Video, cabac: bool) -> Headers fails { player.Error } {
     put(mut p,3,0)
     se(mut p,0)
     se(mut p,0)
-    se(mut p,0)
+    se(mut p,chroma_offset)
     flag(mut p,true)
     put(mut p,2,0)
     trailing(mut p)

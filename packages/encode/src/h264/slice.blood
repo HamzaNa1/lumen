@@ -137,7 +137,7 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
         residual_plane(original,mut pred[..256],q,0,mut mb,mut r)
         save_prediction(mut s.recon,w,x,y,16,pred)
     }
-    let uv = quantizer(player.chroma_qp(qp),intra(mb),attenuation)
+    let uv = quantizer(encoder_chroma_qp(qp),intra(mb),attenuation)
     for k in 0u64..2 {
         let at = 256+k*64
         residual_plane(original[at..at+64],mut pred[at..at+64],uv,k+1,mut mb,mut r)
