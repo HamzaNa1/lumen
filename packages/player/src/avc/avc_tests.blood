@@ -161,6 +161,35 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
     }
 }
 
+test "AVC vertical prediction reads the correct column within and across worker strips" {
+    let above = [0i16;32]
+    for x in 0u64..16 { above[16+x] = (700+x).to_i16() }
+    above[16] = 900
+    let p = Pps { depth: 10 }
+    for n in [4u64,8,16] {
+        let meta = AvcMetadata {}
+        avc_save_mb(mut meta,Mb {})
+        avc_save_mb(mut meta,Mb { intra: true, large: n == 16, transform8: n == 8,
+            mode: 0, modes: [0u8;16], neighbors: [false,true,false,false] })
+        let pixels = [0i16;1024]
+        avc_intra_row(mut pixels,meta,[],0,16,32,0,0,1,1,p,above)?
+        avc_intra_row(mut pixels,meta,[],0,16,32,0,512,1,1,p,[])?
+        if n == 8 {
+            assert pixels[16] == 850 && pixels[17] == 751
+        } else {
+            for i in 0u64..pixels.len() { assert pixels[i] == above[i%32] }
+        }
+        meta.items[2].neighbors[1] = false
+        assert (try avc_intra_row(mut pixels,meta,[],0,16,32,0,0,1,1,p,above)) is .Err(.Video)
+        if n == 8 { continue }
+        meta.items[2].neighbors[1] = true
+        meta.items[2].luma_count = 1
+        if n == 16 { meta.items[2].dc[0] = 1 } else { meta.items[2].nz[0] = 1 }
+        avc_intra_row(mut pixels,meta,[avc_coeff(0,32)],0,16,32,0,0,1,1,p,above)?
+        assert pixels[16] == (if n == 16 { 905 } else { 920 })
+    }
+}
+
 test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
     let data: [u8;1] = [0]
     let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }

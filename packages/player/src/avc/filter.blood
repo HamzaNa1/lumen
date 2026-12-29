@@ -608,6 +608,7 @@ priv fn avc_active(mask: [u32], at: u64, n: u64) -> u64 {
 }
 
 @overflow(wrap)
+@inline(always)
 priv fn avc_intra_row(mut pix: [i16], meta: AvcMetadata, coeffs: [AvcCoeff],
     plane: u64, n: u64, stride: u64, start: u64, base: u64, lo: u64, mask: u64, p: Pps, above: [i16]) fails { Error } {
     let depth = p.depth
@@ -620,6 +621,10 @@ priv fn avc_intra_row(mut pix: [i16], meta: AvcMetadata, coeffs: [AvcCoeff],
         let i = start+x
         let mb = avc_mb(meta,i+1)
         let at = base+x*n
+        if plane == 0 && mb.large && mb.mode == 0 && mb.luma_count == 0 {
+            avc_repeat_top(mut pix,at,stride,16,mb.neighbors[1],above)?
+            continue
+        }
         let residual = if avc_eval_plane_tx(plane,mb,p,coeffs,mut buf) { buf[..] } else { AVC_EMPTY_RES[..] }
         if plane == 0 {
             intra_plane(mut pix,at,stride,mb,mb.mode,mb.neighbors,empty,false,depth,above,residual)?
@@ -657,6 +662,7 @@ priv fn avc_needs_seam(active: AvcActivity, y: u64, g: u64, w: u64) -> bool {
 }
 
 @overflow(wrap)
+@inline(always)
 priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff], w: u64, rows: u64,
     plane: u64, n: u64, y: u64, at: u64, i: u64, seams: [std.sync.Channel<AvcBoundary>], complete: std.sync.Channel<AvcBand>, p: Pps) {
     let stride = w*n
@@ -768,7 +774,13 @@ priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdg
             let start = if plane == 0 { 0u64 } else { y+(plane-1)*(y/4) }
             let n = if plane == 0 { 16u64 } else { 8u64 }
             let first = std.num.max(start,from)
-            avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,n,(first-start)/(n*n*w),first,i,seams,complete,p)
+            let row = (first-start)/(n*n*w)
+            // Keep the luma and chroma widths constant through reconstruction and filtering.
+            if plane == 0 {
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p)
+            } else {
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p)
+            }
             last = first
         }
     })

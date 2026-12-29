@@ -222,12 +222,33 @@ priv fn predict_intra(mut pixels: [i16], at: u64, stride: u64, e: Edges, n: u64,
     }
 }
 
+// Only 4x4 and 16x16 vertical predictors use the unfiltered top row verbatim.
+@inline(always)
+priv fn avc_repeat_top(mut pixels: [i16], at: u64, stride: u64, n: u64, has_top: bool, above: [i16]) fails { Error } {
+    if !has_top { fail .Video }
+    let source = if at < stride { above } else { pixels }
+    let start = if at < stride { at } else { at-stride }
+    let row = [0i16;16]
+    copy_samples(mut row,0,source,start,n)
+    for r in 0u64..n { copy_samples(mut pixels,at+r*stride,row,0,n) }
+}
+
 priv fn intra_plane(mut pixels: [i16], base: u64, stride: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
     residuals: [i64], lossless: bool, depth: i64, above: [i16] = [], narrow: [i16] = []) fails { Error } {
+    if !mb.large && !mb.transform8 {
+        avc_luma_blocks(4,mut pixels,base,stride,mb,mode16,neighbors,residuals,lossless,depth,above,narrow)?
+    } else {
+        let n = if mb.large { 16u64 } else { 8u64 }
+        avc_luma_blocks(n,mut pixels,base,stride,mb,mode16,neighbors,residuals,lossless,depth,above,narrow)?
+    }
+}
+
+@inline(always)
+priv fn avc_luma_blocks(n: u64, mut pixels: [i16], base: u64, stride: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
+    residuals: [i64], lossless: bool, depth: i64, above: [i16], narrow: [i16]) fails { Error } {
     let left = neighbors[0]
     let top = neighbors[1]
     let corner = neighbors[2]
-    let n = if mb.large { 16u64 } else if mb.transform8 { 8u64 } else { 4u64 }
     let step = n*n/16
     for j in 0u64..16/step {
         let i = BLOCK_ORDER[j*step].to_u64()
@@ -237,8 +258,12 @@ priv fn intra_plane(mut pixels: [i16], base: u64, stride: u64, mb: Mb, mode16: u
         let right = if y == 0 { if x+n == 16 { neighbors[3] } else { top } }
             else { x+n < 16 && BLOCK_ORDER[i-4+n/4].to_u64() < j*step }
         let at = base+y*stride+x
-        let e = edges(pixels,at,stride,n,n,left || x != 0,top || y != 0,has_corner,right,mb.transform8,depth,above)
         let mode = if mb.large { mode16 } else { mb.modes[i] }
+        if n == 4 && !narrow.is_empty() && mb.nz[i] == 0 && mode == 0 {
+            avc_repeat_top(mut pixels,at,stride,4,top || y != 0,above)?
+            continue
+        }
+        let e = edges(pixels,at,stride,n,n,left || x != 0,top || y != 0,has_corner,right,mb.transform8,depth,above)
         predict_intra(mut pixels,at,stride,e,n,n,mode,false,mb.large,residuals,x+y*16,16,lossless,narrow)?
     }
 }
