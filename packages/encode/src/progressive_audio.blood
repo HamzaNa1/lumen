@@ -1,0 +1,73 @@
+namespace encode
+
+priv enum SoundEncoder {
+    Aac { state: Aac },
+    Opus { state: Opus },
+    Empty
+}
+
+priv struct SoundWriter {
+    resampler: Resampler
+    buffer: Vec<f32> = []
+    encoder: SoundEncoder
+    start: u64
+    packets: u64 = 0
+}
+
+priv fn sound_writer(start: f64, codec: SoundCodec) -> SoundWriter fails { player.Error } {
+    let base = (start*48000.0).round().to_u64()
+    let writer = SoundWriter { resampler:Resampler { position:base },start:base,encoder:.Empty }
+    if codec == .Opus {
+        writer.encoder = .Opus { state:Opus.new()? }
+        // CELT delays 120 samples. Add 192 to obtain the 312-sample OpusHead pre-skip.
+        writer.buffer = Vec.filled(384,0.0f32)
+    } else { writer.encoder = .Aac { state:Aac.new()? } }
+    writer
+}
+
+priv fn encode_sound(mut writer: SoundWriter, mut run: stream.SampleRun, chunk: player.Chunk, last: bool,
+    cancelled: () -> bool) fails { player.Error } {
+    let end = (chunk.end*48000.0).round().to_u64()
+    writer.resampler.add(chunk.audio,chunk.start)?
+    writer.resampler.read(end,last,mut writer.buffer)?
+    let through = end-std.num.min(end,writer.start)
+    let opus = writer.encoder is .Opus { .. }
+    let stride = if opus { OPUS_SAMPLES } else { AAC_SAMPLES }
+    let need = if opus { 1920u64 } else { 4096u64 }
+    if last {
+        let blocks = if opus { (through+312+959)/960 } else { (through+1023)/1024+2 }
+        if blocks < writer.packets || blocks-writer.packets > 400 { fail .Limit }
+        let length = (blocks-writer.packets)*stride*2
+        while writer.buffer.len() < length { writer.buffer.push(0.0f32) }
+    }
+    let at = 0u64
+    while writer.buffer.len() >= at+need {
+        if cancelled() { fail .Limit }
+        match std.mem.replace(mut writer.encoder,.Empty) {
+            .Opus { state } => {
+                let frame = state.packet(writer.buffer[at..at+1920])?
+                let time = writer.packets*960
+                if time >= through+312 { fail .Audio }
+                run.push(frame.view_of(),time,time,std.num.min(960u64,through+312-time),true) ?? { fail .Limit }
+                writer.encoder = .Opus { state:move state }
+            }
+            .Aac { state } => {
+                let frame = state.packet(writer.buffer[at..at+2048],writer.buffer[at+2048..at+4096])?
+                if writer.packets > 0 {
+                    let time = (writer.packets-1)*1024
+                    if time >= through { fail .Audio }
+                    run.push(frame.view_of(),time,time,std.num.min(1024u64,through-time),true) ?? { fail .Limit }
+                }
+                writer.encoder = .Aac { state:move state }
+            }
+            .Empty => fail .Audio,
+        }
+        writer.packets += 1
+        at += 2*stride
+    }
+    if at > 0 {
+        let left = writer.buffer.len()-at
+        for i in 0u64..left { writer.buffer[i] = writer.buffer[at+i] }
+        writer.buffer.truncate(left)
+    }
+}

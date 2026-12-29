@@ -57,7 +57,8 @@ priv fn webm_entry(mut tracks: std.bytes.Bytes, id: u64, audio: bool, v: Video) 
         ebml_uint(mut spec,0xb0,v.width)
         ebml_uint(mut spec,0xba,v.height)
         let color = std.bytes.Bytes.new()
-        for code in [0x55b1u64,0x55b9,0x55ba,0x55bb] { ebml_uint(mut color,code,1) }
+        ebml_uint(mut color,0x55b1,5)
+        ebml_uint(mut color,0x55b9,1)
         ebml_field(mut spec,0x55b0,color.view_of())
         ebml_field(mut entry,0xe0,spec.view_of())
     }
@@ -107,6 +108,20 @@ priv fn webm_piece(has_video: bool, video: stream.SampleRun, audio: stream.Sampl
         if time < start || time-start > 32767 { fail .Malformed }
         let picture = v_time <= a_time
         let sample = if picture { video.samples[v] } else { audio.samples[a] }
+        if !picture && sample.duration < OPUS_SAMPLES {
+            let group = std.bytes.Bytes.new()
+            ebml_size(mut group,0xa1,sample.size+4)
+            group.push_byte(if has_video { 0x82 } else { 0x81 })
+            group.push_u16_be((time-start).to_u16())
+            group.push_byte(0)
+            group.push_bytes(audio.data.view_range(sample.offset,sample.offset+sample.size))
+            let ns = ((OPUS_SAMPLES-sample.duration)*1000000000+24000)/48000
+            ebml_size(mut group,0x75a2,4)
+            group.push_u32_be(ns.to_u32())
+            ebml_field(mut b,0xa0,group.view_of())
+            a += 1
+            continue
+        }
         ebml_size(mut b,0xa3,sample.size+4)
         b.push_byte(if picture || !has_video { 0x81 } else { 0x82 })
         b.push_u16_be((time-start).to_u16())

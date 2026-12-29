@@ -8,7 +8,7 @@ priv struct Comb {
 }
 
 @derive(Copy)
-priv struct CeltFrame {
+pub struct CeltFrame {
     lm: i64
     start: u64
     end: u64
@@ -16,7 +16,7 @@ priv struct CeltFrame {
     budget: i64
     silent: bool = false
     short: bool = false
-    filter: Comb = Comb {}
+    priv filter: Comb = Comb {}
     tf: [i64;21] = [0;21]
     spread: i64 = 2
     coded: u64 = 0

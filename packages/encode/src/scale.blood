@@ -156,7 +156,7 @@ pub fn parallelism(threads: u64) -> u64 needs { std.tasks.Tasks } {
     if threads == 0 { available } else { std.num.min(threads,available) }
 }
 
-pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, threads: u64, cancelled: () -> bool)
+pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, threads: u64, cancelled: () -> bool, bt601: bool = false)
     -> [u8] needs { std.tasks.Tasks } fails { player.Error } {
     if !video.valid() || frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
         frame.width*frame.height > 33554432 || frame.depth < 8 || frame.depth > 16 || cancelled() { fail .Limit }
@@ -171,7 +171,7 @@ pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, thread
         if cancelled() { fail .Limit }
         plane(mut s.chroma,src,1,w/2,h/2,pad,workers,mut s.output.slice_mut(len,len+len/4))
         plane(mut s.chroma,src,2,w/2,h/2,pad,workers,mut s.output.slice_mut(len+len/4,len+len/2))
-        if src.matrix != 1 || src.full { to_709(mut s.output,w,h,src.matrix,src.full) }
+        matrix420(mut s.output,w,h,src.matrix,src.full,bt601)
     } else {
         if frame.rgba().is_empty() { s.renderer.render(mut frame,frame.width,frame.height) }
         if pad || (w == frame.width && h == frame.height) {
@@ -181,6 +181,7 @@ pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, thread
             let rgba = player.resize_rgba(move source,w,h,false,cancelled)?
             rgba420(mut s.output,w,h,rgba,w,h)?
         }
+        if bt601 { matrix420(mut s.output,w,h,1,false,true) }
     }
     s.output.view_of()
 }

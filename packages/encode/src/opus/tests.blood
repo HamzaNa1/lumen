@@ -1,0 +1,45 @@
+namespace encode
+
+test "CELT preserves phase, stereo separation and the sample clock across attack and predictive frames" {
+    provide { std.tasks.PoolTasks } {
+        let v = Video { width:0,height:0 }
+        let output = webm_header(v,true,1.0)?
+        let e = Opus.new()?
+        let run = stream.SampleRun {}
+        let samples = Vec.filled(51*1920,0.0f32)
+        for i in 0u64..48000 {
+            let time = i.to_f64()/48000.0
+            let amp = if i >= 11520 && i < 21500 { 0.00001 } else { 0.4 }
+            let a = (2.0*3.141592653589793*997.0*time).sin()*amp
+            let b = (2.0*3.141592653589793*381.0*time).sin()*amp
+            samples[384+2*i] = a.to_f32()
+            samples[385+2*i] = (if i >= 28800 { a } else { b }).to_f32()
+        }
+        for i in 0u64..51 {
+            let packet = e.packet(samples[1920*i..1920*(i+1)])?
+            assert packet.len() == 480
+            run.push(packet.view_of(),960*i,960*i,if i == 50 { 312 } else { 960 },true)?
+        }
+        let bytes = webm_piece(false,stream.SampleRun {},run)?
+        output.push_bytes(bytes.view_of())
+        let data = output.view_of()
+        let source = Source.open(data.len(),player.Selection { video:false },|at,n| {
+            std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+        },|| false)?
+        let actual: Vec<f32> = []
+        while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            assert chunk.audio.rate == 48000 && chunk.audio.channels == 2
+            actual.append_move(move chunk.audio.samples)
+        }
+        assert actual.len() == 96000
+        let power = 0.0
+        let error = 0.0
+        for i in 0u64..actual.len() {
+            let reference = samples[384+i].to_f64()
+            let delta = actual[i].to_f64()-reference
+            power += reference*reference
+            error += delta*delta
+        }
+        assert error < power*0.00016
+    }
+}

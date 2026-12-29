@@ -1,9 +1,9 @@
 namespace encode
 
 @derive(Copy,Eq)
-pub enum PictureCodec { None, Copy, Avc, Device }
+pub enum PictureCodec { None, Copy, Avc, Device, Vp8 }
 @derive(Copy,Eq)
-pub enum SoundCodec { Copy, Aac }
+pub enum SoundCodec { Copy, Aac, Opus }
 
 @derive(Copy)
 pub struct Conversion {
@@ -30,6 +30,7 @@ pub struct Progressive {
     priv voice: Option<SoundWriter> = .None
     priv scale: Scaler = Scaler {}
     priv encoder: Option<H264> = .None
+    priv vp8: Option<Vp8> = .None
     priv frame: u64 = 0
     priv time: f64 = 0.0
     priv last_flush: f64 = 0.0
@@ -44,6 +45,7 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
     -> Progressive needs { std.tasks.Tasks } fails { player.Error } {
     if !(settings.start >= 0.0 && settings.start <= 604800.0) || settings.index > 1024 ||
         (settings.start > 0.0 && (settings.audio == .Copy || settings.video == .Copy)) { fail .Malformed }
+    if settings.video != .None && (settings.video == .Vp8) != (settings.audio == .Opus) { fail .Unsupported }
     let movie = player.Movie.window(size,settings.start)
     let reader = Reader { size,limit:256*1024*1024,ahead:65536 }
     reader.index(mut movie,load,cancelled)?
@@ -62,11 +64,11 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
         if settings.audio == .Copy { pass_audio = audio_copy(movie.tracks[i],i,mut sound)? }
         else {
             select.audio = settings.index+1
-            sound = stream.Mp4Track { rate:48000,channels:2,config:AAC_CONFIG.to_vec() }
-            voice = .Some(sound_writer(settings.start)?)
+            if settings.audio == .Aac { sound = stream.Mp4Track { rate:48000,channels:2,config:AAC_CONFIG.to_vec() } }
+            voice = .Some(sound_writer(settings.start,settings.audio)?)
         }
     }
-    if !select.video && !pass_video.active && sound.rate == 0 { fail .Unsupported }
+    if !select.video && !pass_video.active && !pass_audio.active && select.audio == 0 { fail .Unsupported }
     let src = indexed_source(move reader,move movie,select)?
     Progressive { src,settings,pass_video,pass_audio,image,sound,voice }
 }
@@ -99,13 +101,26 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
-        let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
-        p.format.bitrate = std.num.clamp(density/6,500000u64,50000000u64)
+        if p.settings.video == .Vp8 { p.vp8 = .Some(Vp8.new(p.format,p.settings.threads)?) }
+        else {
+            let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
+            p.format.bitrate = std.num.clamp(density/6,500000u64,50000000u64)
+        }
         if p.settings.video == .Avc { p.encoder = .Some(H264.new(p.format,p.settings.threads)?) }
     }
-    let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled)?
+    // VP8 decoders can enforce the bitstream's BT.601 matrix even when WebM says otherwise.
+    let _ = p.scale.frame(mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
     p.src.recycle(mut item.frame)
     p.pts = pts
+    if p.settings.video == .Vp8 {
+        let .Some(encoder) = std.mem.replace(mut p.vp8,.None) else { fail .Video }
+        let packet = encoder.picture(p.scale.pixels(),cancelled)?
+        p.vp8 = .Some(move encoder)
+        let duration = std.num.max(1u64,(90000*p.format.divisor+p.format.rate/2)/p.format.rate)
+        p.video.push(packet.view_of(),pts,pts,duration,p.frame%p.format.gop == 0) ?? { fail .Limit }
+        p.frame += 1
+        return
+    }
     p.waiting = true
     if p.settings.video == .Device { return }
     let .Some(encoder) = std.mem.replace(mut p.encoder,.None) else { fail .Video }
@@ -115,13 +130,15 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
 }
 
 priv fn initialization(mut p: Progressive) -> Output fails { player.Error } {
-    let bytes = stream.mp4_header(p.image,p.sound) ?? { fail .Unsupported }
+    let bytes = if p.settings.audio == .Opus { webm_header(p.format,p.src.audio,p.src.duration-p.settings.start)? }
+        else { stream.mp4_header(p.image,p.sound) ?? { fail .Unsupported } }
     p.sequence = 1
     .Chunk { bytes:move bytes }
 }
 
 priv fn flush_progressive(mut p: Progressive) -> Output fails { player.Error } {
-    let bytes = stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,p.audio) ?? { fail .Malformed }
+    let bytes = if p.settings.audio == .Opus { webm_piece(p.src.video,p.video,p.audio)? }
+        else { stream.mp4_piece(p.sequence,!p.image.config.is_empty(),p.video,p.audio) ?? { fail .Malformed } }
     p.video.clear()
     p.audio.clear()
     p.last_flush = p.time

@@ -85,7 +85,7 @@ priv fn vorbis_setup(mut d: Vorbis, setup: [u8]) fails { Error } {
     if !low_bit(mut b)? { fail .Malformed }
 }
 
-priv fn vorbis_window(size: u64) -> Vec<f64> {
+pub fn vorbis_window(size: u64) -> Vec<f64> {
     let window = sine_window(size)
     for x in mut window { x = (0.5*PI*x*x).sin() }
     window

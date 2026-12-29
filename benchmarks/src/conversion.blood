@@ -6,6 +6,7 @@ priv fn measure_conversion(clip: str, mode: str)
     let settings = match mode {
         "copy" => encode.Conversion { video:.Copy,audio:.Copy },
         "h264" => encode.Conversion { video:.Avc,audio:.Aac },
+        "vp8" => encode.Conversion { video:.Vp8,audio:.Opus },
         _ => fail wire.bad("Unknown conversion")
     }
     let started = std.sys.Clock.now()
@@ -28,5 +29,6 @@ priv fn measure_conversion(clip: str, mode: str)
         }
     }
     let elapsed = std.sys.Clock.now()-started
-    record("blood-$mode.mp4",clip,Measurement { bytes:move out,first_ns:first,total_ns:elapsed },true)?
+    let ext = if mode == "vp8" { "webm" } else { "mp4" }
+    record("blood-$mode.$ext",clip,Measurement { bytes:move out,first_ns:first,total_ns:elapsed },true)?
 }

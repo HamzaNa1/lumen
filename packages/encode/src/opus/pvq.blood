@@ -1,0 +1,148 @@
+namespace encode
+
+priv fn celt_power(x: [f64]) -> f64 {
+    let v = 0.0
+    for sample in x { v += sample*sample }
+    v
+}
+
+priv fn quantize_pulses(mut r: OpusWriter, x: [f64], count: u64) fails { player.Error } {
+    if count > 128 || x.is_empty() || x.len() > 176 { fail .Audio }
+    if count == 0 { return }
+    let y = [0i32;176]
+    let norm = 0.0
+    for v in x { norm += v.abs() }
+    let scale = if norm > 1e-20 { (count-1).to_f64()/norm } else { 0.0 }
+    let xy = 0.0
+    let yy = 0.0
+    let available = count
+    for i in 0u64..x.len() {
+        let q = std.num.min(available,(x[i].abs()*scale).to_u64())
+        y[i] = q.to_i32()
+        available -= q
+        xy += q.to_f64()*x[i].abs()
+        yy += (q*q).to_f64()
+    }
+    // Place the remaining pulses where they maximize the normalized dot product.
+    for _ in 0u64..available {
+        let num = -1.0
+        let den = 1.0
+        let best = 0u64
+        for i in 0u64..x.len() {
+            let sum = xy+x[i].abs()
+            let cost = yy+2.0*y[i].to_f64()+1.0
+            if sum*sum*den > num*cost { num = sum*sum; den = cost; best = i }
+        }
+        xy += x[best].abs()
+        yy = den
+        y[best] += 1
+    }
+    for i in 0u64..x.len() { if x[i] < 0.0 { y[i] = -y[i] } }
+    let (index,total) = player.pulse_index(y[..x.len()],count)?
+    opus_integer(mut r,index,total)
+}
+
+priv fn encode_theta(mut r: OpusWriter, one: [f64], two: [f64], steps: i64, blocks: u64, stereo: bool) -> i64 {
+    let energy = celt_power(one)
+    let side = celt_power(two)
+    let angle = if energy+side > 1e-30 { side.sqrt().atan2(energy.sqrt()) } else { 0.0 }
+    let value = std.num.clamp((angle*(2.0/3.141592653589793)*steps.to_f64()).round().to_i64(),0,steps)
+    let mid = steps/2
+    if stereo {
+        let lo = if value <= mid { 3*value } else { value+2*(mid+1) }
+        opus_code(mut r,lo,lo+(if value <= mid { 3 } else { 1 }),3*(mid+1)+mid)
+    } else if blocks > 1 { opus_integer(mut r,value,steps+1) }
+    else {
+        let total = (mid+1)*(mid+1)
+        let width = 1+std.num.min(value,steps-value)
+        let lo = if value <= mid { value*(value+1)/2 } else { total-width*(width+1)/2 }
+        opus_code(mut r,lo,lo+width,total)
+    }
+    value*16384/steps
+}
+
+@derive(Copy)
+priv struct Pvq {
+    band: u64
+    lm: i64
+    blocks: u64
+    bits: i64
+}
+
+priv fn split_pvq(mut r: OpusWriter, first: [f64], second: [f64], p: Pvq, stereo: bool, mut left: i64)
+    fails { player.Error } {
+    let before = opus_used(r)
+    let lm = if stereo { p.lm } else { p.lm-1 }
+    let n = first.len().to_i64()
+    let steps = player.angle_steps(n,p.bits,player.O_LOG_WIDTH[p.band]+lm*8,false)
+    let theta = 0i64
+    if steps > 1 { theta = encode_theta(mut r,first,second,steps,p.blocks,stereo) }
+    else if stereo && p.bits > 16 && left > 16 { opus_bit(mut r,false,2) }
+    let cost = opus_used(r)-before
+    left -= cost
+    let budget = std.num.max(0i64,p.bits-cost)
+    let (_,_,delta) = player.angle_split(n,theta)
+    if !stereo && p.blocks > 1 && theta != 0 && theta != 16384 {
+        if theta > 8192 { delta -= delta>>(4-lm) }
+        else { delta = std.num.min(0i64,delta+((n<<3)>>(5-lm))) }
+    }
+    let blocks = if stereo { p.blocks } else { (p.blocks+1)/2 }
+    let a = Pvq { band:p.band,lm,blocks,bits:std.num.clamp((budget-delta)/2,0,budget) }
+    let b = Pvq { band:p.band,lm,blocks,bits:budget-a.bits }
+    let prior = left
+    if a.bits >= b.bits {
+        encode_pvq(mut r,first,a,mut left)?
+        if theta != 0 { b.bits += std.num.max(0i64,a.bits+left-prior-24) }
+        encode_pvq(mut r,second,b,mut left)?
+    } else {
+        encode_pvq(mut r,second,b,mut left)?
+        if theta != 16384 { a.bits += std.num.max(0i64,b.bits+left-prior-24) }
+        encode_pvq(mut r,first,a,mut left)?
+    }
+}
+
+priv fn encode_pvq(mut r: OpusWriter, x: [f64], p: Pvq, mut left: i64) fails { player.Error } {
+    let index = player.O_PULSE_INDEX[21*(p.lm+1).to_u64()+p.band]
+    if index < 0 { fail .Audio }
+    let base = index.to_u64()
+    let max = player.O_PULSE_COST[base+player.O_PULSE_COST[base].to_u64()]
+    if p.lm > -1 && x.len() > 2 && p.bits > max+12 {
+        let n = x.len()/2
+        split_pvq(mut r,x[..n],x[n..],p,false,mut left)?
+    } else {
+        let (pulses,cost) = player.pulse_count(base,p.bits,left)
+        left -= cost
+        quantize_pulses(mut r,x,pulses)?
+    }
+}
+
+priv fn celt_shapes(mut r: OpusWriter, spec: [[f64;960];2], f: player.CeltFrame) fails { player.Error } {
+    let balance = f.balance
+    let total = f.budget*8-if f.anti {8i64} else {0i64}
+    let blocks = if f.short {8u64} else {1u64}
+    for i in 0u64..21 {
+        let offset = player.O_BANDS[i].to_u64()*8
+        let n = player.O_BANDS[i+1].to_u64()*8-offset
+        let used = opus_used(r)
+        if i != 0 { balance -= used }
+        let left = total-used-1
+        let extra = balance/std.num.min(3u64,21-i).to_i64()
+        let bits = std.num.max(0i64,std.num.min(16383i64,std.num.min(left+1,f.shape[i]+extra)))
+        balance += f.shape[i]+used
+        let p = Pvq { band:i,lm:3,blocks,bits }
+        let a = [0.0f64;176]
+        let b = [0.0f64;176]
+        for j in 0u64..n {
+            let k = offset+(j%blocks)*(n/blocks)+j/blocks
+            let l = spec[0][offset+j]
+            let h = spec[1][offset+j]
+            a[k-offset] = if f.dual { l } else { l+h }
+            b[k-offset] = if f.dual { h } else { h-l }
+        }
+        if f.dual {
+            p.bits >>= 1
+            encode_pvq(mut r,a[..n],p,mut left)?
+            encode_pvq(mut r,b[..n],p,mut left)?
+        } else { split_pvq(mut r,a[..n],b[..n],p,true,mut left)? }
+    }
+}
