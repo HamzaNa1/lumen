@@ -46,7 +46,7 @@ priv fn a1_global_mv(h: A1Header, a: A1Block, ref: u64) -> MotionVector {
 @inline
 priv fn a1_add_pair(mut s: A1Stack, pair: [MotionVector;2], weight: u64) {
     for k in 0u64..s.count {
-        if s.vectors[k] == pair {
+        if s.vectors[k][0] == pair[0] && s.vectors[k][1] == pair[1] {
             s.weight[k] += weight
             return
         }
@@ -68,7 +68,7 @@ priv fn a1_candidate(h: A1Header, a: A1Block, mut s: A1Stack, c: A1Cell, weight:
         let global = big && (c.y == 16 || c.y == 24) && h.gm[r[0].to_u64()].kind > 1
         pair[0] = if global { s.global[0] } else { a1_low(h,c.mv[a1_num(c.refs[0] != r[0])]) }
     } else {
-        if c.refs != r { return false }
+        if c.refs[0] != r[0] || c.refs[1] != r[1] { return false }
         for i in 0u64..2 {
             let global = c.y == 24 && h.gm[r[i].to_u64()].kind > 1
             pair[i] = if global { s.global[i] } else { a1_low(h,c.mv[i]) }

@@ -152,14 +152,7 @@ priv fn a1_motion_field(d: Av1, h: A1Header, mut t: A1Tile) {
     }
 }
 
-priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x: u64, y: u64) {
-    if x < t.left || y < t.top || x >= t.right || y >= t.bottom { return }
-    let h = f.pic.h
-    let stride = (t.right+1)/2-t.left/2
-    let bits = t.projected[(y/2-t.top/2)*stride+x/2-t.left/2]
-    let first = a.x == x && a.y == y
-    if first { s.zero = 1 }
-    if bits == 0 { return }
+priv fn a1_temporal_pair(h: A1Header, a: A1Block, mut s: A1Stack, bits: u32, first: bool, weight: u64) {
     let source = a1_unpack_field(bits)
     let pair = [MotionVector {};2]
     let close = true
@@ -172,19 +165,47 @@ priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x:
         pair[i] = v
     }
     if first && close { s.zero = 0 }
-    a1_add_pair(mut s,pair,2)
+    a1_add_pair(mut s,pair,weight)
 }
 
+priv fn a1_temporal_sample(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack, x: u64, y: u64) {
+    if x < t.left || y < t.top || x >= t.right || y >= t.bottom { return }
+    let stride = (t.right+1)/2-t.left/2
+    let bits = t.projected[(y/2-t.top/2)*stride+x/2-t.left/2]
+    if bits != 0 { a1_temporal_pair(f.pic.h,a,mut s,bits,false,2) }
+}
+
+@overflow(wrap)
 priv fn a1_temporal(f: A1Frame, t: A1Tile, a: A1Block, mut s: A1Stack) {
-    let y = 0u64
-    while y < std.num.min(16u64,a.h) {
-        let x = 0u64
-        while x < std.num.min(16u64,a.w) {
-            a1_temporal_sample(f,t,a,mut s,a.x+x,a.y+y)
-            x += if a.w >= 16 { 4u64 } else { 2u64 }
+    let stride = (t.right+1)/2-t.left/2
+    let right = std.num.min(t.right,a.x+std.num.min(16u64,a.w))
+    let bottom = std.num.min(t.bottom,a.y+std.num.min(16u64,a.h))
+    let step = if a.w >= 16 { 4u64 } else { 2u64 }
+    let y = a.y
+    let last = 0u32
+    let first = false
+    let weight = 0u64
+    // Missing samples contribute no weight. Only the top-left sample can clear the zero context.
+    s.zero = 1
+    while y < bottom {
+        let row = (y/2-t.top/2)*stride
+        let x = a.x
+        while x < right {
+            let bits = t.projected[row+x/2-t.left/2]
+            if bits != 0 {
+                if bits != last {
+                    if last != 0 { a1_temporal_pair(f.pic.h,a,mut s,last,first,weight) }
+                    last = bits
+                    first = x == a.x && y == a.y
+                    weight = 0
+                }
+                weight += 2
+            }
+            x += step
         }
         y += if a.h >= 16 { 4u64 } else { 2u64 }
     }
+    if last != 0 { a1_temporal_pair(f.pic.h,a,mut s,last,first,weight) }
     if a.w >= 2 && a.h >= 2 && a.w < 16 && a.h < 16 {
         let x = a.x+a.w
         let end = a.y+a.h

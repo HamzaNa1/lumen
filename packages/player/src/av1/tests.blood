@@ -203,6 +203,23 @@ test "AV1 temporal fields preserve signed motion and reject unusable reference d
         assert a1_unpack_field(tile.projected[0]).mv.x == -128
         assert tile.projected[1] == 31 && tile.projected[2] == 0
         assert tile.projected[17*9-1] == 31
+
+        let frame = A1Frame { pic: A1Picture { h, grain: A1Grain {} } }
+        let block = A1Block { x: 16, y: 16, w: 8, h: 8, size: 9, has_uv: true, tile_left: 16, tile_top: 16,
+            top: false, left: false, cell: A1Cell { refs: [1,0] } }
+        let moving = tile.projected[0]
+        tile.projected = Vec.filled(17*9,0u32)
+        for i in [1u64,3,17,3*17+4] { tile.projected[i] = 31 }
+        for i in [18u64,19] { tile.projected[i] = moving }
+        let stack = A1Stack {}
+        a1_temporal(frame,tile,block,mut stack)
+        assert stack.zero == 1 && stack.count == 2
+        assert stack.vectors[0][0] == zero && stack.weight[0] == 8
+        assert stack.vectors[1][0].x != 0 && stack.weight[1] == 4
+        tile.projected[0] = 31
+        stack = A1Stack {}
+        a1_temporal(frame,tile,block,mut stack)
+        assert stack.zero == 0 && stack.weight[0] == 10
     }
 }
 
