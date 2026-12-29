@@ -32,3 +32,27 @@ test "the browser decodes the final audio and video segments when the sound last
         }
     }
 }
+
+test "MXF and RealMedia probes skip payloads after reading the stream headers" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        for ext in ["mxf","rm"] {
+            let video = if ext == "mxf" { "mpeg2video" } else { "rv20" }
+            let audio = if ext == "mxf" { "pcm_s24le" } else { "ac3" }
+            let path = "$home/media.$ext"
+            let cmd = std.sys.argv_command(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=352x288:r=25",
+                "-f","lavfi","-i","sine=sample_rate=48000","-t","2","-c:v",video.clone(),"-c:a",audio.clone(),"-ac","2",path.clone()])
+            cmd.timeout_ns = 15000000000
+            assert std.sys.Process.run_status(cmd)?.status == .Code(0)
+            let info = probe_source(path,|| false,98304)?
+            assert info.read < std.sys.Fs.stat(path)?.len
+            assert info.duration >= 2000 && info.duration < 2040
+            assert info.streams.len() == 2 && info.streams[0].codec == video && info.streams[1].codec == audio
+            assert info.streams[0].width == 352 && info.streams[0].height == 288
+            assert info.streams[1].channels == 2 && info.streams[1].rate == 48000
+            assert (try probe_source(path,|| false,16)).is_err()
+        }
+    }
+}

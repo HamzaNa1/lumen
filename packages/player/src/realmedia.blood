@@ -1,0 +1,77 @@
+namespace player
+
+priv fn real_audio(mut t: Track, desc: [u8]) fails { Error } {
+    if desc.len() < 6 { fail .Truncated }
+    let version = std.bytes.load_u16_be(desc,4)
+    if version == 3 {
+        t.rate = 8000
+        t.channels = 1
+        t.codec = "ra_144"
+        return
+    }
+    if version != 4 && version != 5 { fail .Unsupported }
+    let at = if version == 4 { 48u64 } else { 54u64 }
+    if desc.len() < at+16 { fail .Truncated }
+    t.rate = std.bytes.load_u16_be(desc,at).to_u64()
+    t.channels = std.bytes.load_u16_be(desc,at+6).to_u64()
+    let pos = at+12
+    if version == 4 {
+        pos = at+10+desc[at+8].to_u64()
+        if pos+4 > desc.len() || desc[pos-1] != 4 { fail .Malformed }
+    }
+    t.codec = match label(desc[pos..pos+4]) {
+        "dnet" => "ac-3", "raac" | "racp" => "mp4a", "atrc" => "atrac3", "28_8" => "ra_288",
+        "cook" => "cook", "sipr" => "sipr", "ralf" => "ralf", "lpcJ" => "ra_144",
+        _ => fail .Unsupported
+    }
+    if t.rate == 0 || t.channels == 0 || t.channels > 64 { fail .Malformed }
+}
+
+priv fn real_stream(mut m: Movie, data: [u8]) fails { Error } {
+    if data.len() < 46 || std.bytes.load_u16_be(data,8) != 0 { fail .Malformed }
+    if m.tracks.len() >= 128 { fail .Limit }
+    let id = std.bytes.load_u16_be(data,10).to_u64()
+    let pos = 41+data[40].to_u64()
+    if pos >= data.len() { fail .Truncated }
+    pos += 1+data[pos].to_u64()
+    if pos+4 > data.len() { fail .Truncated }
+    let size = std.bytes.load_u32_be(data,pos).to_u64()
+    pos += 4
+    if size > data.len()-pos { fail .Truncated }
+    let desc = data[pos..pos+size]
+    let t = Track { kind:.Video,id,codec:"" }
+    if size >= 26 && desc[4..8] == b"VIDO" {
+        let name = label(desc[8..12])
+        if name != "RV10" && name != "RV20" && name != "RV30" && name != "RV40" { fail .Unsupported }
+        t.metadata.video.tag = name.clone()
+        t.codec = std.text.ascii_lower_str(name)
+        t.width = std.bytes.load_u16_be(desc,12).to_u64()
+        t.height = std.bytes.load_u16_be(desc,14).to_u64()
+        if t.width == 0 || t.height == 0 { fail .Malformed }
+        t.metadata.video.fps = std.bytes.load_u32_be(desc,22).to_f64()/65536.0
+    } else if size >= 4 && desc[..4] == b".ra\xfd" {
+        t.kind = .Audio
+        real_audio(mut t,desc)?
+    } else { return }
+    t.metadata.bitrate = std.bytes.load_u32_be(data,16).to_u64()
+    m.duration = std.num.max(m.duration,std.bytes.load_u32_be(data,36).to_f64()/1000.0)
+    m.tracks.push(move t)
+}
+
+priv fn real_header(mut m: Movie, data: [u8]) -> bool fails { Error } {
+    if !m.headers || m.subtitle >= 0 { fail .Unsupported }
+    if m.boxes > 1024 || m.offset > 8388608 { fail .Limit }
+    let name = data[..4]
+    let size = std.bytes.load_u32_be(data,4).to_u64()
+    if name == b"DATA" { return true }
+    if size < 10 || size > m.size-m.offset { fail .Malformed }
+    if name == b"PROP" || name == b"MDPR" {
+        if size > 1048576 { fail .Limit }
+        if size > data.len() { m.needed = size; return false }
+        if name == b"MDPR" { real_stream(mut m,data[..size])? }
+        else if size >= 34 { m.duration = std.bytes.load_u32_be(data,30).to_f64()/1000.0 }
+    }
+    m.needed = 8
+    m.offset += size
+    false
+}

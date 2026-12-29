@@ -54,7 +54,7 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, Visual, MpegVideo, Program, Transport }
+priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, Visual, MpegVideo, Program, Transport, RealMedia, Mxf }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
@@ -63,6 +63,8 @@ priv fn identify(data: [u8]) -> Container {
     if code == 0x3026b275 { return .Asf }
     if code == 0x464c5601 { return .Flash }
     if code == tag("fLaC") { return .FlacFile }
+    if code == tag(".RMF") { return .RealMedia }
+    if code == 0x060e2b34 { return .Mxf }
     if code == tag("MAC ") || code == tag("MACF") { return .Monkey }
     if code == 0x000001b0 || code&0xfffffff0 == 0x00000120 { return .Visual }
     if code == 0x000001b3 { return .MpegVideo }
@@ -101,6 +103,7 @@ pub struct Movie {
     priv caf: Caf = Caf {}
     priv sound: SoundFile = SoundFile {}
     priv mkv: Matroska = Matroska {}
+    priv sequences: Vec<MxfSequence> = []
     priv buffered: f64 = 0.0
     priv jumped: bool = false
     priv target: f64 = -1.0
@@ -143,6 +146,8 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .Monkey => ape_file(mut movie,data)?
         .Mp4 => mp4_box(mut movie,data)?
         .Matroska => matroska_feed(mut movie,data)?
+        .RealMedia => real_header(mut movie,data)?
+        .Mxf => mxf_header(mut movie,data)?
         .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
         .Unknown => fail .Unsupported
     }

@@ -80,7 +80,7 @@ priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
         "mp1v" | "mp2v" => {
             let s = v2_open(t.config)?.seq
             if s.width == 0 { return }
-            v.profile = match s.profile { 1 => "High", 4 => "Main", 5 => "Simple", _ => "" }
+            v.profile = match s.profile { 1 => "High", 4 => "Main", 5 => "Simple", 8 => "4:2:2", _ => "" }
             v.level = s.level
             v.interlaced = v.interlaced || !s.progressive
             v.aspect = v2_aspect(s)
