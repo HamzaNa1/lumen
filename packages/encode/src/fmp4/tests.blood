@@ -16,7 +16,7 @@ priv fn convert_fixture(data: [u8], settings: Conversion) -> std.bytes.Bytes nee
 
 test "progressive MP4 retains B-frame composition, audio time bases and independent copy choices" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["motion.mp4","motion.m2ts"] {
+        for name in ["motion.mp4","motion.m2ts","motion.flv"] {
             let input = std.sys.Fs.read("tests/fixtures/$name")?
             let original = player.index(input)?
             for (video,audio) in [(PictureCodec.Copy,SoundCodec.Copy),(.Copy,.Aac),(.Avc,.Copy),(.Avc,.Aac)] {
@@ -31,7 +31,8 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
                     assert (t.samples[i].pts-source.samples[expected].pts).abs() < 0.00002
                 }
                 let s = movie.tracks[1]
-                assert s.kind == .Audio && s.samples.len() >= 46 && s.samples.len() <= 48
+                let expected = (original.duration*s.rate.to_f64()/1024.0).round().to_i64()
+                assert s.kind == .Audio && (s.samples.len().to_i64()-expected).abs() <= 1
                 if audio == .Copy { assert s.rate == original.tracks[1].rate }
                 else { assert s.rate == 48000 && s.channels == 2 }
             }
