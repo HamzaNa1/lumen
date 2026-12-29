@@ -134,6 +134,26 @@ priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
     }
 }
 
+// Adjacent pairs form four independent six-tap sums at even (or odd) column offsets.
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal4(row: [i16], x: u64) -> simd<i32,4> {
+    let a = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x),std.simd.i16x8.from_array([1i16,-5,1,-5,1,-5,1,-5]))
+    let b = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x+2),std.simd.i16x8.splat(20))
+    let c = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x+4),std.simd.i16x8.from_array([-5i16,1,-5,1,-5,1,-5,1]))
+    (a+b+c+std.simd.i32x4.splat(128*1024+512))>>std.simd.i32x4.splat(10)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal8(row: [i16], x: u64) -> simd<i16,8> {
+    let a = std.simd.i32x4.to_array(avc_diagonal4(row,x-2))
+    let b = std.simd.i32x4.to_array(avc_diagonal4(row,x-1))
+    let v = std.simd.i16x8.from_array([a[0].to_i16(),b[0].to_i16(),a[1].to_i16(),b[1].to_i16(),
+        a[2].to_i16(),b[2].to_i16(),a[3].to_i16(),b[3].to_i16()])
+    std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(v,std.simd.i16x8.splat(255)))
+}
+
 // Filtering a whole plane lets each row reuse the vertical tap sums for all three half-pixel positions.
 @overflow(wrap)
 pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
@@ -143,15 +163,14 @@ pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
     let end = std.num.min(row+tile.len()/(w*3),h-3)
     if top >= end { return }
     let mid = std.simd.i16x8.splat(128)
-    let high = Vec.filled(w,0i16)
-    let low = Vec.filled(w,0i16)
+    let vertical = Vec.filled(w,0i16)
     for y in top..end {
         let start = (y-row)*w*3
         let x = 0u64
         loop {
             let v = avc_taps(src,y*w+x,w,mid)
             std.simd.i16x8.store_slice(avc_half(v,mid),mut tile,start+w+x)
-            avc_split(v,mut high,mut low,x)
+            std.simd.i16x8.store_slice(v,mut vertical,x)
             if x+8 == w { break }
             x = std.num.min(w-8,x+8)
         }
@@ -159,7 +178,7 @@ pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
         loop {
             let hor = avc_taps(src,y*w+x,1,mid)
             std.simd.i16x8.store_slice(avc_half(hor,mid),mut tile,start+x)
-            std.simd.i16x8.store_slice(avc_cross(high,low,x,1,mid),mut tile,start+2*w+x)
+            std.simd.i16x8.store_slice(avc_diagonal8(vertical,x),mut tile,start+2*w+x)
             if x+11 == w { break }
             x = std.num.min(w-11,x+8)
         }

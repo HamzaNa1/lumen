@@ -115,6 +115,12 @@ priv struct Search {
     score: u64 = 100000000
 }
 
+@inline(always)
+priv fn half_cached(ref: Reference, x: i64, y: i64, w: u64, h: u64) -> bool {
+    !ref.half.is_empty() && x >= 2 && y >= 2 &&
+        x+w.to_i64()+4 <= ref.width.to_i64() && y+h.to_i64()+4 <= ref.height.to_i64()
+}
+
 @inline
 @overflow(wrap)
 priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
@@ -127,8 +133,7 @@ priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     if cost >= s.score { return }
     if (dx|dy)&3 == 0 {
         cost += block_sad(s.src,s.ref.data,y.to_u64()*s.ref.width+x.to_u64(),s.ref.width,s.w,s.h)
-    } else if !s.ref.half.is_empty() && x >= 2 && y >= 2 &&
-            x+s.w.to_i64()+4 <= s.ref.width.to_i64() && y+s.h.to_i64()+4 <= s.ref.height.to_i64() {
+    } else if half_cached(s.ref,x,y,s.w,s.h) {
         cost += subpel_sad(s,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64())
     } else {
         let pred = [0i16;256]
@@ -226,6 +231,8 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
         let px = (part%2)*8
         let py = (part/2)*8
         let v = mb.motion[part]
+        let sx = (x+px).to_i64()+(v.x.to_i64()>>2)
+        let sy = (y+py).to_i64()+(v.y.to_i64()>>2)
         for plane in 0u64..3 {
             let factor = if plane == 0 { 1u64 } else { 2u64 }
             let origin = if plane == 0 { 0u64 } else { size+(plane-1)*size/4 }
@@ -234,6 +241,22 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
             let cols = w/factor
             let rows = h/factor
             let pos = start+py/factor*pitch+px/factor
+            if plane == 0 && (v.x|v.y)&3 != 0 && half_cached(ref,sx,sy,w,h) {
+                let samples = avc_positions(ref,sx.to_u64(),sy.to_u64(),(v.x&3).to_u64(),(v.y&3).to_u64())
+                for j in 0u64..h {
+                    for col in 0u64..w/8 {
+                        let at = samples.start+j*ref.width*3+col*8
+                        let pred = std.simd.i16x8.load_slice(ref.half,at)
+                        if samples.pitch != 0 {
+                            let other = if samples.pitch == ref.width { ref.data } else { ref.half }
+                            let b = std.simd.i16x8.load_slice(other,samples.other+j*samples.pitch+col*8)
+                            pred = (pred+b+std.simd.i16x8.splat(1))>>std.simd.i16x8.splat(1)
+                        }
+                        std.simd.i16x8.store_slice(pred,mut prediction,pos+j*16+col*8)
+                    }
+                }
+                continue
+            }
             if cols == pitch {
                 player.avc_inter_block(ref.data[origin..],ref.width/factor,ref.height/factor,
                     (x+px)/factor,(y+py)/factor,cols,rows,v.x,v.y,plane != 0,mut prediction[pos..pos+pitch*rows])
@@ -273,33 +296,48 @@ priv fn averaged_sad(src: [i16], a: [i16], at: u64, pitch: u64, b: [i16], start:
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
 
+@derive(Copy)
+priv struct AvcPositions {
+    start: u64
+    other: u64 = 0
+    pitch: u64 = 0
+}
+
+@inline(always)
 @overflow(wrap)
-priv fn subpel_sad(s: Search, x: u64, y: u64, fx: u64, fy: u64) -> u64 {
-    let w = s.ref.width
+priv fn avc_positions(ref: Reference, x: u64, y: u64, fx: u64, fy: u64) -> AvcPositions {
+    let w = ref.width
     let stride = w*3
-    let half = s.ref.half
     let a = y*stride+x
     if (fx|fy)&1 == 0 {
-        let offset = a+((fx>>1)+fy-1)*w
-        return block_sad(s.src,half,offset,stride,s.w,s.h)
+        return AvcPositions { start:a+((fx>>1)+fy-1)*w }
     }
     let dx = set(fx == 3)
     let dy = set(fy == 3)
     if fx == 0 || fy == 0 {
-        return averaged_sad(s.src,s.ref.data,(y+dy)*w+x+dx,w,half,a+set(fx == 0)*w,stride,s.w,s.h)
+        return AvcPositions { start:a+set(fx == 0)*w,other:(y+dy)*w+x+dx,pitch:w }
     }
     if fx == 2 || fy == 2 {
         let other = if fx == 2 { a+dy*stride } else { a+w+dx }
-        return averaged_sad(s.src,half,other,stride,half,a+2*w,stride,s.w,s.h)
+        return AvcPositions { start:a+2*w,other,pitch:stride }
     }
-    averaged_sad(s.src,half,a+dy*stride,stride,half,a+dx+w,stride,s.w,s.h)
+    AvcPositions { start:a+dx+w,other:a+dy*stride,pitch:stride }
+}
+
+@overflow(wrap)
+priv fn subpel_sad(s: Search, x: u64, y: u64, fx: u64, fy: u64) -> u64 {
+    let samples = avc_positions(s.ref,x,y,fx,fy)
+    let stride = s.ref.width*3
+    if samples.pitch == 0 { return block_sad(s.src,s.ref.half,samples.start,stride,s.w,s.h) }
+    let other = if samples.pitch == s.ref.width { s.ref.data } else { s.ref.half }
+    averaged_sad(s.src,other,samples.other,samples.pitch,s.ref.half,samples.start,stride,s.w,s.h)
 }
 
 test "cached AVC half samples give the decoder's prediction for every quarter-pixel phase" {
     provide { std.tasks.PoolTasks } {
         let w = 96u64
         let h = 64u64
-        let data = Vec.filled(w*h,0i16)
+        let data = Vec.filled(w*h*3/2,0i16)
         let half = Vec.filled(3*w*h,0i16)
         for i in 0u64..data.len() { data[i] = ((3*i*i+71*i+i/17)&255).to_i16() }
         half_samples(data,w,h,3,mut half)
@@ -314,6 +352,16 @@ test "cached AVC half samples give the decoder's prediction for every quarter-pi
                         let expected = [0i16;256]
                         player.avc_inter_block(data,w,h,x,y,width,height,fx.to_i16(),fy.to_i16(),false,mut expected)
                         assert subpel_sad(s,x,y,fx,fy) == block_sad(s.src,expected,0,width,width,height)
+                        if x+16 <= w && y+16 <= h {
+                            let kind = if width == 16 { if height == 16 { P16 } else { P16X8 } }
+                                else if height == 16 { P8X16 } else { P8 }
+                            let mv = Vector { x:fx.to_i16(),y:fy.to_i16() }
+                            let pixels = [0i16;384]
+                            compensate(ref,x,y,Coded { kind,motion:[mv;4] },mut pixels)
+                            for j in 0u64..height {
+                                for i in 0u64..width { assert pixels[16*j+i] == expected[width*j+i] }
+                            }
+                        }
                     }
                 }
             }
