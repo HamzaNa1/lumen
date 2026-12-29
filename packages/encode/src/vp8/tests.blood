@@ -30,16 +30,16 @@ test "VP8 predicted planes pass the quantizer bound only when every transform va
             for i in 0u64..384 {
                 pixels[i] = if (i/4+q)%3 == 0 { 128-error } else { 128+error }
             }
-            for plane in 0u64..2 {
-                let start = plane*256
-                let end = if plane == 0 { 256u64 } else { 320u64 }
-                if vp_plane_clear(pixels[start..end],pred[start..end],plane == 0,steps) {
-                    let tokens = VpTokens {}
-                    let dst = [0u8;384]
-                    vp_code_plane(pixels,pred,mut dst,position,plane,steps,mut tokens)
-                    assert tokens.mask == 0
-                }
+            let full = VpTokens {}
+            let fast = VpTokens {}
+            let expected = [0u8;384]
+            let actual = [128u8;384]
+            for plane in 0u64..3 {
+                vp_code_plane(pixels,pred,mut expected,position,plane,steps,mut full)
+                vp_code_plane(pixels,pred,mut actual,position,plane,steps,mut fast,true)
             }
+            assert full.mask == fast.mask && full.end == fast.end
+            assert actual == expected
         }
     }
 }
