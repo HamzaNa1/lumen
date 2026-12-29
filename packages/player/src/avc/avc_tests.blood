@@ -221,6 +221,39 @@ test "AVC plane prediction matches the wide path for gradients, clipping and chr
     }
 }
 
+test "AVC SIMD filtering across both edge directions agrees with the scalar line filter" {
+    let stride = 24u64
+    for depth in [8i64,10,12] {
+        let unit = 1i16<<(depth-8).to_i16()
+        for chroma in [true,false] {
+            let n = if chroma { 2u64 } else { 4u64 }
+            for vertical in [true,false] {
+                let d = if vertical { 1u64 } else { stride }
+                let along = if vertical { stride } else { 1u64 }
+                for bs in [[4u8;4],[0u8,1,2,3],[3u8,0,2,0],[1u8;4]] {
+                    for index in 0u64..36 {
+                        let limit = AvcLimit { alpha:index,beta:BETA[index]<<(depth-8) }
+                        let a = [0i16;384]
+                        for k in 0u64..4*n {
+                            for j in 0u64..8 {
+                                let v = 50+((k*17+j*7+index*3)%(3+k*2))+if j > 3 { k } else { 0u64 }
+                                a[k*along+j*d] = v.to_i16()*unit
+                            }
+                        }
+                        let b = a
+                        for k in 0u64..4*n {
+                            let strength = bs[k/n].to_u64()
+                            if strength > 0 { filter_line(mut a,4*d+k*along,d,index,limit.beta,strength,chroma,depth) }
+                        }
+                        avc_filter_edge(mut b,4*d,d,along,n,limit,bs,chroma,depth)
+                        assert a == b
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
     let data: [u8;1] = [0]
     let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }

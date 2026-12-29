@@ -298,14 +298,32 @@ priv fn avc_clip8(v: simd<i16,8>, bound: simd<i16,8>) -> simd<i16,8> {
 @inline(always)
 @overflow(wrap)
 priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
+    if d != 1 {
+        avc_filter_columns(mut pix,at,d,limit,bs,chroma,depth)
+        return
+    }
+    let v = [std.simd.i16x8.splat(0);8]
+    for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(pix,at-4+i*across) }
+    transpose_samples(mut v)
+    let values = [0i16;64]
+    for i in 0u64..8 { std.simd.i16x8.store_slice(v[i],mut values,i*8) }
+    avc_filter_columns(mut values,32,8,limit,bs,chroma,depth)
+    for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(values,i*8) }
+    transpose_samples(mut v)
+    for i in 0u64..8 { std.simd.i16x8.store_slice(v[i],mut pix,at-4+i*across) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_filter_columns(mut pix: [i16], at: u64, d: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
     let alpha = (ALPHA[limit.alpha]<<(depth-8)).to_i16()
-    let p0 = read_edge8(pix,across,at-d)
-    let q0 = read_edge8(pix,across,at)
+    let p0 = std.simd.i16x8.load_slice(pix,at-d)
+    let q0 = std.simd.i16x8.load_slice(pix,at)
     let diff = vp_diff8(p0,q0)
     let near = diff < std.simd.i16x8.splat(alpha)
     if !std.simd.boolx8.any(near) { return }
-    let p1 = read_edge8(pix,across,at-2*d)
-    let q1 = read_edge8(pix,across,at+d)
+    let p1 = std.simd.i16x8.load_slice(pix,at-2*d)
+    let q1 = std.simd.i16x8.load_slice(pix,at+d)
     let beta = std.simd.i16x8.splat(limit.beta.to_i16())
     let active = near & (std.simd.i16x8.max(vp_diff8(p1,p0),vp_diff8(q1,q0)) < beta)
     if !std.simd.boolx8.any(active) { return }
@@ -314,8 +332,8 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
     let two = std.simd.i16x8.splat(2)
     let three = std.simd.i16x8.splat(3)
     let four = std.simd.i16x8.splat(4)
-    let p2 = if chroma { zero } else { read_edge8(pix,across,at-3*d) }
-    let q2 = if chroma { zero } else { read_edge8(pix,across,at+2*d) }
+    let p2 = if chroma { zero } else { std.simd.i16x8.load_slice(pix,at-3*d) }
+    let q2 = if chroma { zero } else { std.simd.i16x8.load_slice(pix,at+2*d) }
     let lp = vp_diff8(p2,p0) < beta
     let lq = vp_diff8(q2,q0) < beta
     // Strong filtering applies to the whole outside edge of an intra macroblock.
@@ -326,17 +344,17 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
             let strong = active & (diff < std.simd.i16x8.splat((alpha>>2)+2))
             let left = strong & lp
             let right = strong & lq
-            let p3 = read_edge8(pix,across,at-4*d)
-            let q3 = read_edge8(pix,across,at+3*d)
+            let p3 = std.simd.i16x8.load_slice(pix,at-4*d)
+            let q3 = std.simd.i16x8.load_slice(pix,at+3*d)
             p = std.simd.i16x8.select(left,(p2+two*(p1+p0+q0)+q1+four)>>three,p)
             q = std.simd.i16x8.select(right,(p1+two*(p0+q0+q1)+q2+four)>>three,q)
-            write_edge8(mut pix,across,at-2*d,std.simd.i16x8.select(left,(p2+p1+p0+q0+two)>>two,p1))
-            write_edge8(mut pix,across,at+d,std.simd.i16x8.select(right,(p0+q0+q1+q2+two)>>two,q1))
-            write_edge8(mut pix,across,at-3*d,std.simd.i16x8.select(left,(two*p3+three*p2+p1+p0+q0+four)>>three,p2))
-            write_edge8(mut pix,across,at+2*d,std.simd.i16x8.select(right,(two*q3+three*q2+q1+q0+p0+four)>>three,q2))
+            std.simd.i16x8.store_slice(std.simd.i16x8.select(left,(p2+p1+p0+q0+two)>>two,p1),mut pix,at-2*d)
+            std.simd.i16x8.store_slice(std.simd.i16x8.select(right,(p0+q0+q1+q2+two)>>two,q1),mut pix,at+d)
+            std.simd.i16x8.store_slice(std.simd.i16x8.select(left,(two*p3+three*p2+p1+p0+q0+four)>>three,p2),mut pix,at-3*d)
+            std.simd.i16x8.store_slice(std.simd.i16x8.select(right,(two*q3+three*q2+q1+q0+p0+four)>>three,q2),mut pix,at+2*d)
         }
-        write_edge8(mut pix,across,at-d,std.simd.i16x8.select(active,p,p0))
-        write_edge8(mut pix,across,at,std.simd.i16x8.select(active,q,q0))
+        std.simd.i16x8.store_slice(std.simd.i16x8.select(active,p,p0),mut pix,at-d)
+        std.simd.i16x8.store_slice(std.simd.i16x8.select(active,q,q0),mut pix,at)
         return
     }
     let a = avc_tc(bs[0],limit.alpha,depth)
@@ -350,15 +368,15 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
     let extra = if chroma { one } else { std.simd.i16x8.select(lp,one,zero)+std.simd.i16x8.select(lq,one,zero) }
     let bound = std.simd.i16x8.select(active & (tc0 >= zero),tc0+extra,zero)
     let delta = avc_clip8((four*(q0-p0)+p1-q1+four)>>three,bound)
-    write_edge8(mut pix,across,at-d,std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,p0+delta)))
-    write_edge8(mut pix,across,at,std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,q0-delta)))
+    std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,p0+delta)),mut pix,at-d)
+    std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,q0-delta)),mut pix,at)
     if !chroma {
         let mid = (p0+q0+one)>>one
         let t = std.simd.i16x8.select(active,std.simd.i16x8.max(zero,tc0),zero)
         let p = p1+avc_clip8((p2+mid-two*p1)>>one,std.simd.i16x8.select(lp,t,zero))
         let q = q1+avc_clip8((q2+mid-two*q1)>>one,std.simd.i16x8.select(lq,t,zero))
-        write_edge8(mut pix,across,at-2*d,p)
-        write_edge8(mut pix,across,at+d,q)
+        std.simd.i16x8.store_slice(p,mut pix,at-2*d)
+        std.simd.i16x8.store_slice(q,mut pix,at+d)
     }
 }
 
