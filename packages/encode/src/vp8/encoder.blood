@@ -30,6 +30,25 @@ pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } 
         last:Vec.filled(bytes,0u8),golden:Vec.filled(bytes,0u8),recon:Vec.filled(bytes,0u8),trials }
 }
 
+priv struct VpPartLane {
+    bits: VpBits = VpBits {}
+    tokens: [VpBin;1056] = [VpBin {};1056]
+}
+
+@inline(always)
+priv fn vp_advance_top(mut top: [u8;9], block: VpTokens, second: bool) {
+    if block.mask == 0 {
+        for i in 0u64..(if second { 9u64 } else { 8u64 }) { top[i] = 0 }
+        return
+    }
+    if second { top[8] = set(block.end[24] != 0).to_u8() }
+    for x in 0u64..4 { top[x] = set(block.end[12+x] != 0).to_u8() }
+    top[4] = set(block.end[18] != 0).to_u8()
+    top[5] = set(block.end[19] != 0).to_u8()
+    top[6] = set(block.end[22] != 0).to_u8()
+    top[7] = set(block.end[23] != 0).to_u8()
+}
+
 priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, mut stats: VpStats, cancelled: () -> bool)
     -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
     let v = e.video
@@ -39,10 +58,9 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let steps = vp_steps(q)
     let strength = ((quant+1)/3).to_u8()
     let partitions = if h >= 4 { 2u64 } else { 0u64 }
+    let nparts = 1u64<<partitions
     let header = VpBits {}
     vp_header(mut header,key,quant,strength,refresh,partitions,e.model)
-    let parts: Vec<VpBits> = []
-    for _ in 0u64..(1u64<<partitions) { parts.push(VpBits {}) }
     let filters = Vec.filled(w*h,player.VpFilter {})
     let modes = Vec.filled(w,player.VpMode {})
     let contexts = Vec.filled(w,[0u8;9])
@@ -50,6 +68,11 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let length = 0u64
     let strip_cap = e.trials.len()/w
     let col_chunk = (w+e.threads-1)/e.threads
+    let parallel_tokens = nparts > 1 && e.threads >= 4 && strip_cap >= 4
+    let lanes: Vec<VpPartLane> = Vec.with_capacity(nparts)
+    for _ in 0u64..nparts { lanes.push(VpPartLane {}) }
+    let strip_top = if parallel_tokens { Vec.filled(strip_cap*w,[0u8;9]) } else { [] }
+    let strip_second = if parallel_tokens { Vec.filled(strip_cap*w,false) } else { [] }
     let row = 0u64
     while row < h {
         if cancelled() { fail .Limit }
@@ -61,8 +84,8 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
             let left = player.VpMode {}
             let corner = player.VpMode {}
             let side = [0u8;9]
-            let part = cur_row%parts.len()
-            let before = parts[part].bytes.len()
+            let part = cur_row%nparts
+            let before = lanes[part].bits.bytes.len()
             for col in 0u64..w {
                 let pos = player.VpPos { x:col,y:cur_row,w,h }
                 let top = modes[col]
@@ -72,16 +95,61 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
                 let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[tidx],key,steps)
                 let empty = e.trials[tidx].tokens.mask == 0
                 vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,empty)
-                vp_tokens(mut parts[part],e.model,mut stats,e.trials[tidx].tokens,mode.mode != 4,mut side,mut contexts[col])
+                if parallel_tokens {
+                    let sidx = r*w+col
+                    let second = mode.mode != 4
+                    strip_second[sidx] = second
+                    strip_top[sidx] = contexts[col]
+                    vp_advance_top(mut contexts[col],e.trials[tidx].tokens,second)
+                } else {
+                    vp_tokens_bins(mut lanes[part].bits,e.model,mut stats.tokens,e.trials[tidx].tokens,mode.mode != 4,mut side,mut contexts[col])
+                }
                 filters[cur_row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || !empty }
                 corner = top
                 left = mode
                 modes[col] = mode
             }
-            length += parts[part].bytes.len()-before
+            if !parallel_tokens {
+                length += lanes[part].bits.bytes.len()-before
+                if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
+            }
+        }
+        if parallel_tokens {
+            let model = e.model
+            let trials_view = e.trials.view_of()
+            let top_view = strip_top.view_of()
+            let sec_view = strip_second.view_of()
+            std.tasks.par_for_chunks_mut<VpPartLane>(mut lanes,1,|p,mut lane| {
+                let bits = std.mem.replace(mut lane[0].bits,VpBits {})
+                for r in 0u64..strip_rows {
+                    if (row+r)%nparts != p { continue }
+                    let side = [0u8;9]
+                    for col in 0u64..w {
+                        let band = col/col_chunk
+                        let cols_in_band = std.num.min(col_chunk,w-band*col_chunk)
+                        let tidx = band*strip_rows*col_chunk+r*cols_in_band+(col-band*col_chunk)
+                        let sidx = r*w+col
+                        let top_ctx = top_view[sidx]
+                        vp_tokens_bins(mut bits,model,mut lane[0].tokens,trials_view[tidx].tokens,sec_view[sidx],mut side,mut top_ctx)
+                    }
+                }
+                lane[0].bits = move bits
+            })
+            length = 0
+            for lane in lanes { length += lane.bits.bytes.len() }
             if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
         }
         row += strip_rows
+    }
+    let parts: Vec<VpBits> = Vec.with_capacity(nparts)
+    for lane in move lanes {
+        if parallel_tokens {
+            for i in 0u64..1056 {
+                stats.tokens[i].count += lane.tokens[i].count
+                stats.tokens[i].zero += lane.tokens[i].zero
+            }
+        }
+        parts.push(move lane.bits)
     }
     player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1)
     vp_frame(v,key,mut header,mut parts)?

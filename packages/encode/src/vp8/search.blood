@@ -29,27 +29,24 @@ priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
 priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], original: [i16], fx: u64, fy: u64, limit: u64 = std.u64.MAX) -> u64 {
     if (fx == 0 && fy == 4) || (fy == 0 && fx == 4) {
         let step = if fy == 0 { 1u64 } else { stride }
-        let sum = std.simd.i16x16.splat(0)
+        let sum = 0u64
         let one8 = std.simd.u8x16.splat(1)
         for i in 0u64..8 {
             let from = at+i*stride
             let a = std.simd.u8x16.load(src,from)
             let b = std.simd.u8x16.load(src,from+step)
             let v = std.simd.u8x16.wrapping_sub(a|b,(a^b)>>one8)
-            let o = std.simd.u8x16.load(original_u8,i*16)
-            sum += std.simd.i16x16.widen_u8(std.simd.u8x16.sat_sub(o,v)|std.simd.u8x16.sat_sub(v,o))
+            sum += row_sad16_u8(std.simd.u8x16.load(original_u8,i*16),v)
         }
-        let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
-        if first >= limit { return limit }
+        if sum >= limit { return limit }
         for i in 8u64..16 {
             let from = at+i*stride
             let a = std.simd.u8x16.load(src,from)
             let b = std.simd.u8x16.load(src,from+step)
             let v = std.simd.u8x16.wrapping_sub(a|b,(a^b)>>one8)
-            let o = std.simd.u8x16.load(original_u8,i*16)
-            sum += std.simd.i16x16.widen_u8(std.simd.u8x16.sat_sub(o,v)|std.simd.u8x16.sat_sub(v,o))
+            sum += row_sad16_u8(std.simd.u8x16.load(original_u8,i*16),v)
         }
-        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        return sum
     }
     if fx == 4 && fy == 4 {
         let zero = std.simd.i16x16.splat(0)
