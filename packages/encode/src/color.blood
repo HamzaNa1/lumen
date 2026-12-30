@@ -63,23 +63,96 @@ priv fn matrix_coeffs(matrix: i64, full: bool, bt601: bool) -> Option<MatrixCoef
     .Some(MatrixCoeffs { full,ybias,yy,yu,yv,uu,uv,vu,vv })
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn color16_u8(data: [u8], at: u64) -> simd<i16,16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn color_dot8(a: simd<i16,8>, c: simd<i16,8>, w0: i16, w1: i16, bias: simd<i32,4>) -> (simd<i32,4>,simd<i32,4>) {
+    let x = std.simd.i16x8.to_array(a)
+    let y = std.simd.i16x8.to_array(c)
+    let w = std.simd.i16x8.from_array([w0,w1,w0,w1,w0,w1,w0,w1])
+    let p0 = std.simd.i16x8.from_array([x[0],y[0],x[1],y[1],x[2],y[2],x[3],y[3]])
+    let p1 = std.simd.i16x8.from_array([x[4],y[4],x[5],y[5],x[6],y[6],x[7],y[7]])
+    (bias+std.simd.i16x8.madd(p0,w),bias+std.simd.i16x8.madd(p1,w))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn color_pack8(lo: simd<i32,4>, hi: simd<i32,4>, white: i32) -> [u8;8] {
+    let s12 = std.simd.i32x4.splat(12)
+    let a = std.simd.i32x4.to_array(std.simd.i32x4.clamp(lo>>s12,16,white))
+    let b = std.simd.i32x4.to_array(std.simd.i32x4.clamp(hi>>s12,16,white))
+    [a[0].to_u8(),a[1].to_u8(),a[2].to_u8(),a[3].to_u8(),b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8()]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn color_write8(mut dst: [u8], at: u64, lo: simd<i32,4>, hi: simd<i32,4>, white: i32) {
+    let p = color_pack8(lo,hi,white)
+    dst[at] = p[0]; dst[at+1] = p[1]; dst[at+2] = p[2]; dst[at+3] = p[3]
+    dst[at+4] = p[4]; dst[at+5] = p[5]; dst[at+6] = p[6]; dst[at+7] = p[7]
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn luma_delta8(lo: simd<i32,4>, hi: simd<i32,4>) -> simd<i16,16> {
+    let s12 = std.simd.i32x4.splat(12)
+    let a = std.simd.i32x4.to_array(lo>>s12)
+    let b = std.simd.i32x4.to_array(hi>>s12)
+    std.simd.i16x16.from_array([
+        a[0].to_i16(),a[0].to_i16(),a[1].to_i16(),a[1].to_i16(),a[2].to_i16(),a[2].to_i16(),a[3].to_i16(),a[3].to_i16(),
+        b[0].to_i16(),b[0].to_i16(),b[1].to_i16(),b[1].to_i16(),b[2].to_i16(),b[2].to_i16(),b[3].to_i16(),b[3].to_i16()])
+}
+
 @overflow(wrap)
 priv fn matrix420_luma_rows(mut y_dst: [u8], uv_src: [u8], w: u64, c_size: u64, start_row: u64, rows: u64, m: MatrixCoeffs) {
     let yscale = std.simd.i32x8.splat(m.yy.to_i32())
-    let lum = std.simd.i32x8.splat((2048+16*4096-m.ybias*m.yy).to_i32())
-    let yu32 = std.simd.i32x8.splat(m.yu.to_i32())
-    let yv32 = std.simd.i32x8.splat(m.yv.to_i32())
-    let c128 = std.simd.i32x8.splat(128)
+    let lum4 = std.simd.i32x4.splat((2048+16*4096-m.ybias*m.yy).to_i32())
+    let c128 = std.simd.i16x16.splat(128)
+    let yu16 = m.yu.to_i16()
+    let yv16 = m.yv.to_i16()
     let cw = w/2
     for r in 0u64..rows {
         let row = start_row+r
         let next = 0u64
+        if !m.full {
+            while next+16 <= cw {
+                let at = r*2*w+next*2
+                let cb = row*cw+next
+                let cr = cb+c_size
+                let a = std.simd.i16x16.to_array(color16_u8(uv_src,cb)-c128)
+                let c = std.simd.i16x16.to_array(color16_u8(uv_src,cr)-c128)
+                let a0 = std.simd.i16x8.from_array([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]])
+                let c0 = std.simd.i16x8.from_array([c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]])
+                let a1 = std.simd.i16x8.from_array([a[8],a[9],a[10],a[11],a[12],a[13],a[14],a[15]])
+                let c1 = std.simd.i16x8.from_array([c[8],c[9],c[10],c[11],c[12],c[13],c[14],c[15]])
+                let (lo0,hi0) = color_dot8(a0,c0,yu16,yv16,lum4)
+                let (lo1,hi1) = color_dot8(a1,c1,yu16,yv16,lum4)
+                let d0 = luma_delta8(lo0,hi0)
+                let d1 = luma_delta8(lo1,hi1)
+                for pos in [at,at+w] {
+                    let y0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_dst,pos))
+                    let y1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_dst,pos+16))
+                    std.simd.u8x16.store(narrow16(y0+d0,16,235),mut y_dst,pos)
+                    std.simd.u8x16.store(narrow16(y1+d1,16,235),mut y_dst,pos+16)
+                }
+                next += 16
+            }
+        }
+        let lum = std.simd.i32x8.splat((2048+16*4096-m.ybias*m.yy).to_i32())
+        let yu32 = std.simd.i32x8.splat(m.yu.to_i32())
+        let yv32 = std.simd.i32x8.splat(m.yv.to_i32())
+        let c128_32 = std.simd.i32x8.splat(128)
         while next+8 <= cw {
             let at = r*2*w+next*2
             let cb = row*cw+next
             let cr = cb+c_size
-            let a = color8(uv_src,cb)-c128
-            let c = color8(uv_src,cr)-c128
+            let a = color8(uv_src,cb)-c128_32
+            let c = color8(uv_src,cr)-c128_32
             let shift = lum+a*yu32+c*yv32
             if m.full {
                 let offset = std.simd.i32x8.to_array(shift)
@@ -111,21 +184,31 @@ priv fn matrix420_luma_rows(mut y_dst: [u8], uv_src: [u8], w: u64, c_size: u64, 
 }
 
 @overflow(wrap)
-priv fn matrix420_chroma_plane(mut dst: [u8], uv_src: [u8], c_size: u64, cu: i64, cv: i64) {
-    let chroma = std.simd.i32x8.splat(2048+128*4096)
-    let cu32 = std.simd.i32x8.splat(cu.to_i32())
-    let cv32 = std.simd.i32x8.splat(cv.to_i32())
-    let c128 = std.simd.i32x8.splat(128)
+priv fn matrix420_chroma_chunk(mut dst: [u8], uv_src: [u8], start: u64, c_size: u64, cu: i64, cv: i64) {
+    let chroma4 = std.simd.i32x4.splat(2048+128*4096)
+    let cu16 = cu.to_i16()
+    let cv16 = cv.to_i16()
+    let c128 = std.simd.i16x16.splat(128)
     let i = 0u64
-    while i+8 <= c_size {
-        let a = color8(uv_src,i)-c128
-        let c = color8(uv_src,c_size+i)-c128
-        color_write(mut dst,i,chroma+a*cu32+c*cv32,240)
-        i += 8
+    let len = dst.len()
+    while i+16 <= len {
+        let pos = start+i
+        let a = std.simd.i16x16.to_array(color16_u8(uv_src,pos)-c128)
+        let c = std.simd.i16x16.to_array(color16_u8(uv_src,c_size+pos)-c128)
+        let a0 = std.simd.i16x8.from_array([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]])
+        let c0 = std.simd.i16x8.from_array([c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7]])
+        let a1 = std.simd.i16x8.from_array([a[8],a[9],a[10],a[11],a[12],a[13],a[14],a[15]])
+        let c1 = std.simd.i16x8.from_array([c[8],c[9],c[10],c[11],c[12],c[13],c[14],c[15]])
+        let (lo0,hi0) = color_dot8(a0,c0,cu16,cv16,chroma4)
+        let (lo1,hi1) = color_dot8(a1,c1,cu16,cv16,chroma4)
+        color_write8(mut dst,i,lo0,hi0,240)
+        color_write8(mut dst,i+8,lo1,hi1,240)
+        i += 16
     }
-    while i < c_size {
-        let a = uv_src[i].to_i64()-128
-        let c = uv_src[c_size+i].to_i64()-128
+    while i < len {
+        let pos = start+i
+        let a = uv_src[pos].to_i64()-128
+        let c = uv_src[c_size+pos].to_i64()-128
         dst[i] = limited(128+((a*cu+c*cv+2048)>>12),240)
         i += 1
     }
@@ -145,9 +228,12 @@ priv fn matrix420_parallel(mut pixels: [u8], mut uv_copy: Vec<u8>, w: u64, h: u6
     std.tasks.par_for_chunks_mut<u8>(mut pixels[..n],rows*2*w,|part,mut dst| {
         matrix420_luma_rows(mut dst,uv_view,w,c_size,part*rows,dst.len()/(2*w),m)
     })
-    std.tasks.par_for_chunks_mut<u8>(mut pixels[n..n+n/2],c_size,|plane,mut dst| {
-        if plane == 0 { matrix420_chroma_plane(mut dst,uv_view,c_size,m.uu,m.uv) }
-        else { matrix420_chroma_plane(mut dst,uv_view,c_size,m.vu,m.vv) }
+    let c_chunk = std.num.max(4096u64,(c_size+workers-1)/workers)
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[n..n+c_size],c_chunk,|part,mut dst| {
+        matrix420_chroma_chunk(mut dst,uv_view,part*c_chunk,c_size,m.uu,m.uv)
+    })
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[n+c_size..n+n/2],c_chunk,|part,mut dst| {
+        matrix420_chroma_chunk(mut dst,uv_view,part*c_chunk,c_size,m.vu,m.vv)
     })
 }
 
