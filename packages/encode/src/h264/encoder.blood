@@ -94,17 +94,18 @@ priv fn balance_bands(mut e: H264) {
     }
 }
 
-priv fn picture_quality(v: Video, pixels: [u8], crf: Option<i64>, key: bool) -> (i64,i64) {
+priv fn picture_quality(v: Video, pixels: [u8], crf: Option<i64>, key: bool) -> (i64,i64,i64) {
     let activity = 1.0+luma_activity(v,pixels)
     let detail = 2.4*(activity/5.0).log2()
     // Both noisy images and flat graphics benefit from local quantization. In quieter
     // footage, varying the quantizer between adjacent blocks costs more than it saves.
     let correction = std.num.max(1.25*detail,-detail-2.0).round().to_i64()
     let strength = std.num.clamp(correction,0i64,4i64)
+    let aq_center = std.num.clamp((64.0+6.0*(activity/5.0).log2()).round().to_i64(),58i64,76i64)
     let floor = if crf is .Some(q) { std.num.clamp(q+4+std.num.min(correction,6i64),12i64,51i64) }
-        else if key { 32+std.num.clamp(detail.round().to_i64(),0i64,6i64) }
+        else if key { 26+std.num.clamp(detail.round().to_i64(),0i64,6i64) }
         else { 18i64 }
-    (floor,strength)
+    (floor,strength,aq_center)
 }
 
 priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: u64, qp: i64, budget: u64,
@@ -152,6 +153,7 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
     total
 }
 
+@overflow(wrap)
 priv fn narrow_i16_to_u8(src: [i16], from: u64, mut dst: [u8], at: u64, len: u64) {
     let i = 0u64
     while i+16 <= len {
@@ -225,7 +227,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     let average = std.num.max(256u64,drain*percent/100)
     let target = if key { average*5 } else { average }
     let available = 2*v.bitrate-e.buffer
-    let (factor,strength) = picture_quality(v,pixels,e.crf,key)
+    let (factor,strength,aq_center) = picture_quality(v,pixels,e.crf,key)
     let minimum = if constant_quality { std.num.max(12i64,factor-2) } else { 12i64 }
     let qp = std.num.max(e.qp,factor)
     if key && constant_quality { qp = std.num.max(12i64,qp-2) }
@@ -239,7 +241,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     }
     let out = std.bytes.Bytes.new()
     loop {
-        let src = AvcInput { video:v,pixels,key,constant_quality,minimum,strength,
+        let src = AvcInput { video:v,pixels,key,constant_quality,minimum,strength,aq_center,
             ref:Reference { width:w,height:h,data:e.reference.view_of(),half:e.half.view_of() } }
         let bytes = encode_bands(mut e.bands,src,e.tables,e.frame,qp,target,cancelled,stop)?
         if bytes <= SEGMENT_BYTES && bytes*8 <= available && (bytes*8 < target*3 || qp == MAX_AVC_TARGET) {

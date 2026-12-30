@@ -220,7 +220,10 @@ priv fn fragment_ready(p: Progressive, pending: u64) -> bool {
         p.src.playback.sample(p.pass_video.lane,p.pass_video.index) is .Some(s) && s.key
     } else { count > 0 && count%48 == 0 && video }
     // Send short fragments after a start or seek while the client builds its playback buffer.
-    let interval = if !p.src.video || p.last_flush >= 4.0 { 1.0 } else if p.last_flush < 2.0 { 0.125 } else { 0.25 }
+    let interval = if !p.src.video || p.last_flush >= 4.0 { 1.0 }
+        else if p.last_flush < 0.25 { 0.125 }
+        else if p.last_flush < 1.0 { 0.25 }
+        else { 0.5 }
     p.done || p.time >= p.last_flush+interval-0.00001 || key || p.video.data.len()+p.audio.data.len() >= 16777216
 }
 
