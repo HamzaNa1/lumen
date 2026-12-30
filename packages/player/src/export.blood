@@ -19,11 +19,9 @@ pub struct Yuv {
     transfer: i64
 }
 
-// The views borrow a deferred frame. Its reference storage can go back to the decoder
-// as soon as the destination has consumed all three planes.
-pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
+priv fn yuv_from_slices(frame: Frame, bytes: [u8], wide: [i16]) -> Option<Yuv> from { bytes, wide } {
+    if wide.is_empty() && bytes.is_empty() { return .None }
     let s = frame.source
-    if s.samples.is_empty() && s.bytes.is_empty() { return .None }
     let y = YuvPlane { offset:s.top*s.stride+s.left,stride:s.stride,width:frame.width,height:frame.height }
     let (a,pitch,gap) = if s.sub_y == 0 { (s.u_offset,s.c_stride,s.v_offset-s.u_offset) }
         else { chroma_layout(s.stride,s.rows,s.left,s.top,s.alternating) }
@@ -31,13 +29,113 @@ pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
     let v = u
     v.offset += gap
     let planes = [y,u,v]
-    let length = if s.samples.is_empty() { s.bytes.len() } else { s.samples.len() }
+    let length = if wide.is_empty() { bytes.len() } else { wide.len() }
     for plane in planes {
         if plane.height == 0 || plane.width == 0 || plane.offset+(plane.height-1)*plane.stride+plane.width > length { return .None }
     }
     let full = s.signal.range == 2
     let matrix = s.signal.matrix
-    .Some(Yuv { planes,bytes:s.bytes.view_of(),wide:s.samples.view_of(),depth:frame.depth,full,matrix,transfer:s.signal.transfer })
+    .Some(Yuv { planes,bytes,wide,depth:frame.depth,full,matrix,transfer:s.signal.transfer })
+}
+
+// The views borrow a deferred frame. Its reference storage can go back to the decoder
+// as soon as the destination has consumed all three planes.
+pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
+    yuv_from_slices(frame,frame.source.bytes.view_of(),frame.source.samples.view_of())
+}
+
+// Borrow reference storage directly from the decoder for one synchronous consumer without copying.
+pub fn Playback.with_frame_yuv(mut p: Playback, frame: Frame, use_yuv: (Yuv) -> Result<(),Error>)
+    -> bool needs { std.tasks.Tasks } fails { Error } {
+    let ref = frame.source.reference
+    if ref == 0 {
+        let .Some(yuv) = frame.yuv() else { return false }
+        if yuv.transfer == 16 || yuv.transfer == 18 { return false }
+        use_yuv(yuv)?
+        return true
+    }
+    let decoder_slot = std.mem.replace(mut p.v,.Off)
+    let ok = false
+    let err: Option<Error> = .None
+    if frame.source.pending_samples != 0 {
+        match move decoder_slot {
+            .H264 { decoder } => {
+                for pic in decoder.refs {
+                    if pic.display_id == ref {
+                        if yuv_from_slices(frame,[],pic.yuv.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                            ok = true
+                            if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                        }
+                        break
+                    }
+                }
+                p.v = .H264 { decoder: move decoder }
+            }
+            .H265 { decoder } => {
+                for pic in decoder.dpb {
+                    if pic.display_id == ref {
+                        if yuv_from_slices(frame,[],pic.yuv.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                            ok = true
+                            if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                        }
+                        break
+                    }
+                }
+                p.v = .H265 { decoder: move decoder }
+            }
+            .Vp9Video { decoder } => {
+                if yuv_from_slices(frame,[],decoder.pictures[ref-1].pixels.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .Vp9Video { decoder: move decoder }
+            }
+            .Av1Video { decoder } => {
+                if yuv_from_slices(frame,[],decoder.pictures[ref-1].pixels.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .Av1Video { decoder: move decoder }
+            }
+            other => { p.v = move other }
+        }
+    } else {
+        match move decoder_slot {
+            .MpegVideo { decoder } => {
+                let bytes = if ref == 2 { decoder.future.view_of() } else { decoder.past.view_of() }
+                if yuv_from_slices(frame,bytes,[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .MpegVideo { decoder: move decoder }
+            }
+            .TheoraVideo { decoder } => {
+                if yuv_from_slices(frame,decoder.previous.view_of(),[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .TheoraVideo { decoder: move decoder }
+            }
+            .Vp8Video { decoder } => {
+                if yuv_from_slices(frame,decoder.pictures[ref-1].view_of(),[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .Vp8Video { decoder: move decoder }
+            }
+            .Visual { decoder } => {
+                let bytes = if ref == 2 { decoder.latest.yuv.view_of() } else { decoder.prior.yuv.view_of() }
+                if yuv_from_slices(frame,bytes,[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
+                    ok = true
+                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
+                }
+                p.v = .Visual { decoder: move decoder }
+            }
+            other => { p.v = move other }
+        }
+    }
+    if err is .Some(e) { fail e }
+    ok
 }
 
 pub fn Frame.take_video_buffer(mut frame: Frame) -> VideoBuffer {

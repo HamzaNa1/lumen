@@ -10,7 +10,7 @@ pub struct Source {
 }
 
 pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
-    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0)
+    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0, borrow: bool = false)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
     let from = selection
     from.seconds = std.num.max(0.0,selection.seconds-lookback)
@@ -19,14 +19,15 @@ pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> st
     reader.index(mut movie,load,cancelled)?
     // Keep an earlier picture available for padding without decoding a previous GOP on every final segment.
     let target = if selection.seconds < movie.duration { selection } else { from }
-    indexed_source(move reader,move movie,target)?
+    indexed_source(move reader,move movie,target,borrow)?
 }
 
-priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection)
+priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
     let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection)? }
         else { player.Playback.packets(move movie) }
     if !playback.warning.is_empty() { fail .Unsupported }
+    if borrow { playback.borrow_references() }
     Source { reader, duration:playback.duration, fps:playback.frame_rate,
         video:!playback.video_codec.is_empty(),audio:!playback.audio_codec.is_empty(),playback }
 }
@@ -51,6 +52,16 @@ pub fn Source.next(mut src: Source, load: (u64,u64) -> std.bytes.Bytes, cancelle
             .Present { chunk } => return .Some(move chunk)
         }
     }
+}
+
+pub fn Source.with_frame_yuv(mut src: Source, frame: player.Frame,
+    use_yuv: (player.Yuv) -> Result<(),player.Error>)
+    -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    src.playback.with_frame_yuv(frame,use_yuv)?
+}
+
+pub fn Source.materialize(mut src: Source, mut frame: player.Frame) needs { std.tasks.Tasks } fails { player.Error } {
+    src.playback.materialize(mut frame)?
 }
 
 pub fn Source.recycle(mut src: Source, mut frame: player.Frame) {

@@ -247,6 +247,35 @@ pub fn parallelism(threads: u64) -> u64 needs { std.tasks.Tasks } {
     if threads == 0 { available } else { std.num.min(threads,available) }
 }
 
+priv fn scale_yuv(mut s: Scaler, src: player.Yuv, w: u64, h: u64, pad: bool, workers: u64, cancelled: () -> bool, bt601: bool)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    let len = w*h
+    plane(mut s.luma,src,0,w,h,pad,workers,mut s.output.slice_mut(0,len))
+    if cancelled() { fail .Limit }
+    plane(mut s.chroma,src,1,w/2,h/2,pad,workers,mut s.output.slice_mut(len,len+len/4))
+    plane(mut s.chroma,src,2,w/2,h/2,pad,workers,mut s.output.slice_mut(len+len/4,len+len/2))
+    matrix420(mut s.output,w,h,src.matrix,src.full,bt601)
+}
+
+pub fn Scaler.frame_from(mut s: Scaler, mut source: Source, mut frame: player.Frame, video: Video, threads: u64,
+    cancelled: () -> bool, bt601: bool = false) -> [u8] from { s } needs { std.tasks.Tasks } fails { player.Error } {
+    if !video.valid() || frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
+        frame.width*frame.height > 33554432 || frame.depth < 8 || frame.depth > 16 || cancelled() { fail .Limit }
+    let w = video.width
+    let h = video.height
+    let len = w*h
+    let pad = !video.main && w >= frame.width && w-frame.width <= 1 && h >= frame.height && h-frame.height <= 1
+    s.output.resize_u8(len+len/2,0)
+    let workers = parallelism(threads)
+    if source.with_frame_yuv(frame,|src| {
+        try scale_yuv(mut s,src,w,h,pad,workers,cancelled,bt601)
+    })? {
+        return s.output.view_of()
+    }
+    source.materialize(mut frame)?
+    s.frame(mut frame,video,threads,cancelled,bt601)?
+}
+
 pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, threads: u64, cancelled: () -> bool, bt601: bool = false)
     -> [u8] needs { std.tasks.Tasks } fails { player.Error } {
     if !video.valid() || frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
@@ -258,11 +287,7 @@ pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, thread
     s.output.resize_u8(len+len/2,0)
     let workers = parallelism(threads)
     if frame.yuv() is .Some(src) && src.transfer != 16 && src.transfer != 18 {
-        plane(mut s.luma,src,0,w,h,pad,workers,mut s.output.slice_mut(0,len))
-        if cancelled() { fail .Limit }
-        plane(mut s.chroma,src,1,w/2,h/2,pad,workers,mut s.output.slice_mut(len,len+len/4))
-        plane(mut s.chroma,src,2,w/2,h/2,pad,workers,mut s.output.slice_mut(len+len/4,len+len/2))
-        matrix420(mut s.output,w,h,src.matrix,src.full,bt601)
+        scale_yuv(mut s,src,w,h,pad,workers,cancelled,bt601)?
     } else {
         if frame.rgba().is_empty() { s.renderer.render(mut frame,frame.width,frame.height) }
         if pad || (w == frame.width && h == frame.height) {

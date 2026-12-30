@@ -290,6 +290,7 @@ priv const READ_FONTS: u64 = MAX_TRACKS+2
 pub struct Playback {
     priv movie: Movie
     priv deferred: bool = false
+    priv borrow_references: bool = false
     priv video: u64 = NO_TRACK
     priv audio: u64 = NO_TRACK
     priv subtitle: u64 = NO_TRACK
@@ -342,6 +343,21 @@ pub fn Playback.open_deferred(move movie: Movie, target: Selection) -> Playback 
     let p = Playback { movie: move movie, deferred: true }
     p.seek(target)?
     p
+}
+
+// Keep reference pixels in the decoder until the caller consumes them or calls materialize.
+pub fn Playback.borrow_references(mut p: Playback) {
+    p.borrow_references = true
+}
+
+pub fn Playback.materialize(mut p: Playback, mut frame: Frame) needs { std.tasks.Tasks } fails { Error } {
+    let ref = frame.source.reference
+    if ref == 0 { return }
+    if frame.source.pending_samples != 0 {
+        frame.source.samples = snapshot_samples(mut p.v,ref)?
+        frame.source.pending_samples = 0
+    } else { frame.source.bytes = snapshot_anchor(p.v,ref)? }
+    frame.source.reference = 0
 }
 
 pub fn Playback.recycle_samples(mut p: Playback, move buffer: VideoBuffer) {
@@ -653,12 +669,12 @@ priv fn prepare_chunk(mut p: Playback, cached: Sample -> bool) -> bool needs { s
                         .Vp9Video { .. } => 1u64,
                         _ => 2u64,
                     }
-                    if ref != 0 && p.presented && p.next_v < t.samples.len() && p.next_v-wanted <= limit &&
+                    if !p.borrow_references && ref != 0 && p.presented && p.next_v < t.samples.len() && p.next_v-wanted <= limit &&
                         p.queued.len() <= limit && p.queued_bytes+frame_storage(p.queued[i].frame) <= 201326592 &&
                         cached(t.samples[p.next_v]) { return false }
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
                     p.queued_bytes -= frame_storage(chosen.frame)
-                    if ref != 0 {
+                    if !p.borrow_references && ref != 0 {
                         if chosen.frame.source.pending_samples != 0 {
                             chosen.frame.source.samples = snapshot_samples(mut p.v,ref)?
                             chosen.frame.source.pending_samples = 0

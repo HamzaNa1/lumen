@@ -42,7 +42,7 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
     let terminal = total_ms-start_ms <= 4000
     let stub = terminal && total_ms-start_ms <= 100
     let target = player.Selection { seconds:start_ms.to_f64()/1000.0,audio:0 }
-    let src = Source.open(size,target,load,cancelled,(start_ms+4000).to_f64()/1000.0,if terminal { 1.0 } else { 0.0 })?
+    let src = Source.open(size,target,load,cancelled,(start_ms+4000).to_f64()/1000.0,if terminal { 1.0 } else { 0.0 },true)?
     let start = start_ms*90
     let end = std.num.min(start_ms+4000,total_ms)*90
     let last = player.Frame.empty()
@@ -57,11 +57,12 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
         if last.width != 0 { src.recycle(mut last) }
         last = move item.frame
         if time >= start { pts = if time >= end || stub { start } else { time }; break }
+        src.materialize(mut last)?
     }
     if last.width == 0 { fail .Video }
     let video = video_format(last,src.fps,height,bitrate)?
     let scale = Scaler {}
-    let _ = scale.frame(mut last,video,threads,cancelled)?
+    let _ = scale.frame_from(mut src,mut last,video,threads,cancelled)?
     src.recycle(mut last)
     VideoSegment { video,src,scale,pts,end,terminal,stub,threads,exhausted }
 }
@@ -79,7 +80,7 @@ priv fn read_picture(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes,
         let pts = (item.picture_time*90000.0).round().to_u64()
         if pts >= part.end { part.terminal = false; part.exhausted = true; break }
         if pts <= part.pts { continue }
-        let _ = part.scale.frame(mut item.frame,part.video,part.threads,cancelled)?
+        let _ = part.scale.frame_from(mut part.src,mut item.frame,part.video,part.threads,cancelled)?
         part.src.recycle(mut item.frame)
         part.index += 1
         part.pts = pts
