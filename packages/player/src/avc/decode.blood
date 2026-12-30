@@ -175,9 +175,9 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
     for plane in 0u64..3 {
         if first_weight.gain[plane] != 1i64<<sh.denom[plane] || first_weight.add[plane] != 0 { copy_zero = false }
     }
-    let r = [0i64;768]
-    let zero_r = [0i64;768]
-    let r_len = if s.chroma == 1 { 384u64 } else if s.chroma == 2 { 512u64 } else if s.chroma == 0 { 256u64 } else { 768u64 }
+    let r: Vec<i64> = if parallel { [] } else { Vec.filled(if s.chroma == 1 { 384u64 } else if s.chroma == 2 { 512u64 } else if s.chroma == 0 { 256u64 } else { 768u64 },0i64) }
+    let zero_r: Vec<i64> = if parallel { [] } else { Vec.filled(r.len(),0i64) }
+    let r_len = r.len()
     let repeat_skips = parallel && c.cabac && !s.adaptive && copy_zero
     let next = start
     while next < count {

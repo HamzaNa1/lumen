@@ -252,7 +252,8 @@ test "grouped CABAC bypass reads preserve the arithmetic offset across refills a
         cabac_start(mut c)?
         let grouped = Entropy { b: Bits { data }, cabac: true, range: c.range }
         cabac_start(mut grouped)?
-        cabac_refill(mut grouped,width)?
+        cabac_refill(mut grouped,width)
+        assert !grouped.truncated
         let quotient = grouped.offset.to_u64()/grouped.range.to_u64()
         h_commit_bypass(mut grouped,quotient,width)
         let b = Bits { data }
