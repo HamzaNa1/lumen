@@ -373,7 +373,15 @@ priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad:
             return
         }
         if src.depth == 8 && !src.wide.is_empty() {
-            narrow_wide8_rows(src.wide,p,w,0,mut dst)
+            let slices = if w*h < 65536 || threads <= 1 { 1u64 } else { threads }
+            if slices == 1 {
+                narrow_wide8_rows(src.wide,p,w,0,mut dst)
+            } else {
+                let rows = (h+slices-1)/slices
+                std.tasks.par_for_chunks_mut<u8>(mut dst,w*rows,|part,mut pixels| {
+                    narrow_wide8_rows(src.wide,p,w,part*rows,mut pixels)
+                })
+            }
             return
         }
         for y in 0u64..h {

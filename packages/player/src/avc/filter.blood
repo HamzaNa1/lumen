@@ -154,7 +154,9 @@ priv fn avc_edges(mut out: AvcEdges, addr: u64, meta: AvcMetadata, width: u64, p
     let x = addr%width
     let y = addr/width
     let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
-    let internal = mb.qp.to_i64() >= min_q && !(mb.uniform && mb.cbp&15 == 0)
+    let has_nz = mb.cbp&15 != 0
+    let internal = mb.qp.to_i64() >= min_q && !(mb.uniform && !has_nz)
+    let mb_grid = if pos.adaptive { MotionGrid { base: addr*16, shift: 0 } } else { avc_grid(vectors,addr) }
     for direction in 0u64..2 {
         let vertical = direction == 0
         let previous = if pos.adaptive {
@@ -170,22 +172,63 @@ priv fn avc_edges(mut out: AvcEdges, addr: u64, meta: AvcMetadata, width: u64, p
             let group = direction*4+edge
             if edge == 0 {
                 if previous == 0 { continue }
-                if mb.field != avc_mb(meta,previous).field {
+                let other_idx = meta.ids[previous]>>1
+                if mb.field != meta.items[other_idx].field {
                     out.sides[direction] = MIXED_EDGE
                     out.mask |= 1u64<<group
                     continue
                 }
-                if avg(mb.qp.to_i64(),avc_mb(meta,previous).qp.to_i64()) < min_q { continue }
+                if avg(mb.qp.to_i64(),meta.items[other_idx].qp.to_i64()) < min_q { continue }
             }
             if edge%2 == 1 && mb.transform8 && (half != 0 || pps.color.sampling == 3 || pps.color.planes == 1) { continue }
             let prev = if edge == 0 { previous-1 } else { addr }
-            let other = avc_mb(meta,prev+1)
+            let other = if edge == 0 { avc_mb(meta,previous) } else { mb }
             if mb.filter == 2 && other.slice != mb.slice { continue }
             if mb.intra || other.intra {
                 let bs = strength(other,mb,vectors,prev*16,addr*16,vertical).to_u8()
                 for j in 0u64..4 { out.strength[group*4+j] = bs }
                 out.mask |= 1u64<<group
                 continue
+            }
+            // Internal edges within a uniform 16x16 or inside an 8x8 partition share identical motion vectors.
+            if edge != 0 && (mb_grid.shift == 2 || (mb_grid.shift == 1 && edge&1 == 1)) {
+                if !has_nz { continue }
+                let any = 0u8
+                for j in 0u64..4 {
+                    let k = edge*step+j*(4/step)
+                    let bs = if nonzero_block(mb,k-step) || nonzero_block(mb,k) { 2u8 } else { 0u8 }
+                    out.strength[group*4+j] = bs
+                    any |= bs
+                }
+                if any != 0 { out.mask |= 1u64<<group }
+                continue
+            }
+            // Across a macroblock boundary between two uniform 16x16 blocks, motion vectors only need one comparison.
+            if edge == 0 && !pos.adaptive && mb_grid.shift == 2 {
+                let other_grid = avc_grid(vectors,prev)
+                if other_grid.shift == 2 {
+                    let p0 = vectors.pairs[other_grid.base]
+                    let q0 = vectors.pairs[mb_grid.base]
+                    let mv_bs = if (similar_mv(p0[0],q0[0],4) && similar_mv(p0[1],q0[1],4)) ||
+                        (similar_mv(p0[0],q0[1],4) && similar_mv(p0[1],q0[0],4)) { 0u8 } else { 1u8 }
+                    let other_nz = other.cbp&15 != 0
+                    if !has_nz && !other_nz {
+                        if mv_bs != 0 {
+                            for j in 0u64..4 { out.strength[group*4+j] = mv_bs }
+                            out.mask |= 1u64<<group
+                        }
+                        continue
+                    }
+                    let any = 0u8
+                    for j in 0u64..4 {
+                        let k = j*(4/step)
+                        let bs = if (other_nz && nonzero_block(other,k+3*step)) || (has_nz && nonzero_block(mb,k)) { 2u8 } else { mv_bs }
+                        out.strength[group*4+j] = bs
+                        any |= bs
+                    }
+                    if any != 0 { out.mask |= 1u64<<group }
+                    continue
+                }
             }
             let any = 0u64
             for j in 0u64..4 {
@@ -307,9 +350,21 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
         }
         return
     }
+    if chroma {
+        v[3] = read_edge8(pix,across,at-1)
+        v[4] = read_edge8(pix,across,at)
+        let alpha = (ALPHA[limit.alpha]<<(depth-8)).to_i16()
+        if !std.simd.boolx8.any(vp_diff8(v[3],v[4]) < std.simd.i16x8.splat(alpha)) { return }
+        v[2] = read_edge8(pix,across,at-2)
+        v[5] = read_edge8(pix,across,at+1)
+        if !avc_filter_lanes(mut v,pix,at,1,limit,bs,true,depth) { return }
+        write_edge8(mut pix,across,at-1,v[3])
+        write_edge8(mut pix,across,at,v[4])
+        return
+    }
     for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(pix,at-4+i*across) }
     transpose_samples(mut v)
-    if !avc_filter_lanes(mut v,pix,at,1,limit,bs,chroma,depth) { return }
+    if !avc_filter_lanes(mut v,pix,at,1,limit,bs,false,depth) { return }
     transpose_samples(mut v)
     for i in 0u64..8 { std.simd.i16x8.store_slice(v[i],mut pix,at-4+i*across) }
 }

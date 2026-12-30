@@ -410,9 +410,7 @@ pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame needs { 
     avc_decode(mut decoder,data,display,mut queued,0)?
 }
 
-priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64, move plan: VideoPlan = .None) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
-    let pic = access_unit(mut decoder,mut queued,data,move plan)?
+priv fn avc_wrap_picture(mut decoder: Avc, move pic: Picture, display: bool, mut queued: Vec<QueuedFrame>, id: u64) -> Frame {
     let frame = Frame {}
     if display {
         let s = decoder.config.sps
@@ -444,6 +442,12 @@ priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<
     }
     store_reference(mut decoder,mut queued,move pic)
     frame
+}
+
+priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64, move plan: VideoPlan = .None) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
+    let pic = access_unit(mut decoder,mut queued,data,move plan)?
+    avc_wrap_picture(mut decoder,move pic,display,mut queued,id)
 }
 
 @inline

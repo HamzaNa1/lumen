@@ -301,6 +301,33 @@ priv fn inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc
     store_idct4_row(a-d,mut out,start+3*stride)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn avc_idct8_1d(mut v: [simd<i16,8>;8], round: simd<i16,8>) {
+    let one = std.simd.i16x8.splat(1)
+    let two = std.simd.i16x8.splat(2)
+    let m0 = v[0]; let m1 = v[1]; let m2 = v[2]; let m3 = v[3]
+    let m4 = v[4]; let m5 = v[5]; let m6 = v[6]; let m7 = v[7]
+    let e0 = m0+m4
+    let e1 = m5-m3-m7-(m7>>one)
+    let e2 = m0-m4
+    let e3 = m1+m7-m3-(m3>>one)
+    let e4 = (m2>>one)-m6
+    let e5 = m7-m1+m5+(m5>>one)
+    let e6 = m2+(m6>>one)
+    let e7 = m3+m5+m1+(m1>>one)
+    let f0 = e0+e6+round
+    let f1 = e1+(e7>>two)
+    let f2 = e2+e4+round
+    let f3 = e3+(e5>>two)
+    let f4 = e2-e4+round
+    let f5 = (e3>>two)-e5
+    let f6 = e0-e6+round
+    let f7 = e7-(e1>>two)
+    v[0] = f0+f7; v[1] = f2+f5; v[2] = f4+f3; v[3] = f6+f1
+    v[4] = f6-f1; v[5] = f4-f3; v[6] = f2-f5; v[7] = f0-f7
+}
+
 @overflow(wrap)
 @inline(always)
 priv fn inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [i16], start: u64) {
@@ -308,19 +335,37 @@ priv fn inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [i16],
     let k = (qp%6).to_u64()
     let shift = qp/6
     let any_ac = false
+    let sum_abs = 0i64
     for entry in coeffs {
         let (i,c) = avc_unpack(entry)
         let p = SCAN8[i].to_u64()
         if p != 0 { any_ac = true }
         let v = Q8[k][Q8_SCALE[(p&3)+(((p>>3)&3)<<2)]]
-        m[p] = ((((c*v*list[i].to_i64())<<shift)+32)>>6).to_i32()
+        let dq = (((c*v*list[i].to_i64())<<shift)+32)>>6
+        m[p] = dq.to_i32()
+        sum_abs += if dq < 0 { -dq } else { dq }
     }
     if !any_ac {
         let v = std.num.clamp((m[0]+32)>>6,-16383i32,16383i32).to_i16()
-        if v != 0 {
-            let vv = std.simd.i16x8.splat(v)
-            for r in 0u64..8 { std.simd.i16x8.store_slice(vv,mut out,start+r*16) }
+        let vv = std.simd.i16x8.splat(v)
+        for r in 0u64..8 { std.simd.i16x8.store_slice(vv,mut out,start+r*16) }
+        return
+    }
+    // 2D H.264 8x8 IDCT amplifies L1 norm by at most 15.1x, so sum_abs <= 2000 cannot overflow i16.
+    if sum_abs <= 2000 {
+        let v = [std.simd.i16x8.splat(0);8]
+        for r in 0u64..8 {
+            let o = r*8
+            v[r] = std.simd.i16x8.from_array([
+                m[o].to_i16(),m[o+1].to_i16(),m[o+2].to_i16(),m[o+3].to_i16(),
+                m[o+4].to_i16(),m[o+5].to_i16(),m[o+6].to_i16(),m[o+7].to_i16()])
         }
+        transpose_samples(mut v)
+        avc_idct8_1d(mut v,std.simd.i16x8.splat(0))
+        transpose_samples(mut v)
+        avc_idct8_1d(mut v,std.simd.i16x8.splat(32))
+        let six = std.simd.i16x8.splat(6)
+        for r in 0u64..8 { std.simd.i16x8.store_slice(v[r]>>six,mut out,start+r*16) }
         return
     }
     for i in 0u64..8 {

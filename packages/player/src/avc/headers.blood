@@ -70,14 +70,16 @@ priv fn rbsp(data: [u8]) -> Vec<u8> fails { Error } {
     let zeros = 0u64
     let i = 1u64
     let run = 1u64
+    let zero16 = std.simd.u8x16.splat(0)
     while i < len {
-        if zeros == 0 && i+8 <= len {
-            let word = std.bytes.load_u64_le(data,i)
-            let has_zero = (word-0x0101010101010101u64) & ~word & 0x8080808080808080u64
-            if has_zero == 0 {
-                i += 8
+        if zeros == 0 && i+16 <= len {
+            let mask = std.simd.boolx16.bitmask(std.simd.u8x16.load(data,i) == zero16)
+            if mask == 0 {
+                i += 16
                 continue
             }
+            let skip = mask.trailing_zeros().to_u64()
+            i += skip
         }
         let c = data[i]
         if zeros == 2 && c == 3 {

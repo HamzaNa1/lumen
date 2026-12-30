@@ -87,7 +87,7 @@ priv struct AvcScratch {
 }
 
 priv fn save_scratch(mut avc: Avc, move s: AvcScratch) {
-    if avc.scratches.len() < AVC_AHEAD { avc.scratches.push(move s) }
+    if avc.scratches.len() < AVC_AHEAD+4 { avc.scratches.push(move s) }
 }
 
 priv fn take_scratch(mut avc: Avc) -> AvcScratch {
@@ -564,10 +564,37 @@ priv fn avc_plan_edges(mut work: AvcWork, start: u64, w: u64, p: Pps) {
     }
 }
 
+priv struct AvcReady {
+    work: AvcWork
+    display: bool
+    skip: bool = false
+    id: u64
+    error: Option<Error> = .None
+}
+
+priv fn avc_finish_single(avc: Avc, mut item: AvcReady) {
+    if item.skip { return }
+    let res = try {
+        if !item.work.bytes.is_empty() {
+            let template = Avc { config: avc.config, refs: [Picture { yuv: [] }] }
+            avc_continue(template,mut item.work,1)?
+        }
+        let header = item.work.header
+        item.work.pic.poc = picture_order(avc,header)
+        let lists = reference_lists(avc,header,item.work.pic.poc)?
+        if avc.config.sps.refs > 1 {
+            resolve_motion(mut item.work.pic,item.work.batch.jobs,avc,lists,header)?
+        }
+        let b = item.work.batch
+        avc_decode_rows_single(mut item.work.pic,item.work.meta,avc,header,lists,b.jobs,b.coeffs,b.has_intra)?
+    }
+    if res is .Err(e) { item.error = .Some(e) }
+}
+
 priv fn avc_plan_packets(avc: Avc, mut packets: [VideoPacket]) needs { std.tasks.Tasks } {
     if packets[0].plan is .Avc { .. } { return }
     let template = Avc { config: avc.config, max_workers: avc.max_workers, refs: [Picture { yuv: [] }] }
-    avc_fill_work(template,mut packets,true)
+    avc_fill_work(template,mut packets,true,avc.config.sps.refs > 1)
 }
 
 // Access unit delimiters and supplemental data can precede a single independent slice.
@@ -583,7 +610,7 @@ priv fn avc_slice_offset(data: [u8], length: u64) -> u64 fails { Error } {
     }
 }
 
-priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false) needs { std.tasks.Tasks } {
+priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false, whole: bool = false) needs { std.tasks.Tasks } {
     let length = avc.config.length_size
     let starts = Vec.with_capacity<u64>(packets.len())
     for item in packets {
@@ -611,8 +638,8 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
                 _ => avc_prepare(avc,dst[k].data[starts[i]..],AvcScratch {}) ?? { continue }
             }
             // Give each packet a head start so its remaining work divides evenly across future pictures.
-            let steps = if initial { n } else { i+1 }
-            let share = if initial { n-i } else { 1u64 }
+            let steps = if whole { 1u64 } else if initial { n } else { i+1 }
+            let share = if whole { 1u64 } else if initial { n-i } else { 1u64 }
             if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
                 dst[k].plan = .Avc { work: move work }
             }
