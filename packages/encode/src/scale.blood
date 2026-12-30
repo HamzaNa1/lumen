@@ -49,6 +49,7 @@ priv struct Planes {
     height: u64 = 0
     dest_width: u64 = 0
     dest_height: u64 = 0
+    max_x: u64 = 0
     x: Vec<AxisFilter> = []
     y: Vec<AxisFilter> = []
 }
@@ -58,6 +59,9 @@ priv fn prepare_axes(mut table: Planes, p: player.YuvPlane, w: u64, h: u64) {
         table.width = p.width
         table.dest_width = w
         table.x = axis(p.width,w,256)
+        let max_x = 0u64
+        for f in table.x { if f.count > max_x { max_x = f.count } }
+        table.max_x = max_x
     }
     if p.height != table.height || h != table.dest_height {
         table.height = p.height
@@ -91,18 +95,92 @@ priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, fi
     let row = p.offset+filter.start*p.stride
     let x = 0u64
     let f = filter.weights
-    if src.depth == 8 && !src.wide.is_empty() && filter.count == 8 &&
-        f[0] == f[7] && f[1] == f[6] && f[2] == f[5] && f[3] == f[4] {
-        while x+16 <= p.width {
-            let sum = std.simd.i16x16.splat(0)
-            for k in 0u64..4 {
-                let a = std.simd.i16x16.load_slice(src.wide,row+x+k*p.stride)
-                let b = std.simd.i16x16.load_slice(src.wide,row+x+(7-k)*p.stride)
-                sum += (a+b)*std.simd.i16x16.splat(f[k])
+    if src.depth == 8 && !src.wide.is_empty() {
+        let wide = src.wide
+        if filter.count == 8 && f[0] == f[7] && f[1] == f[6] && f[2] == f[5] && f[3] == f[4] {
+            while x+16 <= p.width {
+                let sum = std.simd.i16x16.splat(0)
+                for k in 0u64..4 {
+                    let a = std.simd.i16x16.load_slice(wide,row+x+k*p.stride)
+                    let b = std.simd.i16x16.load_slice(wide,row+x+(7-k)*p.stride)
+                    sum += (a+b)*std.simd.i16x16.splat(f[k])
+                }
+                std.simd.i16x16.store_slice(sum,mut line,x)
+                x += 16
             }
-            std.simd.i16x16.store_slice(sum,mut line,x)
+        } else {
+            while x+64 <= p.width {
+                let a = std.simd.i16x16.splat(0)
+                let b = a
+                let c = a
+                let d = a
+                for k in 0u64..filter.count {
+                    let at = row+x+k*p.stride
+                    let w = std.simd.i16x16.splat(f[k])
+                    a += std.simd.i16x16.load_slice(wide,at)*w
+                    b += std.simd.i16x16.load_slice(wide,at+16)*w
+                    c += std.simd.i16x16.load_slice(wide,at+32)*w
+                    d += std.simd.i16x16.load_slice(wide,at+48)*w
+                }
+                std.simd.i16x16.store_slice(a,mut line,x)
+                std.simd.i16x16.store_slice(b,mut line,x+16)
+                std.simd.i16x16.store_slice(c,mut line,x+32)
+                std.simd.i16x16.store_slice(d,mut line,x+48)
+                x += 64
+            }
+            while x+16 <= p.width {
+                let v = std.simd.i16x16.splat(0)
+                for k in 0u64..filter.count {
+                    v += std.simd.i16x16.load_slice(wide,row+x+k*p.stride)*std.simd.i16x16.splat(f[k])
+                }
+                std.simd.i16x16.store_slice(v,mut line,x)
+                x += 16
+            }
+        }
+        while x < p.width {
+            let v = 0i16
+            for k in 0u64..filter.count { v += wide[row+x+k*p.stride]*f[k] }
+            line[x] = v
+            x += 1
+        }
+        return
+    }
+    if src.wide.is_empty() {
+        let bytes = src.bytes
+        while x+64 <= p.width {
+            let a = std.simd.i16x16.splat(0)
+            let b = a
+            let c = a
+            let d = a
+            for k in 0u64..filter.count {
+                let at = row+x+k*p.stride
+                let w = std.simd.i16x16.splat(f[k])
+                a += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at))*w
+                b += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+16))*w
+                c += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+32))*w
+                d += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+48))*w
+            }
+            std.simd.i16x16.store_slice(a,mut line,x)
+            std.simd.i16x16.store_slice(b,mut line,x+16)
+            std.simd.i16x16.store_slice(c,mut line,x+32)
+            std.simd.i16x16.store_slice(d,mut line,x+48)
+            x += 64
+        }
+        while x+16 <= p.width {
+            let v = std.simd.i16x16.splat(0)
+            for k in 0u64..filter.count {
+                v += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,row+x+k*p.stride))*std.simd.i16x16.splat(f[k])
+            }
+            std.simd.i16x16.store_slice(v,mut line,x)
             x += 16
         }
+        while x < p.width {
+            let v = 0i16
+            for k in 0u64..filter.count { v += bytes[row+x+k*p.stride].to_i16()*f[k] }
+            line[x] = v
+            x += 1
+        }
+        return
     }
     while x+64 <= p.width {
         let a = std.simd.i16x16.splat(0)
@@ -111,7 +189,7 @@ priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, fi
         let d = a
         for k in 0u64..filter.count {
             let at = row+x+k*p.stride
-            let w = std.simd.i16x16.splat(filter.weights[k])
+            let w = std.simd.i16x16.splat(f[k])
             a += vertical16(src,at)*w
             b += vertical16(src,at+16)*w
             c += vertical16(src,at+32)*w
@@ -126,17 +204,24 @@ priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, fi
     while x+16 <= p.width {
         let v = std.simd.i16x16.splat(0)
         for k in 0u64..filter.count {
-            v += vertical16(src,row+x+k*p.stride)*std.simd.i16x16.splat(filter.weights[k])
+            v += vertical16(src,row+x+k*p.stride)*std.simd.i16x16.splat(f[k])
         }
         std.simd.i16x16.store_slice(v,mut line,x)
         x += 16
     }
     while x < p.width {
         let v = 0i16
-        for k in 0u64..filter.count { v += sample8(src,row+x+k*p.stride)*filter.weights[k] }
+        for k in 0u64..filter.count { v += sample8(src,row+x+k*p.stride)*f[k] }
         line[x] = v
         x += 1
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn horizontal_filter8(line: [i16], f: AxisFilter) -> i32 {
+    let sum = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,f.start),std.simd.i16x8.load_slice(f.weights,0))
+    (std.simd.i32x4.reduce_add(sum)+8192)>>14
 }
 
 @inline(always)
@@ -178,22 +263,76 @@ priv fn half_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
     x
 }
 
-priv fn scale_rows(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, mut dst: [u8]) {
+// For 3:2 reduction (e.g. 1080p to 720p), interior even and odd pixels share two fixed 6-tap kernels.
+@overflow(wrap)
+priv fn three_two_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
+    for x in 0u64..2 { dst[x] = std.num.clamp(horizontal_filter8(line,filters[x]),0i32,255i32).to_u8() }
+    let we = std.simd.i16x8.load_slice(filters[2].weights,0)
+    let wo = std.simd.i16x8.load_slice(filters[3].weights,0)
+    let s = filters[2].start
+    let x = 2u64
+    let limit = dst.len()-2
+    while x+4 <= limit {
+        let a0 = (std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s),we))+8192)>>14
+        let a1 = (std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+1),wo))+8192)>>14
+        let a2 = (std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+3),we))+8192)>>14
+        let a3 = (std.simd.i32x4.reduce_add(std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+4),wo))+8192)>>14
+        let packed = std.simd.i32x4.clamp(std.simd.i32x4.from_array([a0,a1,a2,a3]),0,255)
+        let values = std.simd.i32x4.to_array(packed)
+        dst[x] = values[0].to_u8()
+        dst[x+1] = values[1].to_u8()
+        dst[x+2] = values[2].to_u8()
+        dst[x+3] = values[3].to_u8()
+        s += 6
+        x += 4
+    }
+    x
+}
+
+priv fn scale_rows_with(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, mut line: [i16], mut dst: [u8]) {
     let w = t.dest_width
-    // The last group can read seven zero-weight lanes past the last source pixel.
-    let line = Vec.filled(p.width+7,0i16)
+    let short = t.max_x <= 8
+    let tx = t.x.view_of()
+    let is_half = w >= 12 && p.width == w*2
+    let is_three_two = w >= 8 && p.width*2 == w*3 && short
     for y in 0u64..dst.len()/w {
         vertical_filter(mut line,src,p,t.y[begin+y])
-        let x = if w >= 12 && p.width == w*2 { half_row(line,t.x,mut dst[y*w..(y+1)*w]) } else { 0u64 }
-        while x+4 <= w {
-            let packed = std.simd.i32x4.from_array([horizontal_filter(line,t.x[x]),horizontal_filter(line,t.x[x+1]),
-                horizontal_filter(line,t.x[x+2]),horizontal_filter(line,t.x[x+3])])
-            let values = std.simd.i32x4.to_array(std.simd.i32x4.clamp(packed,0,255))
-            for k in 0u64..4 { dst[y*w+x+k] = values[k].to_u8() }
-            x += 4
+        let row = y*w
+        let x = if is_half { half_row(line,tx,mut dst[row..row+w]) }
+            else if is_three_two { three_two_row(line,tx,mut dst[row..row+w]) }
+            else { 0u64 }
+        if short {
+            while x+4 <= w {
+                let packed = std.simd.i32x4.from_array([horizontal_filter8(line,tx[x]),horizontal_filter8(line,tx[x+1]),
+                    horizontal_filter8(line,tx[x+2]),horizontal_filter8(line,tx[x+3])])
+                let values = std.simd.i32x4.to_array(std.simd.i32x4.clamp(packed,0,255))
+                dst[row+x] = values[0].to_u8()
+                dst[row+x+1] = values[1].to_u8()
+                dst[row+x+2] = values[2].to_u8()
+                dst[row+x+3] = values[3].to_u8()
+                x += 4
+            }
+            for i in x..w { dst[row+i] = std.num.clamp(horizontal_filter8(line,tx[i]),0i32,255i32).to_u8() }
+        } else {
+            while x+4 <= w {
+                let packed = std.simd.i32x4.from_array([horizontal_filter(line,tx[x]),horizontal_filter(line,tx[x+1]),
+                    horizontal_filter(line,tx[x+2]),horizontal_filter(line,tx[x+3])])
+                let values = std.simd.i32x4.to_array(std.simd.i32x4.clamp(packed,0,255))
+                dst[row+x] = values[0].to_u8()
+                dst[row+x+1] = values[1].to_u8()
+                dst[row+x+2] = values[2].to_u8()
+                dst[row+x+3] = values[3].to_u8()
+                x += 4
+            }
+            for i in x..w { dst[row+i] = std.num.clamp(horizontal_filter(line,tx[i]),0i32,255i32).to_u8() }
         }
-        for i in x..w { dst[y*w+i] = std.num.clamp(horizontal_filter(line,t.x[i]),0i32,255i32).to_u8() }
     }
+}
+
+priv fn scale_rows(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, mut dst: [u8]) {
+    // The last group can read seven zero-weight lanes past the last source pixel.
+    let line = Vec.filled(p.width+7,0i16)
+    scale_rows_with(src,p,t,begin,mut line,mut dst)
 }
 
 @inline(always)
@@ -205,22 +344,46 @@ priv fn narrow16(v: simd<i16,16>, low: i16 = 0, high: i16 = 255) -> simd<u8,16> 
         b[8].to_u8(),b[9].to_u8(),b[10].to_u8(),b[11].to_u8(),b[12].to_u8(),b[13].to_u8(),b[14].to_u8(),b[15].to_u8()])
 }
 
+priv fn narrow_wide8_rows(wide: [i16], p: player.YuvPlane, w: u64, begin: u64, mut dst: [u8]) {
+    let rows = dst.len()/w
+    for r in 0u64..rows {
+        let y = begin+r
+        let at = p.offset+std.num.min(y,p.height-1)*p.stride
+        let out = r*w
+        let x = 0u64
+        while x+16 <= p.width {
+            std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(wide,at+x)),mut dst,out+x)
+            x += 16
+        }
+        for tail in x..p.width { dst[out+tail] = std.num.clamp(wide[at+tail],0i16,255i16).to_u8() }
+        if w > p.width { dst[out+p.width] = dst[out+p.width-1] }
+    }
+}
+
 priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad: bool, threads: u64,
     mut dst: [u8]) needs { std.tasks.Tasks } {
     let p = src.planes[channel]
     if (p.width == w || (pad && p.width+1 == w)) && (p.height == h || (pad && p.height+1 == h)) {
+        if !src.bytes.is_empty() && src.wide.is_empty() {
+            for y in 0u64..h {
+                let at = p.offset+std.num.min(y,p.height-1)*p.stride
+                let _ = std.slice.copy_from(mut dst[y*w..y*w+p.width],src.bytes[at..at+p.width])
+                if w > p.width { dst[y*w+p.width] = dst[y*w+p.width-1] }
+            }
+            return
+        }
+        if src.depth == 8 && !src.wide.is_empty() {
+            narrow_wide8_rows(src.wide,p,w,0,mut dst)
+            return
+        }
         for y in 0u64..h {
             let at = p.offset+std.num.min(y,p.height-1)*p.stride
-            if !src.bytes.is_empty() && src.wide.is_empty() {
-                let _ = std.slice.copy_from(mut dst[y*w..y*w+p.width],src.bytes[at..at+p.width])
-            } else {
-                let x = 0u64
-                while x+16 <= p.width {
-                    std.simd.u8x16.store(narrow16(vertical16(src,at+x)),mut dst,y*w+x)
-                    x += 16
-                }
-                for tail in x..p.width { dst[y*w+tail] = sample8(src,at+tail).to_u8() }
+            let x = 0u64
+            while x+16 <= p.width {
+                std.simd.u8x16.store(narrow16(vertical16(src,at+x)),mut dst,y*w+x)
+                x += 16
             }
+            for tail in x..p.width { dst[y*w+tail] = sample8(src,at+tail).to_u8() }
             if w > p.width { dst[y*w+p.width] = dst[y*w+p.width-1] }
         }
         return
@@ -307,10 +470,10 @@ pub fn Scaler.pixels(s: Scaler) -> [u8] { s.output.view_of() }
 test "bicubic rows match scalar taps at both edges, on short rows and across vector tails" {
     let data = [0u8;1056]
     for i in 0u64..data.len() { data[i] = ((i*113+i*i*31)%256).to_u8() }
-    for width in [1u64,13,64,82,83] {
+    for width in [1u64,13,64,82,83,90] {
         let p = player.YuvPlane { width,height:11,stride:96,offset:3 }
         let src = player.Yuv { bytes:data,wide:[],planes:[p;3],depth:8,full:false,matrix:1,transfer:1 }
-        for w in [3u64,17,32,41,42,99] {
+        for w in [3u64,17,32,41,42,60,99] {
             let t = Planes {}
             prepare_axes(mut t,p,w,7)
             let out = Vec.filled(w*7,0u8)
