@@ -16,6 +16,10 @@ test "VP8 fractional search costs agree with bilinear samples at every phase" {
                 expected += (original[i].to_i64()-value.to_i64()).unsigned_abs()
             }
             assert vp_linear_cost(ref,0,32,original,fx,fy) == expected
+            for limit in [1u64,expected/2,expected,expected+1] {
+                let score = vp_linear_cost(ref,0,32,original,fx,fy,limit)
+                assert std.num.min(limit,score) == std.num.min(limit,expected)
+            }
         }
     }
 }
@@ -92,5 +96,13 @@ test "VP8 references survive WebM, multiple token partitions, motion, filtering 
             index += 1
         }
         assert index == 24
+        let probe = Vp8.new(v,3)?
+        let solid = Vec.filled(v.width*v.height*3/2,128u8)
+        for i in 0u64..2 {
+            let polls = 0u64
+            assert (try probe.picture(solid,|| { polls += 1; polls >= (v.height+15)/16 })) is .Err(.Limit)
+            assert probe.frame == i
+            let _ = probe.picture(solid,|| false)?
+        }
     }
 }

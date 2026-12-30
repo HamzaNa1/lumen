@@ -1,7 +1,5 @@
 namespace encode
 
-priv const VP_BAND_ROWS: u64 = 8
-
 pub struct Vp8 {
     priv video: Video
     priv threads: u64
@@ -13,7 +11,7 @@ pub struct Vp8 {
     priv last: Vec<u8>
     priv golden: Vec<u8>
     priv recon: Vec<u8>
-    priv trials: Vec<VpTrial> = []
+    priv trials: Vec<VpTrial>
 }
 
 pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } fails { player.Error } {
@@ -24,9 +22,8 @@ pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } 
     let bytes = w*h*384
     let density = v.bitrate.to_f64()*v.divisor.to_f64()/(v.width*v.height*v.rate).to_f64()
     let q = std.num.clamp((28.0-9.0*(density/0.15).log2()).round(),6.0,95.0).to_u64()
-    let band = std.num.min(VP_BAND_ROWS,h)
-    let trials: Vec<VpTrial> = Vec.with_capacity(w*band)
-    for _ in 0u64..w*band { trials.push(VpTrial {}) }
+    let trials: Vec<VpTrial> = Vec.with_capacity(w)
+    for _ in 0u64..w { trials.push(VpTrial {}) }
     Vp8 { video,threads:parallelism(threads),q,
         last:Vec.filled(bytes,0u8),golden:Vec.filled(bytes,0u8),recon:Vec.filled(bytes,0u8),trials }
 }
@@ -49,41 +46,29 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let contexts = Vec.filled(w,[0u8;9])
     let lambda = 1+q/26+q*q/1536
     let length = 0u64
-    let cols_per_part = (w+e.threads-1)/e.threads
-    let row = 0u64
-    while row < h {
+    // The next row needs the final modes, including any switch from inter to intra.
+    for row in 0u64..h {
         if cancelled() { fail .Limit }
-        let band_rows = std.num.min(VP_BAND_ROWS,h-row)
-        if !key {
-            vp_search_band(v,pixels,e.last,e.golden,row,band_rows,w,h,lambda,steps,e.threads,modes,mut e.trials)
+        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,steps,e.threads,modes,mut e.trials) }
+        let left = player.VpMode {}
+        let corner = player.VpMode {}
+        let side = [0u8;9]
+        let part = row%parts.len()
+        let before = parts[part].bytes.len()
+        for col in 0u64..w {
+            let pos = player.VpPos { x:col,y:row,w,h }
+            let top = modes[col]
+            let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[col],key,steps)
+            let tokens = e.trials[col].tokens
+            vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
+            vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
+            filters[row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
+            corner = top
+            left = mode
+            modes[col] = mode
         }
-        for r in 0u64..band_rows {
-            let cur_row = row+r
-            let left = player.VpMode {}
-            let corner = player.VpMode {}
-            let side = [0u8;9]
-            let part = cur_row%parts.len()
-            let before = parts[part].bytes.len()
-            for col in 0u64..w {
-                let tile_idx = col/cols_per_part
-                let col0 = tile_idx*cols_per_part
-                let tile_w = std.num.min(cols_per_part,w-col0)
-                let idx = tile_idx*cols_per_part*band_rows+r*tile_w+(col-col0)
-                let pos = player.VpPos { x:col,y:cur_row,w,h }
-                let top = modes[col]
-                let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[idx],key,steps)
-                let tokens = e.trials[idx].tokens
-                vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
-                vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
-                filters[cur_row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
-                corner = top
-                left = mode
-                modes[col] = mode
-            }
-            length += parts[part].bytes.len()-before
-            if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
-        }
-        row += band_rows
+        length += parts[part].bytes.len()-before
+        if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
     }
     player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1)
     vp_frame(v,key,mut header,mut parts)?
