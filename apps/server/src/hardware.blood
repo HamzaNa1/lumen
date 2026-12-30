@@ -101,11 +101,13 @@ priv fn receive_device_one(mut e: DeviceEncoder, frame_pos: u64) -> std.bytes.By
     }
 }
 
+priv const VAAPI_DEPTH: u64 = 4
+
 @derive(Copy)
 priv struct VaapiInFlight {
-    pts: u64
-    key: bool
-    pos: u64
+    pts: u64 = 0
+    key: bool = false
+    pos: u64 = 0
 }
 
 priv fn run_vaapi_segment(format: encode.Video, gpu: str, jobs: std.sync.Channel<VaapiJob>,
@@ -122,7 +124,9 @@ priv fn run_vaapi_segment(format: encode.Video, gpu: str, jobs: std.sync.Channel
     defer VideoDevices.close(handle)
     let mux = encode.Transport.video()
     let prev: Vec<u8> = []
-    let in_flight: Option<VaapiInFlight> = .None
+    let ring = [VaapiInFlight {};4]
+    let head = 0u64
+    let count = 0u64
     while (try jobs.recv()) is .Ok(job) {
         if !job.repeated {
             let old = std.mem.replace(mut prev,move job.pixels)
@@ -137,7 +141,12 @@ priv fn run_vaapi_segment(format: encode.Video, gpu: str, jobs: std.sync.Channel
                 return VaapiSegmentDone { error:.Some(e) }
             }
         }
-        if in_flight is .Some(ready) {
+        ring[(head+count)%VAAPI_DEPTH] = VaapiInFlight { pts:job.pts,key:job.key,pos }
+        count += 1
+        if count >= VAAPI_DEPTH {
+            let ready = ring[head]
+            head = (head+1)%VAAPI_DEPTH
+            count -= 1
             let packet = receive_device_one(mut encoder,ready.pos) catch {
                 e => {
                     failed.store(1,.Release)
@@ -153,9 +162,11 @@ priv fn run_vaapi_segment(format: encode.Video, gpu: str, jobs: std.sync.Channel
                 return VaapiSegmentDone { error:.Some(service_unavailable("Invalid encoded video")) }
             }
         }
-        in_flight = .Some(VaapiInFlight { pts:job.pts,key:job.key,pos })
     }
-    if in_flight is .Some(ready) {
+    while count > 0 {
+        let ready = ring[head]
+        head = (head+1)%VAAPI_DEPTH
+        count -= 1
         let packet = receive_device_one(mut encoder,ready.pos) catch {
             e => {
                 failed.store(1,.Release)
@@ -194,7 +205,9 @@ priv fn run_vaapi_batch(pending: std.sync.Channel<DeviceBatchWork>) -> DeviceBat
     let frames = move work.frames
     let handle = encoder.handle
     let packets: Vec<std.bytes.Bytes> = Vec.with_capacity(frames.len())
-    let in_flight: Option<u64> = .None
+    let ring = [0u64;4]
+    let head = 0u64
+    let count = 0u64
     for i in 0u64..frames.len() {
         let pos = encoder.position
         submit_device_one(mut encoder,frames[i].view_of()) catch {
@@ -203,7 +216,12 @@ priv fn run_vaapi_batch(pending: std.sync.Channel<DeviceBatchWork>) -> DeviceBat
                 return DeviceBatchDone { frames:move frames,error:.Some(e) }
             }
         }
-        if in_flight is .Some(prev_pos) {
+        ring[(head+count)%VAAPI_DEPTH] = pos
+        count += 1
+        if count >= VAAPI_DEPTH {
+            let prev_pos = ring[head]
+            head = (head+1)%VAAPI_DEPTH
+            count -= 1
             let packet = receive_device_one(mut encoder,prev_pos) catch {
                 e => {
                     VideoDevices.close(handle)
@@ -212,9 +230,11 @@ priv fn run_vaapi_batch(pending: std.sync.Channel<DeviceBatchWork>) -> DeviceBat
             }
             packets.push(move packet)
         }
-        in_flight = .Some(pos)
     }
-    if in_flight is .Some(last_pos) {
+    while count > 0 {
+        let last_pos = ring[head]
+        head = (head+1)%VAAPI_DEPTH
+        count -= 1
         let packet = receive_device_one(mut encoder,last_pos) catch {
             e => {
                 VideoDevices.close(handle)

@@ -85,15 +85,16 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
         threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
         ?? { fail service_unavailable("Cannot read this video track") }
     if settings.encoder == "vaapi" {
-        let jobs = std.sync.Channel.new<VaapiJob>(4)
-        let free = std.sync.Channel.new<Vec<u8>>(4)
+        let depth = 10u64
+        let jobs = std.sync.Channel.new<VaapiJob>(depth)
+        let free = std.sync.Channel.new<Vec<u8>>(depth)
         defer {
             std.sync.Channel.close(jobs)
             std.sync.Channel.release(move jobs)
             std.sync.Channel.close(free)
             std.sync.Channel.release(move free)
         }
-        for _ in 0u64..4 { let _ = free.send([]) }
+        for _ in 0u64..depth { let _ = free.send([]) }
         let failed = std.sync.Atomic.new(0u64)
         let format = piece.video
         let (done,produced) = scope {

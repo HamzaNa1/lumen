@@ -16,6 +16,8 @@
     X(vaDestroyBuffer) X(vaMapBuffer) X(vaUnmapBuffer) X(vaBeginPicture) X(vaRenderPicture) \
     X(vaEndPicture) X(vaSyncSurface)
 
+enum { VA_SLOTS = 4, VA_REFS = 3, VA_SURFACES = VA_SLOTS + VA_REFS };
+
 typedef struct {
     VideoDevice base;
     void *lib, *drm;
@@ -23,9 +25,9 @@ typedef struct {
     VADisplay dpy;
     VAContextID context;
     VAConfigID config;
-    VASurfaceID surfaces[5];
-    VAImage upload[2];
-    VABufferID coded[2];
+    VASurfaceID surfaces[VA_SURFACES];
+    VAImage upload[VA_SLOTS];
+    VABufferID coded[VA_SLOTS];
     unsigned submit_slot, recv_slot;
     VAPictureH264 previous;
     unsigned packed;
@@ -37,12 +39,12 @@ typedef struct {
 
 static void va_close(VideoDevice *device) {
     Va *v = (Va *)device;
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned i = 0; i < VA_SLOTS; ++i) {
         if (v->coded[i] != VA_INVALID_ID) v->vaDestroyBuffer(v->dpy, v->coded[i]);
         if (v->upload[i].image_id != VA_INVALID_ID) v->vaDestroyImage(v->dpy, v->upload[i].image_id);
     }
     if (v->context != VA_INVALID_ID) v->vaDestroyContext(v->dpy, v->context);
-    if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, 5);
+    if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, VA_SURFACES);
     if (v->config != VA_INVALID_ID) v->vaDestroyConfig(v->dpy, v->config);
     if (v->initialized) v->vaTerminate(v->dpy);
     if (v->fd >= 0) close(v->fd);
@@ -194,7 +196,7 @@ static void copy_coded(uint8_t *dst, const uint8_t *src, size_t size) {
 static int va_receive(VideoDevice *device, uint8_t *out, size_t cap) {
     Va *v = (Va *)device;
     unsigned slot = v->recv_slot;
-    v->recv_slot ^= 1u;
+    v->recv_slot = (slot + 1u) % VA_SLOTS;
     VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded[slot], 2000000000ULL)
                                  : VA_STATUS_ERROR_UNIMPLEMENTED;
     if (rc == VA_STATUS_ERROR_UNIMPLEMENTED) rc = v->vaSyncSurface(v->dpy, v->surfaces[slot]);
@@ -227,7 +229,7 @@ static int va_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
     int key = pos == 0;
     VAPictureH264 invalid = { .picture_id = VA_INVALID_SURFACE, .flags = VA_PICTURE_H264_INVALID };
     VAEncPictureParameterBufferH264 pic = {
-        .CurrPic = { .picture_id = v->surfaces[2 + frame % 3], .frame_idx = pos & 255,
+        .CurrPic = { .picture_id = v->surfaces[VA_SLOTS + frame % VA_REFS], .frame_idx = pos & 255,
                      .TopFieldOrderCnt = 2 * pos, .BottomFieldOrderCnt = 2 * pos },
         .coded_buf = v->coded[slot], .frame_num = pos & 255, .pic_init_qp = 26,
         .pic_fields.bits = { .idr_pic_flag = key, .reference_pic_flag = 1,
@@ -253,7 +255,7 @@ static int va_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
     VAStatus status = v->vaRenderPicture(v->dpy, v->context, p.ids, p.count);
     if (v->vaEndPicture(v->dpy, v->context) || status) goto done;
     result = 0;
-    v->submit_slot ^= 1u;
+    v->submit_slot = (slot + 1u) % VA_SLOTS;
     v->previous = pic.CurrPic;
     v->previous.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
 done:
@@ -264,9 +266,9 @@ done:
 VideoDevice *va_open(const VideoConfig *c, const char *path) {
     Va *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
-    v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close, .max_pending = 2 };
-    v->config = v->context = v->coded[0] = v->coded[1] = VA_INVALID_ID;
-    v->upload[0].image_id = v->upload[1].image_id = VA_INVALID_ID;
+    v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close, .max_pending = VA_SLOTS };
+    v->config = v->context = VA_INVALID_ID;
+    for (unsigned s = 0; s < VA_SLOTS; ++s) v->coded[s] = v->upload[s].image_id = VA_INVALID_ID;
     v->fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat info;
     if (v->fd < 0 || fstat(v->fd, &info) || !S_ISCHR(info.st_mode)) goto fail;
@@ -284,13 +286,13 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     v->initialized = 1;
     if (!configure(v, VAEntrypointEncSlice) && !configure(v, VAEntrypointEncSliceLP)) goto fail;
     unsigned w = (c->width + 15) & ~15u, h = (c->height + 15) & ~15u;
-    if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, 5, NULL, 0))
+    if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, VA_SURFACES, NULL, 0))
         goto fail;
     v->allocated = 1;
-    if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, 5, &v->context))
+    if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, VA_SURFACES, &v->context))
         goto fail;
     VAImageFormat format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
-    for (unsigned s = 0; s < 2; ++s) {
+    for (unsigned s = 0; s < VA_SLOTS; ++s) {
         if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload[s])) goto fail;
         if (v->upload[s].width != w || v->upload[s].height != h ||
             v->upload[s].format.fourcc != VA_FOURCC_NV12 || v->upload[s].num_planes < 2) goto fail;
@@ -301,16 +303,19 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
         }
         if (!init_padding(v, &v->upload[s])) goto fail;
     }
-    unsigned cap = w * h * 2 + 65536;
+    unsigned cap = w * h + 131072;
+    if (cap < c->bitrate / 2) cap = c->bitrate / 2;
+    if (cap < 262144) cap = 262144;
     if (cap > 16777216) cap = 16777216;
-    // Mesa 22 fills size, buf and next but leaves the coded segment's status and bit_offset untouched.
+    // Mesa 22 (VA-API <= 1.17) leaves the coded segment's status and bit_offset untouched;
+    // newer Mesa allocates only the segment header for buf->data and overflows if initial != NULL.
     const char *vendor = v->vaQueryVendorString(v->dpy);
     void *initial = NULL;
-    if (vendor && strstr(vendor, "Mesa")) {
+    if (vendor && strstr(vendor, "Mesa") && (major < 1 || (major == 1 && minor <= 17))) {
         initial = calloc(1, cap);
         if (!initial) goto fail;
     }
-    for (unsigned s = 0; s < 2; ++s) {
+    for (unsigned s = 0; s < VA_SLOTS; ++s) {
         VAStatus rc = v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, initial, &v->coded[s]);
         if (rc) {
             free(initial);
