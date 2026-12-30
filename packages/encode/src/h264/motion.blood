@@ -319,7 +319,7 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
             if !aborted { p8_total = total }
         }
         if !aborted && total < cost { cost = total; mb = trial }
-        if cost <= lambda*288+768 || (kind == P8 && !aborted && split == [seed;4]) { break }
+        if cost <= std.num.max(lambda,4u64)*288+768 || (kind == P8 && !aborted && split == [seed;4]) { break }
     }
     cost
 }

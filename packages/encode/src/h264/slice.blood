@@ -192,7 +192,7 @@ priv fn predict_mb(src: AvcInput, original_u8: [u8], original: [i16], mut s: Avc
     let chroma = if src.key { 0u64 } else { sad8(original[256..],8,pred,256,8,16) }
     // A flat luma match can still move a saturated edge into the wrong block.
     let color = chroma > 96+24*lambda && chroma*3 > inter
-    if src.key || color || inter > 1536+lambda*300 {
+    if src.key || color || inter > 1536+std.num.max(lambda,4u64)*300 {
         let mode = 2u8
         let spatial_pred = [0i16;384]
         let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut spatial_pred)

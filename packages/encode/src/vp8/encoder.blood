@@ -70,10 +70,10 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
                 let cols_in_band = std.num.min(col_chunk,w-band*col_chunk)
                 let tidx = band*strip_rows*col_chunk+r*cols_in_band+(col-band*col_chunk)
                 let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[tidx],key,steps)
-                let tokens = e.trials[tidx].tokens
-                vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
-                vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
-                filters[cur_row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
+                let empty = e.trials[tidx].tokens.mask == 0
+                vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,empty)
+                vp_tokens(mut parts[part],e.model,mut stats,e.trials[tidx].tokens,mode.mode != 4,mut side,mut contexts[col])
+                filters[cur_row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || !empty }
                 corner = top
                 left = mode
                 modes[col] = mode
