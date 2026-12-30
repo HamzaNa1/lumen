@@ -200,28 +200,25 @@ priv fn predict_mb_row(src: AvcInput, original_u8: [u8], original: [i16],
     let lambda_sad = LAMBDA_SAD[qp.to_u64()].to_u64()
     let lambda_satd = LAMBDA_SATD[qp.to_u64()].to_u64()
     let attenuation = std.num.max(0i64,target-51)
-    // Fast P-skip (x264 fast_pskip=1): if the P_SKIP predictor already quantizes/decimates to zero
-    // across luma and chroma, emit SKIP immediately without running motion search or mode decision.
+    // Fast P-skip (x264 fast_pskip=1): check luma first with zero IDCTs and early-exit decimation;
+    // only compensate and test chroma when luma already decimates to zero.
     if !src.key {
         let skip_mv = predict_motion(neighbors,Coded {},0)
         let skip_limit = std.num.max(256u64,135*lambda_sad)
         let skip_sad = eval_mv_sad16(original_u8,original,src.ref,x,py,skip_mv,skip_limit)
         if skip_sad < skip_limit {
             let trial = Coded { valid:true,kind:SKIP,qp,motion:[skip_mv;4] }
-            compensate(src.ref,x,py,trial,mut pred)
+            compensate_plane(src.ref,x,py,trial,0,1,mut pred)
             let q = quantizer(qp,false,attenuation)
-            residual_plane(original,mut pred[..256],q,0,mut trial,mut r,true)
-            if trial.pattern == 0 {
+            if try_zero_luma(original,pred[..256],q) {
+                compensate_plane(src.ref,x,py,trial,1,3,mut pred)
                 let uv = quantizer(encoder_chroma_qp(qp),false,attenuation)
-                residual_plane(original[256..320],mut pred[256..320],uv,1,mut trial,mut r,true)
-                if trial.pattern == 0 {
-                    residual_plane(original[320..384],mut pred[320..384],uv,2,mut trial,mut r,true)
-                    if trial.pattern == 0 {
-                        save_prediction(mut recon_y,w,x,y_off,16,pred)
-                        save_prediction(mut recon_u,w/2,x/2,y_off,8,pred[256..320])
-                        save_prediction(mut recon_v,w/2,x/2,y_off,8,pred[320..384])
-                        return trial
-                    }
+                if try_zero_chroma(original[256..320],pred[256..320],uv) &&
+                    try_zero_chroma(original[320..384],pred[320..384],uv) {
+                    save_prediction(mut recon_y,w,x,y_off,16,pred)
+                    save_prediction(mut recon_u,w/2,x/2,y_off,8,pred[256..320])
+                    save_prediction(mut recon_v,w/2,x/2,y_off,8,pred[320..384])
+                    return trial
                 }
             }
         }

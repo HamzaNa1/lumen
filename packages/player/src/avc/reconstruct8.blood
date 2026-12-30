@@ -943,7 +943,7 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
 
 @inline(always)
 @overflow(wrap)
-priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [i16], dst_row: u64) {
+priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst_row: u64) {
     let t = [std.simd.i16x8.splat(0);8]
     let b = [std.simd.i16x8.splat(0);8]
     for i in 0u64..8 { t[i] = widen8_u8(pix,base+i*across) }
@@ -952,20 +952,20 @@ priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [i16], ds
     transpose_samples(mut b)
     for k in 0u64..8 {
         let off = (dst_row+k)*16
-        std.simd.i16x8.store_slice(t[k],mut dst,off)
-        std.simd.i16x8.store_slice(b[k],mut dst,off+8)
+        store8_u8(t[k],mut dst,off)
+        store8_u8(b[k],mut dst,off+8)
     }
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn avc_store_strip8_u8(mut pix: [u8], base: u64, across: u64, src: [i16], src_row: u64) {
+priv fn avc_store_strip8_u8(mut pix: [u8], base: u64, across: u64, src: [u8], src_row: u64) {
     let t = [std.simd.i16x8.splat(0);8]
     let b = [std.simd.i16x8.splat(0);8]
     for k in 0u64..8 {
         let off = (src_row+k)*16
-        t[k] = std.simd.i16x8.load_slice(src,off)
-        b[k] = std.simd.i16x8.load_slice(src,off+8)
+        t[k] = widen8_u8(src,off)
+        b[k] = widen8_u8(src,off+8)
     }
     transpose_samples(mut t)
     transpose_samples(mut b)
@@ -979,7 +979,7 @@ priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, 
     if active == 0 { return }
     let has_e0 = active&1 != 0
     if has_e0 && x0 < 4 { return }
-    let buf = [0i16;320]
+    let buf = [0u8;320]
     if has_e0 {
         avc_load_strip8_u8(chunk,row_off+x0-4,stride,mut buf,0)
         if active&14 != 0 { avc_load_strip8_u8(chunk,row_off+x0+4,stride,mut buf,8) }
@@ -994,7 +994,7 @@ priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, 
         let edge = a.trailing_zeros()
         a &= a-1
         let lim = if edge == 0 { lim0 } else { internal }
-        if avc_filter16_h(mut buf,(4+edge*4)*16,16,lim,strengths[edge*4..edge*4+4],8) { changed = true }
+        if avc_filter16_h_u8(mut buf,(4+edge*4)*16,16,lim,strengths[edge*4..edge*4+4]) { changed = true }
     }
     if !changed { return }
     if has_e0 {

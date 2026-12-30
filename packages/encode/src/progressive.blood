@@ -131,7 +131,7 @@ priv fn submit_picture(mut p: Progressive) -> Output {
 priv fn write_picture(mut p: Progressive, packet: [u8], pts: u64) fails { player.Error } {
     let key = p.frame%p.format.gop == 0
     let length = std.num.max(1u64,(90000*p.format.divisor+p.format.rate/2)/p.format.rate)
-    if p.settings.video == .Vp8 {
+    if p.settings.video == .Vp8 || p.settings.video == .Avc {
         p.video.push(packet,pts,pts,length,key) ?? { fail .Limit }
     } else {
         let (frame,config) = stream.avc_picture(packet,key) ?? { fail .Video }
@@ -166,7 +166,12 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
             p.format.bitrate = std.num.clamp(if p.settings.video == .Device { density/6 } else { density },
                 500000u64,50000000u64)
         }
-        if p.settings.video == .Avc { p.encoder = .Avc { state:H264.new(p.format,p.settings.threads,.Some(23))? } }
+        if p.settings.video == .Avc {
+            let h264 = H264.new(p.format,p.settings.threads,.Some(23),true)?
+            let config = h264.avc_config()?
+            p.image = stream.Mp4Track { width:p.format.width,height:p.format.height,config:move config }
+            p.encoder = .Avc { state:move h264 }
+        }
     }
     // VP8 decoders can enforce the bitstream's BT.601 matrix even when WebM says otherwise.
     let _ = p.scale.frame_from(mut p.src,mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
@@ -293,6 +298,10 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
     if p.done {
         if p.sequence < 2 { fail .Malformed }
         return .End
+    }
+    if p.frame > 0 && p.settings.video != .Device && pipeline(p.format,p.settings.threads) {
+        read_progressive_group(mut p,0,load,cancelled)?
+        return .More
     }
     progressive_input(mut p,load,cancelled)?
     if p.prepared { submit_picture(mut p) } else { .More }

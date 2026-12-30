@@ -128,15 +128,16 @@ priv fn satd16x16_i16(a: [i16], stride_a: u64, b: [i16], stride_b: u64) -> u64 {
 @inline(always)
 @overflow(wrap)
 priv fn satd16x4_u8(src: [u8], pitch: u64, pred: [u8], start: u64, stride: u64) -> u64 {
-    let lo = [std.simd.i16x8.splat(0);4]
-    let hi = [std.simd.i16x8.splat(0);4]
-    for r in 0u64..4 {
-        let d = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,r*pitch))-
-            std.simd.i16x16.widen_u8(std.simd.u8x16.load(pred,start+r*stride))
-        let a = std.simd.i16x16.to_array(d)
-        lo[r] = std.simd.i16x8.from_array([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]])
-        hi[r] = std.simd.i16x8.from_array([a[8],a[9],a[10],a[11],a[12],a[13],a[14],a[15]])
-    }
+    let lo = [
+        widen8_u8_enc(src,0)-widen8_u8_enc(pred,start),
+        widen8_u8_enc(src,pitch)-widen8_u8_enc(pred,start+stride),
+        widen8_u8_enc(src,2*pitch)-widen8_u8_enc(pred,start+2*stride),
+        widen8_u8_enc(src,3*pitch)-widen8_u8_enc(pred,start+3*stride)]
+    let hi = [
+        widen8_u8_enc(src,8)-widen8_u8_enc(pred,start+8),
+        widen8_u8_enc(src,pitch+8)-widen8_u8_enc(pred,start+stride+8),
+        widen8_u8_enc(src,2*pitch+8)-widen8_u8_enc(pred,start+2*stride+8),
+        widen8_u8_enc(src,3*pitch+8)-widen8_u8_enc(pred,start+3*stride+8)]
     satd8x4_rows(lo)+satd8x4_rows(hi)
 }
 
@@ -171,26 +172,27 @@ priv fn satd_u8(src: [u8], pitch: u64, pred: [u8], start: u64, stride: u64, w: u
 priv fn averaged_satd_u8(src: [u8], pitch: u64, a: [u8], at: u64, stride_a: u64, b: [u8], start: u64, stride_b: u64, w: u64, h: u64) -> u64 {
     let total = 0u64
     let y = 0u64
+    let one = std.simd.i16x8.splat(1)
     if w == 16 {
-        let one8 = std.simd.u8x16.splat(1)
-        let lo = [std.simd.i16x8.splat(0);4]
-        let hi = [std.simd.i16x8.splat(0);4]
         while y < h {
-            for r in 0u64..4 {
-                let p = std.simd.u8x16.load(a,at+(y+r)*stride_a)
-                let q = std.simd.u8x16.load(b,start+(y+r)*stride_b)
-                let avg = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
-                let d = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+r)*pitch))-std.simd.i16x16.widen_u8(avg)
-                let t = std.simd.i16x16.to_array(d)
-                lo[r] = std.simd.i16x8.from_array([t[0],t[1],t[2],t[3],t[4],t[5],t[6],t[7]])
-                hi[r] = std.simd.i16x8.from_array([t[8],t[9],t[10],t[11],t[12],t[13],t[14],t[15]])
-            }
+            let s0 = y*pitch
+            let a0 = at+y*stride_a
+            let b0 = start+y*stride_b
+            let lo = [
+                widen8_u8_enc(src,s0)-((widen8_u8_enc(a,a0)+widen8_u8_enc(b,b0)+one)>>one),
+                widen8_u8_enc(src,s0+pitch)-((widen8_u8_enc(a,a0+stride_a)+widen8_u8_enc(b,b0+stride_b)+one)>>one),
+                widen8_u8_enc(src,s0+2*pitch)-((widen8_u8_enc(a,a0+2*stride_a)+widen8_u8_enc(b,b0+2*stride_b)+one)>>one),
+                widen8_u8_enc(src,s0+3*pitch)-((widen8_u8_enc(a,a0+3*stride_a)+widen8_u8_enc(b,b0+3*stride_b)+one)>>one)]
+            let hi = [
+                widen8_u8_enc(src,s0+8)-((widen8_u8_enc(a,a0+8)+widen8_u8_enc(b,b0+8)+one)>>one),
+                widen8_u8_enc(src,s0+pitch+8)-((widen8_u8_enc(a,a0+stride_a+8)+widen8_u8_enc(b,b0+stride_b+8)+one)>>one),
+                widen8_u8_enc(src,s0+2*pitch+8)-((widen8_u8_enc(a,a0+2*stride_a+8)+widen8_u8_enc(b,b0+2*stride_b+8)+one)>>one),
+                widen8_u8_enc(src,s0+3*pitch+8)-((widen8_u8_enc(a,a0+3*stride_a+8)+widen8_u8_enc(b,b0+3*stride_b+8)+one)>>one)]
             total += satd8x4_rows(lo)+satd8x4_rows(hi)
             y += 4
         }
         return total
     }
-    let one = std.simd.i16x8.splat(1)
     while y < h {
         let s0 = y*pitch
         let a0 = at+y*stride_a
@@ -687,6 +689,76 @@ priv fn restore_quant_pair(mut pred: [i16], at: u64, stride: u64, q: Quantizer,
     } else {
         restore_pair(mut pred,at,stride,q,c0,c1,false,0,0,n0,n1)
     }
+}
+
+// Early-exit skip check: verify all luma/chroma blocks decimate to zero without running IDCT or modifying Residual.
+@overflow(wrap)
+priv fn try_zero_luma(original: [i16], pred: [i16], q: Quantizer) -> bool {
+    if residual_zero(original,pred,q,true,false) { return true }
+    let zero = std.simd.i16x8.splat(0)
+    let ac = [[0i16;16];2]
+    let counts = [0u8;2]
+    let mb_score = 0u64
+    for q_idx in 0u64..4 {
+        let qx = (q_idx&1)*8
+        let qy = (q_idx>>1)*128
+        let q_score = 0u64
+        for row_pair in 0u64..2 {
+            let at = qy+row_pair*64+qx
+            let rows = [zero;4]
+            for j in 0u64..4 {
+                let start = at+j*16
+                rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
+            }
+            if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
+            rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+            for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
+            if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
+            counts[0] = pair_scan(rows,0,mut ac[0])
+            counts[1] = pair_scan(rows,4,mut ac[1])
+            if counts[0] != 0 { q_score += decimate_score(ac[0],0) }
+            if counts[1] != 0 { q_score += decimate_score(ac[1],0) }
+            if mb_score+q_score >= 5 && q_score >= 4 { return false }
+        }
+        if q_score >= 4 {
+            mb_score += q_score
+            if mb_score >= 5 { return false }
+        }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn try_zero_chroma(original: [i16], pred: [i16], q: Quantizer) -> bool {
+    if residual_zero(original,pred,q,false,true) { return true }
+    let zero = std.simd.i16x8.splat(0)
+    let ac = [[0i16;16];2]
+    let dc = [0i32;4]
+    let ac_score = 0u64
+    for pair in 0u64..2 {
+        let at = pair*32
+        let rows = [zero;4]
+        for j in 0u64..4 {
+            let start = at+j*8
+            rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
+        }
+        if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
+        rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+        let first = std.simd.i16x8.to_array(rows[0])
+        dc[pair*2] = first[0].to_i32()
+        dc[pair*2+1] = first[4].to_i32()
+        rows[0] &= std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
+        for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
+        if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
+        if pair_scan(rows,0,mut ac[0]) != 0 { ac_score += decimate_score(ac[0],1) }
+        if pair_scan(rows,4,mut ac[1]) != 0 { ac_score += decimate_score(ac[1],1) }
+        if ac_score >= 7 { return false }
+    }
+    let a = dc[0]+dc[1]
+    let b = dc[0]-dc[1]
+    let c = dc[2]+dc[3]
+    let d = dc[2]-dc[3]
+    quant_dc(q,a+c) == 0 && quant_dc(q,b+d) == 0 && quant_dc(q,a-c) == 0 && quant_dc(q,b-d) == 0
 }
 
 priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u64, mut mb: Coded, mut r: Residual, decimate: bool = false) {

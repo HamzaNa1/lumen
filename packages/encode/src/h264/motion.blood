@@ -127,20 +127,26 @@ priv fn row_sad16_u8(x: simd<u8,16>, y: simd<u8,16>) -> u64 {
 priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64, limit: u64 = std.u64.MAX) -> u64 {
     if height == 0 || height > 16 || pitch > 65536 || stride > 65536 ||
         (height-1)*pitch+16 > a.len() || start+(height-1)*stride+16 > b.len() { return limit }
+    let sb = b[start..start+(height-1)*stride+16]
     let sum = std.simd.i16x16.splat(0)
     if height == 16 && limit < 16*16*255 {
+        let off = 0u64
         for i in 0u64..8 {
-            sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(b,start+i*stride))
+            sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(sb,off))
+            off += stride
         }
         let half = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
         if half >= limit { return limit }
         for i in 8u64..16 {
-            sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(b,start+i*stride))
+            sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(sb,off))
+            off += stride
         }
         return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
     }
+    let off = 0u64
     for i in 0u64..height {
-        sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(b,start+i*stride))
+        sum += abs_diff_u8x16(std.simd.u8x16.load(a,i*pitch),std.simd.u8x16.load(sb,off))
+        off += stride
     }
     (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
 }
@@ -202,10 +208,36 @@ priv struct Search {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn half_cached(ref: Reference, x: i64, y: i64, w: u64, h: u64, v: Vector) -> bool {
     !ref.half.is_empty() && x >= 0 && y >= 0 &&
         x+w.to_i64()+set((v.x&3) == 3).to_i64() <= ref.width.to_i64() &&
         y+h.to_i64()+set((v.y&3) == 3).to_i64() <= ref.height.to_i64()
+}
+
+@cold
+priv fn border_sad(s: Search, v: Vector, limit: u64) -> u64 {
+    let pred = [0i16;256]
+    player.avc_inter_block_u8(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
+    block_sad(s.src16,pred,0,s.w,s.w,s.h,limit)
+}
+
+@cold
+priv fn border_satd(s: Search, v: Vector) -> u64 {
+    let pred = [0i16;256]
+    player.avc_inter_block_u8(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
+    if s.w == 16 && s.h == 16 { return satd16x16_i16(s.src16,16,pred,16) }
+    let cost = 0u64
+    let y0 = 0u64
+    while y0 < s.h {
+        let x0 = 0u64
+        while x0 < s.w {
+            cost += satd8x8_i16(s.src16,y0*16+x0,16,pred,y0*s.w+x0,s.w)
+            x0 += 8
+        }
+        y0 += 8
+    }
+    cost
 }
 
 @inline
@@ -224,9 +256,7 @@ priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
     } else if half_cached(s.ref,x,y,s.w,s.h,v) {
         cost += subpel_sad(s,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64(),limit)
     } else {
-        let pred = [0i16;256]
-        player.avc_inter_block_u8(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
-        cost += block_sad(s.src16,pred,0,s.w,s.w,s.h,limit)
+        cost += border_sad(s,v,limit)
     }
     if cost < s.score { s.score = cost; s.best = v }
 }
@@ -267,20 +297,7 @@ priv fn try_vector_satd(mut s: Search, dx: i64, dy: i64, lambda_satd: u64) {
     } else if half_cached(s.ref,x,y,s.w,s.h,v) {
         cost += subpel_satd(s,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64())
     } else {
-        let pred = [0i16;256]
-        player.avc_inter_block_u8(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
-        if s.w == 16 && s.h == 16 { cost += satd16x16_i16(s.src16,16,pred,16) }
-        else {
-            let y0 = 0u64
-            while y0 < s.h {
-                let x0 = 0u64
-                while x0 < s.w {
-                    cost += satd8x8_i16(s.src16,y0*16+x0,16,pred,y0*s.w+x0,s.w)
-                    x0 += 8
-                }
-                y0 += 8
-            }
-        }
+        cost += border_satd(s,v)
     }
     if cost < s.score { s.score = cost; s.best = v }
 }
@@ -366,17 +383,17 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool, neighbors: Surrou
         try_vector(mut s,(best.x.to_i64()+2)&(-4i64),(best.y.to_i64()+2)&(-4i64))
         if s.score == 100000000 { try_vector(mut s,0,0) }
     }
-    if full && s.score > subpel_thresh*6 {
+    if full && s.score > subpel_thresh*12 {
         for step in [32i64,16] {
             let center = s.best
             diamond(mut s,step,center)
-            if s.score <= subpel_thresh*4 { break }
+            if s.score <= subpel_thresh*6 { break }
         }
     }
     if full {
         if s.score > subpel_thresh*3 {
             let prev = s.best
-            for _ in 0u64..3 {
+            for _ in 0u64..2 {
                 let v = s.best
                 hexagon_dir(mut s,prev)
                 if s.best == v || s.score <= exact_thresh { break }
@@ -399,7 +416,7 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool, neighbors: Surrou
     if s.score > subpel_thresh {
         let center = s.best
         diamond(mut s,2,center)
-        if full && s.score > subpel_thresh*3/2 {
+        if full && s.score > subpel_thresh*2 {
             let qcenter = s.best
             diamond(mut s,1,qcenter)
         }
@@ -416,20 +433,17 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
     let cost = 100000000u64
     let seed = previous
     let skip_mv = predict_motion(neighbors,Coded {},0)
-    // Try P16 first, then P16X8/P8X16 pruned by SAD before SATD, then P8 only when rectangular splits beat P16.
+    // Match x264 veryfast: search P16 first, then P16X8/P8X16 only when P16 leaves significant residual.
     let p16_sad = 100000000u64
-    let rect_best_sad = 100000000u64
-    let rect_h = [Vector {};2]
-    let rect_v = [Vector {};2]
-    for kind in [P16,P16X8,P8X16,P8] {
-        if kind == P8 && rect_best_sad >= p16_sad { break }
+    for kind in [P16,P16X8,P8X16] {
+        if kind != P16 && p16_sad <= 512+48*lambda_sad { break }
         let trial = Coded { valid:true,kind,qp:mb.qp }
         let w = if kind == P16 || kind == P16X8 { 16u64 } else { 8u64 }
         let h = if kind == P16 || kind == P8X16 { 16u64 } else { 8u64 }
-        let mode_bits = if kind == P16 { 1u64 } else if kind == P8 { 7u64 } else { 3u64 }
+        let mode_bits = if kind == P16 { 1u64 } else { 3u64 }
         let total = lambda_satd*mode_bits
         let sad_total = lambda_sad*mode_bits
-        let sad_limit = if kind == P8 { std.num.min(p16_sad,rect_best_sad)+p16_sad/20 } else { p16_sad+p16_sad/16 }
+        let sad_limit = p16_sad
         let part_mvs = [Vector {};4]
         let aborted = for i in 0u64..part_count(kind) {
             let at = part_index(kind,i)
@@ -446,41 +460,18 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
                 total += s.score
             } else {
                 try_vector(mut s,seed.x.to_i64(),seed.y.to_i64())
-                if kind == P8 {
-                    let rh = rect_h[at/2]
-                    let rv = rect_v[at%2]
-                    if rh != seed { try_vector(mut s,rh.x.to_i64(),rh.y.to_i64()) }
-                    if rv != seed && rv != rh { try_vector(mut s,rv.x.to_i64(),rv.y.to_i64()) }
-                    if prediction != seed && prediction != rh && prediction != rv {
-                        try_vector(mut s,prediction.x.to_i64(),prediction.y.to_i64())
-                    }
-                    if s.score > 200 {
-                        let hx = (s.best.x.to_i64()+1)&(-2i64)
-                        let hy = (s.best.y.to_i64()+1)&(-2i64)
-                        try_vector(mut s,hx-2,hy); try_vector(mut s,hx+2,hy)
-                        try_vector(mut s,hx,hy-2); try_vector(mut s,hx,hy+2)
-                    }
+                if prediction != seed { try_vector(mut s,prediction.x.to_i64(),prediction.y.to_i64()) }
+                let nbr = if kind == P16X8 {
+                    if i == 0 { neighbors.top.motion[2] } else { neighbors.left.motion[3] }
                 } else {
-                    if prediction != seed { try_vector(mut s,prediction.x.to_i64(),prediction.y.to_i64()) }
-                    let nbr = if kind == P16X8 {
-                        if i == 0 { neighbors.top.motion[2] } else { neighbors.left.motion[3] }
-                    } else {
-                        if i == 0 { neighbors.left.motion[1] } else { neighbors.right.motion[2] }
-                    }
-                    if nbr != seed && nbr != prediction { try_vector(mut s,nbr.x.to_i64(),nbr.y.to_i64()) }
-                    if s.score > 512 {
-                        let fx = (s.best.x.to_i64()+2)&(-4i64)
-                        let fy = (s.best.y.to_i64()+2)&(-4i64)
-                        try_vector(mut s,fx-4,fy); try_vector(mut s,fx+4,fy)
-                        try_vector(mut s,fx,fy-4); try_vector(mut s,fx,fy+4)
-                    }
-                    if s.score > 256 {
-                        let hx = (s.best.x.to_i64()+1)&(-2i64)
-                        let hy = (s.best.y.to_i64()+1)&(-2i64)
-                        try_vector(mut s,hx-2,hy); try_vector(mut s,hx+2,hy)
-                        try_vector(mut s,hx,hy-2); try_vector(mut s,hx,hy+2)
-                    }
-                    if kind == P16X8 { rect_h[i] = s.best } else { rect_v[i] = s.best }
+                    if i == 0 { neighbors.left.motion[1] } else { neighbors.right.motion[2] }
+                }
+                if nbr != seed && nbr != prediction { try_vector(mut s,nbr.x.to_i64(),nbr.y.to_i64()) }
+                if s.score > 384 {
+                    let hx = (s.best.x.to_i64()+1)&(-2i64)
+                    let hy = (s.best.y.to_i64()+1)&(-2i64)
+                    try_vector(mut s,hx-2,hy); try_vector(mut s,hx+2,hy)
+                    try_vector(mut s,hx,hy-2); try_vector(mut s,hx,hy+2)
                 }
                 sad_total += s.score
                 if sad_total >= sad_limit { break true }
@@ -495,8 +486,6 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
             }
         } else { false }
         if !aborted && kind != P16 {
-            if (kind == P16X8 || kind == P8X16) && sad_total < rect_best_sad { rect_best_sad = sad_total }
-            // Only compute SATD for split candidates that pass the SAD filter.
             for i in 0u64..part_count(kind) {
                 let at = part_index(kind,i)
                 let px = (at%2)*8
@@ -512,7 +501,6 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
         if !aborted && total < cost { cost = total; mb = trial }
         if cost <= 700+80*lambda_satd { break }
     }
-    // Refine quarter-pel only on the winning split partition (no redundant SATD re-evaluation).
     if mb.kind != P16 {
         let kind = mb.kind
         let w = if kind == P16X8 { 16u64 } else { 8u64 }
@@ -539,7 +527,7 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
     cost
 }
 
-priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i16]) {
+priv fn compensate_plane(ref: Reference, x: u64, y: u64, mb: Coded, plane_start: u64, plane_end: u64, mut prediction: [i16]) {
     let full = mb.kind == P16 || mb.kind == SKIP
     let w = if full || mb.kind == P16X8 { 16u64 } else { 8u64 }
     let h = if full || mb.kind == P8X16 { 16u64 } else { 8u64 }
@@ -552,7 +540,7 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
         let v = mb.motion[part]
         let sx = (x+px).to_i64()+(v.x.to_i64()>>2)
         let sy = (y+py).to_i64()+(v.y.to_i64()>>2)
-        for plane in 0u64..3 {
+        for plane in plane_start..plane_end {
             let factor = if plane == 0 { 1u64 } else { 2u64 }
             let origin = if plane == 0 { 0u64 } else { size+(plane-1)*size/4 }
             let start = if plane == 0 { 0u64 } else { 256+(plane-1)*64 }
@@ -622,58 +610,63 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
     }
 }
 
+priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i16]) {
+    compensate_plane(ref,x,y,mb,0,3,mut prediction)
+}
+
 @overflow(wrap)
 priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start: u64, stride: u64, w: u64, h: u64, limit: u64) -> u64 {
     if h == 0 || h > 16 || pitch > 65536 || stride > 65536 ||
         (h-1)*16+w > src.len() || at+(h-1)*pitch+w > a.len() || start+(h-1)*stride+w > b.len() { return limit }
     let one8 = std.simd.u8x16.splat(1)
     if w == 16 {
+        let sa = a[at..at+(h-1)*pitch+16]
+        let sb = b[start..start+(h-1)*stride+16]
         let sum = std.simd.i16x16.splat(0)
+        let oa = 0u64
+        let ob = 0u64
         if h == 16 {
             for y in 0u64..8 {
-                let p = std.simd.u8x16.load(a,at+y*pitch)
-                let q = std.simd.u8x16.load(b,start+y*stride)
+                let p = std.simd.u8x16.load(sa,oa)
+                let q = std.simd.u8x16.load(sb,ob)
                 let prediction = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
                 sum += abs_diff_u8x16(std.simd.u8x16.load(src,y*16),prediction)
+                oa += pitch
+                ob += stride
             }
             let half = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
             if half >= limit { return limit }
             for y in 8u64..16 {
-                let p = std.simd.u8x16.load(a,at+y*pitch)
-                let q = std.simd.u8x16.load(b,start+y*stride)
+                let p = std.simd.u8x16.load(sa,oa)
+                let q = std.simd.u8x16.load(sb,ob)
                 let prediction = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
                 sum += abs_diff_u8x16(std.simd.u8x16.load(src,y*16),prediction)
+                oa += pitch
+                ob += stride
             }
             return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
         }
         for y in 0u64..h {
-            let p = std.simd.u8x16.load(a,at+y*pitch)
-            let q = std.simd.u8x16.load(b,start+y*stride)
+            let p = std.simd.u8x16.load(sa,oa)
+            let q = std.simd.u8x16.load(sb,ob)
             let prediction = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
             sum += abs_diff_u8x16(std.simd.u8x16.load(src,y*16),prediction)
-        }
-        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
-    }
-    if (h-1)*16+16 <= src.len() && at+(h-1)*pitch+16 <= a.len() && start+(h-1)*stride+16 <= b.len() {
-        let mask = std.simd.u8x16.from_array([255u8,255,255,255,255,255,255,255,0,0,0,0,0,0,0,0])
-        let sum = std.simd.i16x16.splat(0)
-        for y in 0u64..h {
-            let p = std.simd.u8x16.load(a,at+y*pitch)
-            let q = std.simd.u8x16.load(b,start+y*stride)
-            let prediction = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
-            let x = std.simd.u8x16.load(src,y*16)
-            let diff = (std.simd.u8x16.sat_sub(x,prediction)|std.simd.u8x16.sat_sub(prediction,x))&mask
-            sum += std.simd.i16x16.widen_u8(diff)
+            oa += pitch
+            ob += stride
         }
         return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
     }
     let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
     let sum = zero
+    let oa = at
+    let ob = start
     for y in 0u64..h {
-        let prediction = (widen8_u8_enc(a,at+y*pitch)+widen8_u8_enc(b,start+y*stride)+one)>>one
+        let prediction = (widen8_u8_enc(a,oa)+widen8_u8_enc(b,ob)+one)>>one
         let diff = widen8_u8_enc(src,y*16)-prediction
         sum += std.simd.i16x8.max(diff,zero-diff)
+        oa += pitch
+        ob += stride
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
