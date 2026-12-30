@@ -423,8 +423,7 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         }
         work.batch.lists = move lists
         let b = work.batch
-        avc_reconstruct(mut work.pic,work.meta,avc,header,b.lists,b.jobs,b.coeffs,false,workers)?
-        avc_wave_picture(mut work.pic.yuv,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps,workers)?
+        avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps,avc,header,b.lists,workers)?
         avc_mark(mut avc,mut queued,header)
         save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
@@ -564,37 +563,10 @@ priv fn avc_plan_edges(mut work: AvcWork, start: u64, w: u64, p: Pps) {
     }
 }
 
-priv struct AvcReady {
-    work: AvcWork
-    display: bool
-    skip: bool = false
-    id: u64
-    error: Option<Error> = .None
-}
-
-priv fn avc_finish_single(avc: Avc, mut item: AvcReady) {
-    if item.skip { return }
-    let res = try {
-        if !item.work.bytes.is_empty() {
-            let template = Avc { config: avc.config, refs: [Picture { yuv: [] }] }
-            avc_continue(template,mut item.work,1)?
-        }
-        let header = item.work.header
-        item.work.pic.poc = picture_order(avc,header)
-        let lists = reference_lists(avc,header,item.work.pic.poc)?
-        if avc.config.sps.refs > 1 {
-            resolve_motion(mut item.work.pic,item.work.batch.jobs,avc,lists,header)?
-        }
-        let b = item.work.batch
-        avc_decode_rows_single(mut item.work.pic,item.work.meta,avc,header,lists,b.jobs,b.coeffs,b.has_intra)?
-    }
-    if res is .Err(e) { item.error = .Some(e) }
-}
-
 priv fn avc_plan_packets(avc: Avc, mut packets: [VideoPacket]) needs { std.tasks.Tasks } {
     if packets[0].plan is .Avc { .. } { return }
     let template = Avc { config: avc.config, max_workers: avc.max_workers, refs: [Picture { yuv: [] }] }
-    avc_fill_work(template,mut packets,true,avc.config.sps.refs > 1)
+    avc_fill_work(template,mut packets,true)
 }
 
 // Access unit delimiters and supplemental data can precede a single independent slice.
@@ -610,7 +582,7 @@ priv fn avc_slice_offset(data: [u8], length: u64) -> u64 fails { Error } {
     }
 }
 
-priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false, whole: bool = false) needs { std.tasks.Tasks } {
+priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false) needs { std.tasks.Tasks } {
     let length = avc.config.length_size
     let starts = Vec.with_capacity<u64>(packets.len())
     for item in packets {
@@ -638,8 +610,8 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
                 _ => avc_prepare(avc,dst[k].data[starts[i]..],AvcScratch {}) ?? { continue }
             }
             // Give each packet a head start so its remaining work divides evenly across future pictures.
-            let steps = if whole { 1u64 } else if initial { n } else { i+1 }
-            let share = if whole { 1u64 } else if initial { n-i } else { 1u64 }
+            let steps = if initial { n } else { i+1 }
+            let share = if initial { n-i } else { 1u64 }
             if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
                 dst[k].plan = .Avc { work: move work }
             }

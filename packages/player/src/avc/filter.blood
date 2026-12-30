@@ -762,9 +762,44 @@ priv fn avc_needs_seam(active: AvcActivity, y: u64, g: u64, w: u64) -> bool {
 @overflow(wrap)
 @inline(always)
 priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff], w: u64, rows: u64,
-    plane: u64, n: u64, y: u64, at: u64, i: u64, seams: [std.sync.Channel<AvcBoundary>], complete: std.sync.Channel<AvcBand>, p: Pps) {
+    plane: u64, n: u64, y: u64, at: u64, i: u64, seams: [std.sync.Channel<AvcBoundary>], complete: std.sync.Channel<AvcBand>, p: Pps,
+    avc: Avc, sh: Slice, lists: RefLists, mv: AvcMotionField, current: i64, plane_start: u64) {
     let stride = w*n
     let height = band.len()/(n*stride)
+    // Reconstruct inter blocks directly into this band while its rows stay warm in L2 cache.
+    let empty_res: [i16] = []
+    let r_buf = [0i16;256]
+    let mc_left = [0i16;256]
+    let mc_right = [0i16;256]
+    for r in 0u64..height {
+        let my = y+r
+        let base = r*n*stride
+        let mx = 0u64
+        while mx < w {
+            let addr = my*w+mx
+            let job = jobs[addr]
+            if job.reuse || job.intra { mx += 1; continue }
+            if job.copy {
+                let x = mx
+                mx += 1
+                while mx < w && jobs[my*w+mx].copy && !jobs[my*w+mx].reuse { mx += 1 }
+                let a = avc.refs[lists.frames[0][0]].yuv
+                for row_y in 0u64..n {
+                    let pos = base+row_y*stride+x*n
+                    copy_samples(mut band,pos,a,at+pos,(mx-x)*n)
+                }
+                continue
+            }
+            mx += 1
+            let mb = avc_mb(meta,addr+1)
+            if mb.intra { continue }
+            let area = AvcArea { x: (mx-1)*n, y: my*n, offset: plane_start, w: n, h: n,
+                stride, height: rows*n, base: at+base+(mx-1)*n }
+            let has = mb.cbp != 0 && avc_eval_plane_tx(plane,mb,p,coeffs,mut r_buf)
+            if has { inter_picture_plane(mut band,at,plane,mv,current,addr,area,avc,sh,lists,r_buf,false,mb.uniform,mut mc_left,mut mc_right) }
+            else { inter_picture_plane(mut band,at,plane,mv,current,addr,area,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right) }
+        }
+    }
     let top = if y == 0 { Vec.with_capacity<i16>(0) } else { Vec.filled(stride*4,0i16) }
     let first = if y == 0 { Vec.with_capacity<i16>(0) } else { Vec.filled(stride,0i16) }
     let below = y+height
@@ -861,8 +896,10 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
     let _ = complete.send(AvcBand { n,y,offset: at-top.len(), pixels: move top, failed })
 }
 
-priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps, workers: u64 = 8) needs { std.tasks.Tasks } fails { Error } {
+priv fn avc_wave_picture(mut pic: Picture, active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, workers: u64 = 8) needs { std.tasks.Tasks } fails { Error } {
+    let current = avc_poc(pic,false,false)
+    let mv = pic.mv
     let y = w*rows*256
     let end = y+y/2
     let lanes = std.num.max(1u64,std.num.min(workers,std.tasks.Tasks.width()))
@@ -872,7 +909,7 @@ priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdg
     for _ in 1u64..count { channels.push_linear(std.sync.Channel.new<AvcBoundary>((w+rows+2+AVC_STEP-1)/AVC_STEP)) }
     let seams = channels.view_of()
     let complete = std.sync.Channel.new<AvcBand>(count+2)
-    std.tasks.par_for_chunks_mut<i16>(mut pix,step,|i, mut band| {
+    std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,step,|i, mut band| {
         let from = i*step
         let last = from+band.len()
         while last > from {
@@ -883,9 +920,9 @@ priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdg
             let row = (first-start)/(n*n*w)
             // Keep the luma and chroma widths constant through reconstruction and filtering.
             if plane == 0 {
-                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p)
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start)
             } else {
-                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p)
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start)
             }
             last = first
         }
@@ -900,7 +937,7 @@ priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdg
             if (active.seam[at>>5]>>(at&31).to_u32())&1 == 0 { continue }
             for row in 1u64..4 {
                 let col = row*stride+x*strip.n
-                copy_samples(mut pix,strip.offset+col,strip.pixels,col,strip.n)
+                copy_samples(mut pic.yuv,strip.offset+col,strip.pixels,col,strip.n)
             }
         }
     }

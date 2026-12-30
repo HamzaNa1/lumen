@@ -712,11 +712,6 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
                 p.waiting = p.video
                 return .Read { sample: samples[p.next_v+n] }
             }
-            let batch = avc_independent_count(p)
-            if batch >= 2 {
-                avc_submit_batch(mut p,batch)?
-                continue
-            }
             let item = p.packets.remove(0) ?? { fail .Video }
             if !p.packets.is_empty() && (item.plan is .Avc { .. } || item.plan is .Vp8 { .. }) {
                 submit_parallel(mut p,move item)?
@@ -760,104 +755,6 @@ priv const AVC_AHEAD: u64 = 8
 priv const VP8_AHEAD: u64 = 6
 priv const VP9_AHEAD: u64 = 5
 
-// Consecutive non-reference AVC pictures plus one following reference picture all read the same
-// reference list and POC base, so they can reconstruct and deblock on independent workers.
-priv fn avc_independent_count(p: Playback) -> u64 needs { std.tasks.Tasks } {
-    if p.packets.len() < 2 || p.queued.len() >= 16 { return 0 }
-    let .H264 { decoder } = p.v else { return 0 }
-    let workers = avc_workers(decoder)
-    if decoder.config.sps.refs <= 1 || workers < 3 { return 0 }
-    let cap = std.num.min(p.packets.len(),std.num.min(std.num.min(4u64,workers-1),17-p.queued.len()))
-    let count = 0u64
-    for i in 0u64..cap {
-        let .Avc { work } = p.packets[i].plan else { break }
-        if !work.bytes.is_empty() { break }
-        if !work.header.reference && !work.header.clear && work.header.forget.is_empty() {
-            count += 1
-        } else {
-            count += 1
-            break
-        }
-    }
-    count
-}
-
-priv fn avc_submit_batch(mut p: Playback, count: u64) needs { std.tasks.Tasks } fails { Error } {
-    let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
-    let config = decoder.config
-    let workers = avc_workers(decoder)
-    let parse_workers = if workers > count { workers-count } else { 1u64 }
-    let samples = p.movie.tracks[p.video].samples
-    let limit_time = video_time(p)
-    let ready = Vec.with_capacity<AvcReady>(count)
-    let size = (config.sps.mbw*config.sps.mbh).to_u64()*384
-    let rest = Vec.with_capacity<VideoPacket>(p.packets.len()-count)
-    let idx = 0u64
-    let old = std.mem.replace(mut p.packets,[])
-    for item in move old {
-        if idx < count {
-            let .Avc { work } = move item.plan else { fail .Video }
-            let sample = samples[p.next_v+idx]
-            let display = sample.pts >= limit_time
-            let skip = !display && !work.header.reference
-            if !skip { work.pic.yuv = move take_wide(mut decoder.pool,size).samples }
-            ready.push(AvcReady { work: move work, display, skip, id: p.next_v+idx+1 })
-        } else {
-            rest.push(move item)
-        }
-        idx += 1
-    }
-    avc_attach_scratches(mut decoder,mut rest)
-    let pending = std.sync.Channel.new<Vec<VideoPacket>>(1)
-    let _ = pending.send(move rest)
-    let ahead_packets: Vec<VideoPacket> = []
-    scope {
-        let parse = fork {
-            let packets = pending.recv() ?? []
-            if !packets.is_empty() {
-                let template = Avc { config, max_workers: parse_workers, refs: [Picture { yuv: [] }] }
-                avc_fill_work(template,mut packets,false,true)
-            }
-            packets
-        }
-        std.tasks.par_for_chunks_mut<AvcReady>(mut ready,1,|_, mut part| {
-            avc_finish_single(decoder,mut part[0])
-        })
-        ahead_packets = std.tasks.Task.join_ok(move parse)
-    }
-    std.sync.Channel.release(move pending)
-    p.packets = move ahead_packets
-    p.starting = false
-    let first_err: Option<Error> = .None
-    for item in move ready {
-        if item.error is .Some(e) {
-            if first_err is .None { first_err = .Some(e) }
-            if !item.work.pic.yuv.is_empty() { recycle_wide(mut decoder.pool,move item.work.pic.yuv) }
-            recycle_mv(mut decoder.mv_pool,move item.work.pic.mv)
-            save_scratch(mut decoder,AvcScratch { meta: move item.work.meta, edges: move item.work.edges, batch: move item.work.batch, active: move item.work.active })
-            continue
-        }
-        if first_err is .Some(_) {
-            if !item.work.pic.yuv.is_empty() { recycle_wide(mut decoder.pool,move item.work.pic.yuv) }
-            recycle_mv(mut decoder.mv_pool,move item.work.pic.mv)
-            save_scratch(mut decoder,AvcScratch { meta: move item.work.meta, edges: move item.work.edges, batch: move item.work.batch, active: move item.work.active })
-            continue
-        }
-        if item.skip {
-            recycle_mv(mut decoder.mv_pool,move item.work.pic.mv)
-            save_scratch(mut decoder,AvcScratch { meta: move item.work.meta, edges: move item.work.edges, batch: move item.work.batch, active: move item.work.active })
-            accept_video(mut p,Frame {},false)?
-            continue
-        }
-        avc_mark(mut decoder,mut p.queued,item.work.header)
-        let frame = avc_wrap_picture(mut decoder,move item.work.pic,item.display,mut p.queued,item.id)
-        save_scratch(mut decoder,AvcScratch { meta: move item.work.meta, edges: move item.work.edges, batch: move item.work.batch, active: move item.work.active })
-        if (try accept_video(mut p,move frame,item.display)) is .Err(e) { first_err = .Some(e) }
-    }
-    p.v = .H264 { decoder: move decoder }
-    if first_err is .Some(e) { fail e }
-}
-
 priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.tasks.Tasks } fails { Error } {
     let avc_config: Option<AvcConfig> = .None
     let workers = p.workers
@@ -881,7 +778,7 @@ priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.t
             let packets = pending.recv() ?? []
             if avc_config is .Some(config) {
                 let avc = Avc { config, max_workers: workers, refs: [Picture { yuv: [] }] }
-                avc_fill_work(avc,mut packets,false,config.sps.refs > 1)
+                avc_fill_work(avc,mut packets)
             } else { vp_fill_packets(mut packets) }
             packets
         }
