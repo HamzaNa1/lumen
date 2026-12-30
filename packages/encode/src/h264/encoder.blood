@@ -101,9 +101,9 @@ priv fn picture_quality(v: Video, pixels: [u8], crf: Option<i64>, key: bool) -> 
     // footage, varying the quantizer between adjacent blocks costs more than it saves.
     let correction = std.num.max(1.25*detail,-detail-2.0).round().to_i64()
     let strength = std.num.clamp(correction,0i64,4i64)
-    let aq_center = std.num.clamp((64.0+6.0*(activity/5.0).log2()).round().to_i64(),58i64,76i64)
+    let aq_center = std.num.clamp((56.0+3.0*(activity/5.0).log2()).round().to_i64(),50i64,66i64)
     let floor = if crf is .Some(q) { std.num.clamp(q+4+std.num.min(correction,6i64),12i64,51i64) }
-        else if key { 26+std.num.clamp(detail.round().to_i64(),0i64,6i64) }
+        else if key { 29+std.num.clamp(detail.round().to_i64(),0i64,6i64) }
         else { 18i64 }
     (floor,strength,aq_center)
 }

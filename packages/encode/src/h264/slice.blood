@@ -172,9 +172,9 @@ priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: 
         let frac = if bits >= 2 { (energy>>(bits-2))&3 } else { 0u64 }
         (bits*4+frac).to_i64()
     }
-    let raw = (log4-center)/4
-    let hi = if constant_quality { 1i64 } else { 4i64 }
-    let adjust = std.num.clamp(raw,-5i64,hi)
+    let raw = if constant_quality { (log4-center)/4 } else { (log4-center)/3 }
+    let hi = if constant_quality { 1i64 } else { 5i64 }
+    let adjust = std.num.clamp(raw,-6i64,hi)
     std.num.clamp(target+adjust*strength/4,12i64,51i64)
 }
 

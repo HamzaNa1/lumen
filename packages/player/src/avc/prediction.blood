@@ -195,3 +195,26 @@ pub fn avc_loop_edge(mut pixels: [i16], x: u64, y: u64, stride: u64, vertical: b
     let i = (qp-16).to_u64()
     avc_filter_edge(mut pixels,at,across,along,n,AvcLimit { alpha:i,beta:BETA[i] },strength,chroma,8)
 }
+
+pub fn avc_loop_v_mb(mut pixels: [i16], x: u64, y: u64, stride: u64, active: u64, qp0: i64, qp_int: i64, strengths: [u8;16]) {
+    if active == 0 || stride < 16 || x+16 > stride || (y+16)*stride > pixels.len() { return }
+    let lim0 = if active&1 != 0 && qp0 >= 16 && qp0 <= 51 {
+        let i = (qp0-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    let internal = if qp_int >= 16 && qp_int <= 51 {
+        let i = (qp_int-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    let mask = active
+    if lim0.beta == 0 { mask &= 14 }
+    if internal.beta == 0 { mask &= 1 }
+    if mask == 0 { return }
+    if (mask&(mask-1)) == 0 {
+        let e = mask.trailing_zeros()
+        let lim = if e == 0 { lim0 } else { internal }
+        avc_filter_edge(mut pixels,y*stride+x+e*4,1,stride,4,lim,strengths[e*4..e*4+4],false,8)
+        return
+    }
+    avc_filter_v_mb(mut pixels,y*stride,x,stride,mask,lim0,internal,strengths[..],8)
+}

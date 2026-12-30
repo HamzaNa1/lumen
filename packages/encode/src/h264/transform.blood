@@ -377,6 +377,79 @@ priv fn dc_transform(mut dc: [i32;16], q: Quantizer, luma: bool, mut coded: [i16
     count
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn pair_idct(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
+    let one = std.simd.i16x8.splat(1)
+    let a = rows[0]+rows[2]
+    let b = rows[0]-rows[2]
+    let c = (rows[1]>>one)-rows[3]
+    let d = rows[1]+(rows[3]>>one)
+    [a+d,b+c,b-c,a-d]
+}
+
+@overflow(wrap)
+priv fn restore_pair(mut pixels: [i16], at: u64, stride: u64, q: Quantizer,
+    c0: [i16;16], c1: [i16;16], separate: bool, dc0: i32, dc1: i32, n0: u8, n1: u8) {
+    let has0 = n0 != 0 || (separate && dc0 != 0)
+    let has1 = n1 != 0 || (separate && dc1 != 0)
+    if !has0 && !has1 { return }
+    if !has0 { restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1); return }
+    if !has1 { restore4(mut pixels,at,stride,q,c0,separate,dc0,n0); return }
+    let m0 = if separate { dc0 } else { c0[0].to_i32()*q.inverse[0] }
+    let m1 = if separate { dc1 } else { c1[0].to_i32()*q.inverse[0] }
+    let buf = [0i16;32]
+    buf[0] = m0.to_i16()
+    buf[4] = m1.to_i16()
+    let sum0 = if m0 < 0 { -m0 } else { m0 }
+    let sum1 = if m1 < 0 { -m1 } else { m1 }
+    let mask0 = coefficient_mask(c0)&0xfffe
+    let bits = mask0
+    while bits != 0 {
+        let i = bits.trailing_zeros().to_u64()
+        bits &= bits-1
+        let j = player.SCAN4[i].to_u64()
+        let v = c0[i].to_i32()*q.inverse[(j&1)+((j>>2)&1)]
+        sum0 += if v < 0 { -v } else { v }
+        buf[(j>>2)*8+(j&3)] = v.to_i16()
+    }
+    let mask1 = coefficient_mask(c1)&0xfffe
+    bits = mask1
+    while bits != 0 {
+        let i = bits.trailing_zeros().to_u64()
+        bits &= bits-1
+        let j = player.SCAN4[i].to_u64()
+        let v = c1[i].to_i32()*q.inverse[(j&1)+((j>>2)&1)]
+        sum1 += if v < 0 { -v } else { v }
+        buf[(j>>2)*8+4+(j&3)] = v.to_i16()
+    }
+    if sum0 > 3000 || sum1 > 3000 {
+        restore4(mut pixels,at,stride,q,c0,separate,dc0,n0)
+        restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1)
+        return
+    }
+    let rows = [
+        std.simd.i16x8.load_slice(buf,0),std.simd.i16x8.load_slice(buf,8),
+        std.simd.i16x8.load_slice(buf,16),std.simd.i16x8.load_slice(buf,24)]
+    // Row 1D inverse transform via transpose -> vertical butterfly -> transpose -> vertical butterfly.
+    let mid = pair_transpose(pair_idct(pair_transpose(rows)))
+    let one = std.simd.i16x8.splat(1)
+    let r32 = std.simd.i16x8.splat(32)
+    let six = std.simd.i16x8.splat(6)
+    let zero = std.simd.i16x8.splat(0)
+    let peak = std.simd.i16x8.splat(255)
+    let a = mid[0]+mid[2]+r32
+    let b = mid[0]-mid[2]+r32
+    let c = (mid[1]>>one)-mid[3]
+    let d = mid[1]+(mid[3]>>one)
+    let out = [a+d,b+c,b-c,a-d]
+    for y in 0u64..4 {
+        let k = at+y*stride
+        let v = std.simd.i16x8.load_slice(pixels,k)+(out[y]>>six)
+        std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,v)),mut pixels,k)
+    }
+}
+
 @overflow(wrap)
 priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [i16;16], separate: bool, dc: i32, count: u8) {
     let m0_val = if separate { dc } else { coeff[0].to_i32()*q.inverse[0] }
@@ -507,8 +580,8 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         forward_blocks(original,pred,at,n,q,separate,mut r.ac[index..],mut dc[i..],mut mb.counts[index..])
     }
     if is_inter {
-        let luma_limit = if mb.qp >= 28 { 4u64 } else if mb.qp >= 24 { 2u64 } else { 0u64 }
-        let chroma_limit = if mb.qp >= 26 { 5u64 } else { 0u64 }
+        let luma_limit = if mb.qp >= 34 { 3u64 } else if mb.qp >= 28 { 1u64 } else { 0u64 }
+        let chroma_limit = if mb.qp >= 30 { 4u64 } else { 0u64 }
         if y {
             for g in 0u64..4 {
                 let score = 0u64
@@ -564,10 +637,11 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         mb.dc[plane] = dc_transform(mut dc,q,y,mut r.dc[plane])
         if !y && mb.dc[plane] != 0 && mb.pattern < 16 { mb.pattern |= 16 }
     }
-    for i in 0u64..blocks {
-        if mb.counts[base+i] == 0 && (!separate || dc[i] == 0) { continue }
+    for pair in 0u64..blocks/2 {
+        let i = pair*2
         let at = (i%(n/4))*4+(i/(n/4))*4*n
-        restore4(mut pred,at,n,q,r.ac[base+i],separate,dc[i],mb.counts[base+i])
+        let index = base+i
+        restore_pair(mut pred,at,n,q,r.ac[index],r.ac[index+1],separate,dc[i],dc[i+1],mb.counts[index],mb.counts[index+1])
     }
 }
 
