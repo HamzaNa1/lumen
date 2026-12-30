@@ -70,7 +70,6 @@ priv fn reference_samples(v: VideoDecoder, ref: u64) -> [i16] fails { Error } {
     }
 }
 
-// A reference frame borrows pixels until the next decode. Materialize it before retaining it.
 pub fn Playback.yuv(p: Playback, frame: Frame) -> Option<Yuv> from { p, frame } fails { Error } {
     let source = frame.source
     let ref = source.reference

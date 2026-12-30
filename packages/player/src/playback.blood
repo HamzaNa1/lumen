@@ -340,7 +340,7 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback needs { s
     p
 }
 
-// The recipient must pass each picture through VideoRenderer before presenting it.
+// Consume borrowed planes before advancing, or materialize them to keep the picture.
 pub fn Playback.open_deferred(move movie: Movie, target: Selection, borrow_references: bool = false, workers: u64 = 0)
     -> Playback needs { std.tasks.Tasks } fails { Error } {
     let p = Playback { movie: move movie, deferred: true, borrow_references, workers }
@@ -352,7 +352,7 @@ pub fn Playback.materialize(mut p: Playback, mut frame: Frame) needs { std.tasks
     let ref = frame.source.reference
     if ref == 0 { return }
     if frame.source.pending_samples != 0 {
-        frame.source.samples = snapshot_samples(mut p.v,ref)?
+        frame.source.samples = snapshot_samples(mut p.v,ref,frame.source.pending_samples)?
         frame.source.pending_samples = 0
     } else { frame.source.bytes = anchor_pixels(p.v,ref)?.to_vec() }
     frame.source.reference = 0
@@ -596,7 +596,7 @@ priv fn copy_reference(samples: [i16], move dst: Vec<i16> = []) -> Vec<i16> need
     move dst
 }
 
-priv fn snapshot_samples(mut v: VideoDecoder, ref: u64) -> Vec<i16> needs { std.tasks.Tasks } fails { Error } {
+priv fn snapshot_samples(mut v: VideoDecoder, ref: u64, length: u64) -> Vec<i16> needs { std.tasks.Tasks } fails { Error } {
     if v is .Vp9Video { decoder: vp } {
         if ref > vp.pictures.len() { fail .Video }
         let .Vp9Video { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
@@ -604,35 +604,18 @@ priv fn snapshot_samples(mut v: VideoDecoder, ref: u64) -> Vec<i16> needs { std.
         v = .Vp9Video { decoder: move decoder }
         return move dst
     }
-    if v is .H264 { .. } {
+    let dst = if v is .H264 { .. } {
         let .H264 { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
-        let found: Option<Vec<i16>> = .None
-        for pic in decoder.refs {
-            if pic.display_id == ref {
-                let dst = take_wide(mut decoder.pool,pic.yuv.len())
-                found = .Some(copy_reference(pic.yuv,move dst.samples))
-                break
-            }
-        }
+        let buf = take_wide(mut decoder.pool,length)
         v = .H264 { decoder: move decoder }
-        if move found is .Some(samples) { return move samples }
-        fail .Video
-    }
-    if v is .H265 { .. } {
+        move buf.samples
+    } else if v is .H265 { .. } {
         let .H265 { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
-        let found: Option<Vec<i16>> = .None
-        for pic in decoder.dpb {
-            if pic.display_id == ref {
-                let dst = take_wide(mut decoder.pool.yuv,pic.yuv.len())
-                found = .Some(copy_reference(pic.yuv,move dst.samples))
-                break
-            }
-        }
+        let buf = take_wide(mut decoder.pool.yuv,length)
         v = .H265 { decoder: move decoder }
-        if move found is .Some(samples) { return move samples }
-        fail .Video
-    }
-    copy_reference(reference_samples(v,ref)?)
+        move buf.samples
+    } else { [] }
+    copy_reference(reference_samples(v,ref)?,move dst)
 }
 
 priv fn anchor_pixels(v: VideoDecoder, age: u64) -> [u8] from { v } fails { Error } {
