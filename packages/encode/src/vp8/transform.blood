@@ -220,6 +220,34 @@ priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step:
     if last != 0 { tokens.mask |= 1u32<<block.to_u32() }
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn vp_store_pair(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
+    c0: [i32;16], c1: [i32;16], l0: u8, l1: u8) {
+    let r0 = [0i16;16]
+    let r1 = [0i16;16]
+    if l0 > 1 { player.vp_idct4_into(c0,mut r0,0) } else { r0 = [((c0[0]+4)>>3).to_i16();16] }
+    if l1 > 1 { player.vp_idct4_into(c1,mut r1,0) } else { r1 = [((c1[0]+4)>>3).to_i16();16] }
+    let zero = std.simd.i16x8.splat(0)
+    let hi = std.simd.i16x8.splat(255)
+    for y in 0u64..4 {
+        let pv = std.simd.i16x8.load_slice(pred,offset+y*pitch)
+        let rv = std.simd.i16x8.from_array([
+            r0[y*4],r0[y*4+1],r0[y*4+2],r0[y*4+3],
+            r1[y*4],r1[y*4+1],r1[y*4+2],r1[y*4+3]])
+        let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rv)))
+        let d = at+y*stride
+        recon[d] = c[0].to_u8()
+        recon[d+1] = c[1].to_u8()
+        recon[d+2] = c[2].to_u8()
+        recon[d+3] = c[3].to_u8()
+        recon[d+4] = c[4].to_u8()
+        recon[d+5] = c[5].to_u8()
+        recon[d+6] = c[6].to_u8()
+        recon[d+7] = c[7].to_u8()
+    }
+}
+
 @overflow(wrap)
 priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
     coeff: [i32;16], last: u8) {
@@ -294,13 +322,24 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
         vp_quantize(mut dc,mut tokens,24,steps.y2,false)
         if tokens.end[24] != 0 { player.vp_walsh(mut dc) }
     }
-    for i in 0u64..n*n/16 {
-        if y { coeff[i][0] = dc[i] }
-        if inter && tokens.end[base+i] == 0 && coeff[i][0] == 0 { continue }
+    for pair in 0u64..pairs {
+        let i = pair*2
+        if y { coeff[i][0] = dc[i]; coeff[i+1][0] = dc[i+1] }
+        let l0 = tokens.end[base+i]
+        let l1 = tokens.end[base+i+1]
+        let a0 = !inter || l0 != 0 || coeff[i][0] != 0
+        let a1 = !inter || l1 != 0 || coeff[i+1][0] != 0
+        if !a0 && !a1 { continue }
         let x = i%(n/4)*4
         let row = i/(n/4)*4
         let offset = base*16+row*n+x
-        vp_store_block(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],tokens.end[base+i])
+        if a0 && a1 {
+            vp_store_pair(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],coeff[i+1],l0,l1)
+        } else if a0 {
+            vp_store_block(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],l0)
+        } else {
+            vp_store_block(mut recon,start+row*stride+x+4,stride,pred,offset+4,n,coeff[i+1],l1)
+        }
     }
 }
 

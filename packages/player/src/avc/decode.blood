@@ -453,6 +453,18 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
         active_count += 1
         jobs.push(AvcWaveJob { work: .Some(move work), lists: move lists, display: displays[i], is_ref, id: ids[i] })
     }
+    // Schedule reference frames first (LPT) so P-frames never trail idle workers on 2t and receive extra workers on 8t.
+    let ref_slot = 0u64
+    if jobs.len() > 1 {
+        for i in 1u64..jobs.len() {
+            if jobs[i].is_ref && !jobs[0].is_ref {
+                let tmp = std.mem.replace(mut jobs[0],AvcWaveJob {})
+                jobs[0] = std.mem.replace(mut jobs[i],move tmp)
+                ref_slot = i
+                break
+            }
+        }
+    }
     let workers = avc_workers(avc)
     let base_w = if active_count == 0 { 1u64 } else { std.num.max(1u64,workers/active_count) }
     let extra_w = if active_count == 0 || workers < active_count { 0u64 } else { workers%active_count }
@@ -465,6 +477,10 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
         let per_frame = base_w+if idx < extra_w { 1u64 } else { 0u64 }
         avc_run_wave_job(mut slot[0],avc_ro,s,p,w,h,per_frame)
     })
+    if ref_slot != 0 {
+        let tmp = std.mem.replace(mut jobs[0],AvcWaveJob {})
+        jobs[0] = std.mem.replace(mut jobs[ref_slot],move tmp)
+    }
     let frames: Vec<Frame> = Vec.with_capacity(jobs.len())
     for job in move jobs {
         if job.failed { fail .Video }
