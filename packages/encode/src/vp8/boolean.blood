@@ -7,6 +7,73 @@ priv struct VpBits {
     used: u64 = 0
 }
 
+@derive(Copy)
+priv struct VpReg {
+    range: u64
+    low: u64
+    used: u64
+}
+
+@cold
+@overflow(wrap)
+priv fn vp_flush32_vals(mut bytes: Vec<u8>, low: u64, used: u64) -> (u64,u64) {
+    let keep = used-24
+    let v = low>>keep
+    if v>>32 != 0 {
+        let at = bytes.len()
+        while at != 0 {
+            at -= 1
+            bytes[at] += 1
+            if bytes[at] != 0 { break }
+        }
+    }
+    bytes.push(((v>>24)&255).to_u8())
+    bytes.push(((v>>16)&255).to_u8())
+    bytes.push(((v>>8)&255).to_u8())
+    bytes.push((v&255).to_u8())
+    (low&((1u64<<keep)-1),used-32)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_reg_bit(mut bytes: Vec<u8>, mut r: VpReg, prob: u8, value: bool) {
+    let split = 1+(((r.range-1)*prob.to_u64())>>8)
+    if value { r.low += split; r.range -= split }
+    else { r.range = split }
+    let shift = r.range.leading_zeros()-56
+    r.range <<= shift
+    r.low <<= shift
+    r.used += shift
+    if r.used >= 32 {
+        let (nl,nu) = vp_flush32_vals(mut bytes,r.low,r.used)
+        r.low = nl
+        r.used = nu
+    }
+}
+
+@cold
+priv fn vp_flush32(mut b: VpBits) {
+    let (nl,nu) = vp_flush32_vals(mut b.bytes,b.low,b.used)
+    b.low = nl
+    b.used = nu
+}
+
+@overflow(wrap)
+priv fn vp_flush_byte(mut b: VpBits) {
+    let v = b.low>>b.used
+    if v >= 256 {
+        let at = b.bytes.len()
+        while at != 0 {
+            at -= 1
+            b.bytes[at] += 1
+            if b.bytes[at] != 0 { break }
+        }
+    }
+    b.bytes.push((v&255).to_u8())
+    b.low &= (1u64<<b.used)-1
+    b.used -= 8
+}
+
 @inline(always)
 @overflow(wrap)
 priv fn vp_bit(mut b: VpBits, prob: u8, value: bool) {
@@ -17,27 +84,17 @@ priv fn vp_bit(mut b: VpBits, prob: u8, value: bool) {
     b.range <<= shift
     b.low <<= shift
     b.used += shift
-    if b.used >= 8 {
-        let v = b.low>>b.used
-        if v >= 256 {
-            let at = b.bytes.len()
-            while at != 0 {
-                at -= 1
-                b.bytes[at] += 1
-                if b.bytes[at] != 0 { break }
-            }
-        }
-        b.bytes.push((v&255).to_u8())
-        b.low &= (1u64<<b.used)-1
-        b.used -= 8
-    }
+    if b.used >= 32 { vp_flush32(mut b) }
 }
 
 priv fn vp_literal(mut b: VpBits, n: u64, value: u64) {
     for k in 0u64..n { vp_bit(mut b,128,(value>>(n-k-1))&1 != 0) }
 }
 
-priv fn vp_finish(mut b: VpBits) { vp_literal(mut b,32,0) }
+priv fn vp_finish(mut b: VpBits) {
+    vp_literal(mut b,32,0)
+    while b.used >= 8 { vp_flush_byte(mut b) }
+}
 
 priv fn vp_header(mut b: VpBits, key: bool, quant: u64, level: u8, refresh: bool, partitions: u64, model: VpModel) {
     if key { vp_literal(mut b,2,0) }

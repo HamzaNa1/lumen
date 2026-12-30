@@ -25,8 +25,19 @@ priv fn luma_delta(offset: simd<i32,8>) -> simd<i16,16> {
         a[4].to_i16(),a[4].to_i16(),a[5].to_i16(),a[5].to_i16(),a[6].to_i16(),a[6].to_i16(),a[7].to_i16(),a[7].to_i16()])
 }
 
-@overflow(wrap)
-priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt601: bool) {
+priv struct MatrixCoeffs {
+    full: bool
+    ybias: i64
+    yy: i64
+    yu: i64
+    yv: i64
+    uu: i64
+    uv: i64
+    vu: i64
+    vv: i64
+}
+
+priv fn matrix_coeffs(matrix: i64, full: bool, bt601: bool) -> Option<MatrixCoeffs> {
     let (r,b) = match matrix {
         1 => (0.2126f64,0.0722f64)
         4 => (0.30f64,0.11f64)
@@ -37,7 +48,7 @@ priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt6
     let g = 1.0-r-b
     let range = if full { 255.0 } else { 224.0 }
     let (red,blue) = if bt601 { (0.299f64,0.114f64) } else { (0.2126f64,0.0722f64) }
-    if r == red && b == blue && !full { return }
+    if r == red && b == blue && !full { return .None }
     let green = 1.0-red-blue
     let u = (blue-green*b/g)*2.0*(1.0-b)
     let v = (red-green*r/g)*2.0*(1.0-r)
@@ -49,6 +60,101 @@ priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt6
     let uv = (-4096.0*224.0*v/(2.0*(1.0-blue)*range)).round().to_i64()
     let vu = (-4096.0*224.0*u/(2.0*(1.0-red)*range)).round().to_i64()
     let vv = (4096.0*224.0*(2.0*(1.0-r)-v)/(2.0*(1.0-red)*range)).round().to_i64()
+    .Some(MatrixCoeffs { full,ybias,yy,yu,yv,uu,uv,vu,vv })
+}
+
+@overflow(wrap)
+priv fn matrix420_luma_rows(mut y_dst: [u8], uv_src: [u8], w: u64, c_size: u64, start_row: u64, rows: u64, m: MatrixCoeffs) {
+    let yscale = std.simd.i32x8.splat(m.yy.to_i32())
+    let lum = std.simd.i32x8.splat((2048+16*4096-m.ybias*m.yy).to_i32())
+    let yu32 = std.simd.i32x8.splat(m.yu.to_i32())
+    let yv32 = std.simd.i32x8.splat(m.yv.to_i32())
+    let c128 = std.simd.i32x8.splat(128)
+    let cw = w/2
+    for r in 0u64..rows {
+        let row = start_row+r
+        let next = 0u64
+        while next+8 <= cw {
+            let at = r*2*w+next*2
+            let cb = row*cw+next
+            let cr = cb+c_size
+            let a = color8(uv_src,cb)-c128
+            let c = color8(uv_src,cr)-c128
+            let shift = lum+a*yu32+c*yv32
+            if m.full {
+                let offset = std.simd.i32x8.to_array(shift)
+                let left = std.simd.i32x8.from_array([offset[0],offset[0],offset[1],offset[1],offset[2],offset[2],offset[3],offset[3]])
+                let right = std.simd.i32x8.from_array([offset[4],offset[4],offset[5],offset[5],offset[6],offset[6],offset[7],offset[7]])
+                for pos in [at,at+w] {
+                    color_write(mut y_dst,pos,color8(y_dst,pos)*yscale+left,235)
+                    color_write(mut y_dst,pos+8,color8(y_dst,pos+8)*yscale+right,235)
+                }
+            } else {
+                let delta = luma_delta(shift)
+                for pos in [at,at+w] {
+                    let y = std.simd.i16x16.widen_u8(std.simd.u8x16.load(y_dst,pos))
+                    std.simd.u8x16.store(narrow16(y+delta,16,235),mut y_dst,pos)
+                }
+            }
+            next += 8
+        }
+        for x in next..cw {
+            let at = r*2*w+x*2
+            let cb = row*cw+x
+            let cr = cb+c_size
+            let a = uv_src[cb].to_i64()-128
+            let c = uv_src[cr].to_i64()-128
+            let offset = 2048+m.yu*a+m.yv*c+16*4096-m.ybias*m.yy
+            for i in [at,at+1,at+w,at+w+1] { y_dst[i] = limited((y_dst[i].to_i64()*m.yy+offset)>>12,235) }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn matrix420_chroma_plane(mut dst: [u8], uv_src: [u8], c_size: u64, cu: i64, cv: i64) {
+    let chroma = std.simd.i32x8.splat(2048+128*4096)
+    let cu32 = std.simd.i32x8.splat(cu.to_i32())
+    let cv32 = std.simd.i32x8.splat(cv.to_i32())
+    let c128 = std.simd.i32x8.splat(128)
+    let i = 0u64
+    while i+8 <= c_size {
+        let a = color8(uv_src,i)-c128
+        let c = color8(uv_src,c_size+i)-c128
+        color_write(mut dst,i,chroma+a*cu32+c*cv32,240)
+        i += 8
+    }
+    while i < c_size {
+        let a = uv_src[i].to_i64()-128
+        let c = uv_src[c_size+i].to_i64()-128
+        dst[i] = limited(128+((a*cu+c*cv+2048)>>12),240)
+        i += 1
+    }
+}
+
+@overflow(wrap)
+priv fn matrix420_parallel(mut pixels: [u8], mut uv_copy: Vec<u8>, w: u64, h: u64, matrix: i64, full: bool, bt601: bool, workers: u64)
+    needs { std.tasks.Tasks } {
+    let .Some(m) = matrix_coeffs(matrix,full,bt601) else { return }
+    let n = w*h
+    if workers <= 1 || n < 65536 { matrix420(mut pixels,w,h,matrix,full,bt601); return }
+    let c_size = n/4
+    uv_copy.resize_u8(n/2,0)
+    let _ = std.slice.copy_from(mut uv_copy[..],pixels[n..n+n/2])
+    let uv_view = uv_copy.view_of()
+    let rows = ((h/2)+workers-1)/workers
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[..n],rows*2*w,|part,mut dst| {
+        matrix420_luma_rows(mut dst,uv_view,w,c_size,part*rows,dst.len()/(2*w),m)
+    })
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[n..n+n/2],c_size,|plane,mut dst| {
+        if plane == 0 { matrix420_chroma_plane(mut dst,uv_view,c_size,m.uu,m.uv) }
+        else { matrix420_chroma_plane(mut dst,uv_view,c_size,m.vu,m.vv) }
+    })
+}
+
+@overflow(wrap)
+priv fn matrix420(mut pixels: [u8], w: u64, h: u64, matrix: i64, full: bool, bt601: bool) {
+    let .Some(m) = matrix_coeffs(matrix,full,bt601) else { return }
+    let (ybias,yy,yu,yv,uu,uv,vu,vv) = (m.ybias,m.yy,m.yu,m.yv,m.uu,m.uv,m.vu,m.vv)
     let n = w*h
     let yscale = std.simd.i32x8.splat(yy.to_i32())
     let lum = std.simd.i32x8.splat((2048+16*4096-ybias*yy).to_i32())
@@ -148,5 +254,16 @@ test "4:2:0 matrix conversion agrees across vector groups, clipped values and th
                 }
             }
         }
+    }
+    provide { std.tasks.PoolTasks } {
+        let w = 384u64
+        let h = 216u64
+        let a = Vec.filled(w*h*3/2,0u8)
+        for i in 0u64..a.len() { a[i] = ((i*73+i*i*19)%256).to_u8() }
+        let b = a.clone()
+        let scratch: Vec<u8> = []
+        matrix420(mut a,w,h,1,false,true)
+        matrix420_parallel(mut b,mut scratch,w,h,1,false,true,8)
+        assert a.view_of() == b.view_of()
     }
 }

@@ -22,9 +22,11 @@ pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } 
     let bytes = w*h*384
     let density = v.bitrate.to_f64()*v.divisor.to_f64()/(v.width*v.height*v.rate).to_f64()
     let q = std.num.clamp((28.0-9.0*(density/0.15).log2()).round(),6.0,95.0).to_u64()
-    let trials: Vec<VpTrial> = Vec.with_capacity(w)
-    for _ in 0u64..w { trials.push(VpTrial {}) }
-    Vp8 { video,threads:parallelism(threads),q,
+    let workers = parallelism(threads)
+    let strip = std.num.min(h,std.num.max(1u64,workers))
+    let trials: Vec<VpTrial> = Vec.with_capacity(w*strip)
+    for _ in 0u64..w*strip { trials.push(VpTrial {}) }
+    Vp8 { video,threads:workers,q,
         last:Vec.filled(bytes,0u8),golden:Vec.filled(bytes,0u8),recon:Vec.filled(bytes,0u8),trials }
 }
 
@@ -46,29 +48,40 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
     let contexts = Vec.filled(w,[0u8;9])
     let lambda = 1+q/26+q*q/1536
     let length = 0u64
-    // The next row needs the final modes, including any switch from inter to intra.
-    for row in 0u64..h {
+    let strip_cap = e.trials.len()/w
+    let col_chunk = (w+e.threads-1)/e.threads
+    let row = 0u64
+    while row < h {
         if cancelled() { fail .Limit }
-        if !key { vp_search_row(v,pixels,e.last,e.golden,row,lambda,steps,e.threads,modes,mut e.trials) }
-        let left = player.VpMode {}
-        let corner = player.VpMode {}
-        let side = [0u8;9]
-        let part = row%parts.len()
-        let before = parts[part].bytes.len()
-        for col in 0u64..w {
-            let pos = player.VpPos { x:col,y:row,w,h }
-            let top = modes[col]
-            let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[col],key,steps)
-            let tokens = e.trials[col].tokens
-            vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
-            vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
-            filters[row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
-            corner = top
-            left = mode
-            modes[col] = mode
+        let strip_rows = std.num.min(strip_cap,h-row)
+        if !key { vp_search_strip(v,pixels,e.last,e.golden,row,strip_rows,w,lambda,steps,e.threads,modes,mut e.trials[..strip_rows*w]) }
+        for r in 0u64..strip_rows {
+            if cancelled() { fail .Limit }
+            let cur_row = row+r
+            let left = player.VpMode {}
+            let corner = player.VpMode {}
+            let side = [0u8;9]
+            let part = cur_row%parts.len()
+            let before = parts[part].bytes.len()
+            for col in 0u64..w {
+                let pos = player.VpPos { x:col,y:cur_row,w,h }
+                let top = modes[col]
+                let band = col/col_chunk
+                let cols_in_band = std.num.min(col_chunk,w-band*col_chunk)
+                let tidx = band*strip_rows*col_chunk+r*cols_in_band+(col-band*col_chunk)
+                let mode = vp_macroblock(v,pixels,mut e.recon,pos,mut e.trials[tidx],key,steps)
+                let tokens = e.trials[tidx].tokens
+                vp_mode_code(mut header,e.model,mut stats,key,pos,mut mode,top,left,corner,tokens.mask == 0)
+                vp_tokens(mut parts[part],e.model,mut stats,tokens,mode.mode != 4,mut side,mut contexts[col])
+                filters[cur_row*w+col] = player.VpFilter { level:strength,inner:mode.mode == 4 || tokens.mask != 0 }
+                corner = top
+                left = mode
+                modes[col] = mode
+            }
+            length += parts[part].bytes.len()-before
+            if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
         }
-        length += parts[part].bytes.len()-before
-        if header.bytes.len() >= 524288 || length > SEGMENT_BYTES { fail .Limit }
+        row += strip_rows
     }
     player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1)
     vp_frame(v,key,mut header,mut parts)?

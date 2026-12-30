@@ -2,9 +2,13 @@ namespace encode
 
 test "VP8 fractional search costs agree with bilinear samples at every phase" {
     let ref = [0u8;544]
+    let original_u8 = [0u8;256]
     let original = [0i16;256]
     for i in 0u64..ref.len() { ref[i] = ((i*111+i*i/3)&255).to_u8() }
-    for i in 0u64..original.len() { original[i] = ref[i*2].to_i16() }
+    for i in 0u64..original.len() {
+        original_u8[i] = ref[i*2]
+        original[i] = ref[i*2].to_i16()
+    }
     for fx in 0u64..8 {
         for fy in 0u64..8 {
             let expected = 0u64
@@ -15,9 +19,9 @@ test "VP8 fractional search costs agree with bilinear samples at every phase" {
                 let value = (a*(8-fy)+b*fy+32)/64
                 expected += (original[i].to_i64()-value.to_i64()).unsigned_abs()
             }
-            assert vp_linear_cost(ref,0,32,original,fx,fy) == expected
+            assert vp_linear_cost(ref,0,32,original_u8,original,fx,fy) == expected
             for limit in [1u64,expected/2,expected,expected+1] {
-                let score = vp_linear_cost(ref,0,32,original,fx,fy,limit)
+                let score = vp_linear_cost(ref,0,32,original_u8,original,fx,fy,limit)
                 assert std.num.min(limit,score) == std.num.min(limit,expected)
             }
         }

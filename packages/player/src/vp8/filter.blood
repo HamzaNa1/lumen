@@ -346,22 +346,83 @@ priv fn vp_filter_plane(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64,
     for r in 0u64..rows { vp_filter_row(mut pix,mut top,r*n*n*w,h,filters[r*w..],w,n,r,0,w) }
 }
 
+priv struct VpFilterSeam {
+    offset: u64
+    top: Vec<u8>
+}
+
+priv fn vp_filter_plane_par(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64, n: u64, lanes: u64)
+    needs { std.tasks.Tasks } {
+    if lanes <= 1 || rows < 2 { vp_filter_plane(mut pix,h,filters,w,rows,n); return }
+    let stride = w*n
+    let row_bytes = n*stride
+    let band_rows = (rows+lanes-1)/lanes
+    let step = band_rows*row_bytes
+    let count = (pix.len()+step-1)/step
+    if count <= 1 { vp_filter_plane(mut pix,h,filters,w,rows,n); return }
+    let channels = Vec.new_linear<std.sync.Channel<Vec<u8>>>()
+    for _ in 1u64..count { channels.push_linear(std.sync.Channel.new<Vec<u8>>((w+rows+VP_STEP)/VP_STEP+2)) }
+    let seams = channels.view_of()
+    let complete = std.sync.Channel.new<VpFilterSeam>(count+1)
+    std.tasks.par_for_chunks_mut<u8>(mut pix,step,|i, mut band| {
+        let y = i*band_rows
+        let height = band.len()/row_bytes
+        let below = y+height
+        let top = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(4*stride,0u8) }
+        let last_g = (w+below+VP_STEP-1)/VP_STEP
+        let first_g = y/VP_STEP
+        for g in first_g..last_g {
+            if y != 0 {
+                let r0_lo = wave_front(VP_STEP,g,y,w)
+                let r0_hi = wave_front(VP_STEP,g+1,y,w)
+                if r0_lo < r0_hi {
+                    if (try seams[i-1].recv()) is .Ok(edge) {
+                        let span = (r0_hi-r0_lo)*n
+                        for k in 0u64..4 { top.copy_from_slice(k*stride+r0_lo*n,edge,k*span,span) }
+                    }
+                }
+            }
+            for r in 0u64..height {
+                let lo = wave_front(VP_STEP,g,y+r,w)
+                let hi = wave_front(VP_STEP,g+1,y+r,w)
+                if lo < hi { vp_filter_row(mut band,mut top,r*row_bytes,h,filters[(y+r)*w..],w,n,y+r,lo,hi) }
+            }
+            if below < rows {
+                let s_lo = wave_front(VP_STEP,g,below,w)
+                let s_hi = wave_front(VP_STEP,g+1,below,w)
+                if s_lo < s_hi {
+                    let span = (s_hi-s_lo)*n
+                    let edge = Vec.filled(4*span,0u8)
+                    for k in 0u64..4 { edge.copy_from_slice(k*span,band,band.len()-(4-k)*stride+s_lo*n,span) }
+                    let _ = seams[i].send(move edge)
+                }
+            }
+        }
+        if y != 0 {
+            let _ = complete.send(VpFilterSeam { offset: y*row_bytes-4*stride, top: move top })
+        }
+    })
+    for seam in std.sync.Channel.into_vec(move complete) {
+        let _ = std.slice.copy_from(mut pix[seam.offset+stride..seam.offset+4*stride],seam.top[stride..4*stride])
+    }
+    channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+}
+
 priv fn vp_filter(mut pix: [u8], h: VpHeader, filters: [VpFilter], w: u64, rows: u64, parallel: bool = true)
     needs { std.tasks.Tasks } {
     if h.level == 0 || h.version >= 2 { return }
     let size = w*rows*256
-    if h.simple || !parallel || size < 320*180 || std.tasks.Tasks.width() == 1 {
+    let lanes = std.num.min(8u64,std.tasks.Tasks.width())
+    if !parallel || size < 320*180 || lanes <= 1 {
         vp_filter_plane(mut pix,h,filters,w,rows,16)
         if h.simple { return }
         vp_filter_plane(mut pix[size..],h,filters,w,rows,8)
         vp_filter_plane(mut pix[size+size/4..],h,filters,w,rows,8)
         return
     }
-    std.tasks.par_for_chunks_mut<u8>(mut pix[..size+size/2],size,|index,mut plane| {
-        if index == 0 { vp_filter_plane(mut plane,h,filters,w,rows,16) }
-        else {
-            vp_filter_plane(mut plane,h,filters,w,rows,8)
-            vp_filter_plane(mut plane[size/4..],h,filters,w,rows,8)
-        }
+    vp_filter_plane_par(mut pix[..size],h,filters,w,rows,16,lanes)
+    if h.simple { return }
+    std.tasks.par_for_chunks_mut<u8>(mut pix[size..size+size/2],size/4,|_,mut plane| {
+        vp_filter_plane(mut plane,h,filters,w,rows,8)
     })
 }

@@ -84,16 +84,16 @@ test "VP8 vector filters match scalar rounding on both sides of a block edge" {
         }
     }
     provide { std.tasks.PoolTasks } {
-        let w = 23u64
-        let h = 11u64
-        let serial = Vec.filled(w*h*384,0u8)
-        let filters = Vec.filled(w*h,VpFilter { level:27,inner:true })
-        for i in 0u64..serial.len() { serial[i] = (96+i/4%11+18*(i/(w*h*64))).to_u8() }
-        let result = serial.clone()
-        vp8_filter_picture(mut serial,filters,27,false,w,h,false)
-        assert result.view_of() != serial.view_of()
-        vp8_filter_picture(mut result,filters,27,false,w,h,true)
-        assert result.view_of() == serial.view_of()
+        for (w,h) in [(23u64,11u64),(120u64,68u64)] {
+            let serial = Vec.filled(w*h*384,0u8)
+            let filters = Vec.filled(w*h,VpFilter { level:27,inner:true })
+            for i in 0u64..serial.len() { serial[i] = (96+i/4%11+18*(i/(w*h*64))).to_u8() }
+            let result = serial.clone()
+            vp8_filter_picture(mut serial,filters,27,false,w,h,false)
+            assert result.view_of() != serial.view_of()
+            vp8_filter_picture(mut result,filters,27,false,w,h,true)
+            assert result.view_of() == serial.view_of()
+        }
     }
 }
 

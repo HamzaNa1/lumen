@@ -113,16 +113,34 @@ priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step:
     if last != 0 { tokens.mask |= 1u32<<block.to_u32() }
 }
 
+@overflow(wrap)
 priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
     coeff: [i32;16], last: u8) {
     let residual = [0i16;16]
     if last > 1 { player.vp_idct4_into(coeff,mut residual,0) }
     else { residual = [((coeff[0]+4)>>3).to_i16();16] }
-    for y in 0u64..4 {
-        for x in 0u64..4 {
-            let v = pred[offset+y*pitch+x].to_i32()+residual[4*y+x].to_i32()
-            recon[at+y*stride+x] = std.num.clamp(v,0,255).to_u8()
-        }
+    let zero = std.simd.i16x8.splat(0)
+    let hi = std.simd.i16x8.splat(255)
+    for pair in 0u64..2 {
+        let y0 = pair*2
+        let y1 = y0+1
+        let p0 = offset+y0*pitch
+        let p1 = offset+y1*pitch
+        let pvec = std.simd.i16x8.from_array([
+            pred[p0],pred[p0+1],pred[p0+2],pred[p0+3],
+            pred[p1],pred[p1+1],pred[p1+2],pred[p1+3]])
+        let rvec = std.simd.i16x8.load_slice(residual,y0*4)
+        let clamped = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pvec+rvec)))
+        let d0 = at+y0*stride
+        recon[d0] = clamped[0].to_u8()
+        recon[d0+1] = clamped[1].to_u8()
+        recon[d0+2] = clamped[2].to_u8()
+        recon[d0+3] = clamped[3].to_u8()
+        let d1 = at+y1*stride
+        recon[d1] = clamped[4].to_u8()
+        recon[d1+1] = clamped[5].to_u8()
+        recon[d1+2] = clamped[6].to_u8()
+        recon[d1+3] = clamped[7].to_u8()
     }
 }
 
@@ -181,6 +199,7 @@ priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, steps
     mut tokens: VpTokens) {
     let stride = pos.w*16
     let start = (pos.y*stride+pos.x)*16
+    let penalty = steps.q/3+1
     for block in 0u64..16 {
         let prediction = [0i16;160]
         player.vp8_small(recon,pos,block,mut prediction)
@@ -188,7 +207,7 @@ priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, steps
         let best = 0u64
         let cost = std.u64.MAX
         for i in 0u64..10 {
-            let score = satd4(original,at,16,prediction,16*i,4)+set(i != 0)*(steps.q/3+1)
+            let score = satd4(original,at,16,prediction,16*i,4)+set(i != 0)*penalty
             if score < cost { best = i; cost = score }
         }
         mode.blocks[block] = best.to_u8()

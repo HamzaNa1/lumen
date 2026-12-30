@@ -408,6 +408,7 @@ pub struct Scaler {
     priv luma: Planes = Planes {}
     priv chroma: Planes = Planes {}
     priv output: Vec<u8> = []
+    priv uv_copy: Vec<u8> = []
     priv renderer: player.VideoRenderer = player.VideoRenderer.new()
 }
 
@@ -425,7 +426,7 @@ priv fn scale_yuv(mut s: Scaler, src: player.Yuv, w: u64, h: u64, pad: bool, wor
     if cancelled() { fail .Limit }
     plane(mut s.chroma,src,1,w/2,h/2,pad,workers,mut s.output.slice_mut(len,len+len/4))
     plane(mut s.chroma,src,2,w/2,h/2,pad,workers,mut s.output.slice_mut(len+len/4,len+len/2))
-    matrix420(mut s.output,w,h,src.matrix,src.full,bt601)
+    matrix420_parallel(mut s.output,mut s.uv_copy,w,h,src.matrix,src.full,bt601,workers)
 }
 
 priv fn prepare_output(mut s: Scaler, frame: player.Frame, video: Video, cancelled: () -> bool) -> bool fails { player.Error } {
