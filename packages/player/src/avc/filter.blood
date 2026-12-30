@@ -332,6 +332,77 @@ priv fn avc_clip8(v: simd<i16,8>, bound: simd<i16,8>) -> simd<i16,8> {
     std.simd.i16x8.max(std.simd.i16x8.splat(0)-bound,std.simd.i16x8.min(bound,v))
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn avc_clip16(v: simd<i16,16>, bound: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.max(std.simd.i16x16.splat(0)-bound,std.simd.i16x16.min(bound,v))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_diff16(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.max(a,b)-std.simd.i16x16.min(a,b)
+}
+
+@inline
+@overflow(wrap)
+priv fn avc_filter16_h(mut pix: [i16], at: u64, d: u64, limit: AvcLimit, bs: [u8], depth: i64) {
+    let alpha = (ALPHA[limit.alpha]<<(depth-8)).to_i16()
+    let p0 = std.simd.i16x16.load_slice(pix,at-d)
+    let q0 = std.simd.i16x16.load_slice(pix,at)
+    let diff = vp_diff16(p0,q0)
+    let near = diff < std.simd.i16x16.splat(alpha)
+    if !std.simd.boolx16.any(near) { return }
+    let p1 = std.simd.i16x16.load_slice(pix,at-2*d)
+    let q1 = std.simd.i16x16.load_slice(pix,at+d)
+    let beta = std.simd.i16x16.splat(limit.beta.to_i16())
+    let active = near & (std.simd.i16x16.max(vp_diff16(p1,p0),vp_diff16(q1,q0)) < beta)
+    if !std.simd.boolx16.any(active) { return }
+    let zero = std.simd.i16x16.splat(0)
+    let one = std.simd.i16x16.splat(1)
+    let two = std.simd.i16x16.splat(2)
+    let three = std.simd.i16x16.splat(3)
+    let four = std.simd.i16x16.splat(4)
+    let p2 = std.simd.i16x16.load_slice(pix,at-3*d)
+    let q2 = std.simd.i16x16.load_slice(pix,at+2*d)
+    let lp = vp_diff16(p2,p0) < beta
+    let lq = vp_diff16(q2,q0) < beta
+    if bs[0] == 4 {
+        let p = (two*p1+p0+q1+two)>>two
+        let q = (two*q1+q0+p1+two)>>two
+        let strong = active & (diff < std.simd.i16x16.splat((alpha>>2)+2))
+        let left = strong & lp
+        let right = strong & lq
+        let p3 = std.simd.i16x16.load_slice(pix,at-4*d)
+        let q3 = std.simd.i16x16.load_slice(pix,at+3*d)
+        p = std.simd.i16x16.select(left,(p2+two*(p1+p0+q0)+q1+four)>>three,p)
+        q = std.simd.i16x16.select(right,(p1+two*(p0+q0+q1)+q2+four)>>three,q)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(active,p,p0),mut pix,at-d)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(active,q,q0),mut pix,at)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(left,(p2+p1+p0+q0+two)>>two,p1),mut pix,at-2*d)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(right,(p0+q0+q1+q2+two)>>two,q1),mut pix,at+d)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(left,(two*p3+three*p2+p1+p0+q0+four)>>three,p2),mut pix,at-3*d)
+        std.simd.i16x16.store_slice(std.simd.i16x16.select(right,(two*q3+three*q2+q1+q0+p0+four)>>three,q2),mut pix,at+2*d)
+        return
+    }
+    let a = avc_tc(bs[0],limit.alpha,depth)
+    let b = avc_tc(bs[1],limit.alpha,depth)
+    let c = avc_tc(bs[2],limit.alpha,depth)
+    let e = avc_tc(bs[3],limit.alpha,depth)
+    let tc0 = if a == b && b == c && c == e { std.simd.i16x16.splat(a) }
+        else { std.simd.i16x16.from_array([a,a,a,a,b,b,b,b,c,c,c,c,e,e,e,e]) }
+    let peak = std.simd.i16x16.splat(((1i64<<depth)-1).to_i16())
+    let extra = std.simd.i16x16.select(lp,one,zero)+std.simd.i16x16.select(lq,one,zero)
+    let bound = std.simd.i16x16.select(active & (tc0 >= zero),tc0+extra,zero)
+    let delta = avc_clip16((four*(q0-p0)+p1-q1+four)>>three,bound)
+    std.simd.i16x16.store_slice(std.simd.i16x16.max(zero,std.simd.i16x16.min(peak,p0+delta)),mut pix,at-d)
+    std.simd.i16x16.store_slice(std.simd.i16x16.max(zero,std.simd.i16x16.min(peak,q0-delta)),mut pix,at)
+    let mid = (p0+q0+one)>>one
+    let t = std.simd.i16x16.select(active,std.simd.i16x16.max(zero,tc0),zero)
+    std.simd.i16x16.store_slice(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero)),mut pix,at-2*d)
+    std.simd.i16x16.store_slice(q1+avc_clip16((q2+mid-two*q1)>>one,std.simd.i16x16.select(lq,t,zero)),mut pix,at+d)
+}
+
 @inline
 @overflow(wrap)
 priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
@@ -350,10 +421,10 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
         }
         return
     }
+    let alpha = (ALPHA[limit.alpha]<<(depth-8)).to_i16()
     if chroma {
         v[3] = read_edge8(pix,across,at-1)
         v[4] = read_edge8(pix,across,at)
-        let alpha = (ALPHA[limit.alpha]<<(depth-8)).to_i16()
         if !std.simd.boolx8.any(vp_diff8(v[3],v[4]) < std.simd.i16x8.splat(alpha)) { return }
         v[2] = read_edge8(pix,across,at-2)
         v[5] = read_edge8(pix,across,at+1)
@@ -362,6 +433,12 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
         write_edge8(mut pix,across,at,v[4])
         return
     }
+    let any_near = for i in 0u64..8 {
+        let off = at+i*across
+        let diff = pix[off-1]-pix[off]
+        if diff < alpha && -diff < alpha { break true }
+    } else { false }
+    if !any_near { return }
     for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(pix,at-4+i*across) }
     transpose_samples(mut v)
     if !avc_filter_lanes(mut v,pix,at,1,limit,bs,false,depth) { return }
@@ -440,6 +517,10 @@ priv fn avc_filter_lanes(mut v: [simd<i16,8>;8], pix: [i16], at: u64, d: u64,
 @overflow(wrap)
 priv fn avc_filter_edge(mut pix: [i16], at: u64, d: u64, along: u64, n: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
     if depth <= 12 && ((chroma && n == 2) || (!chroma && n == 4)) {
+        if !chroma && d != 1 && along == 1 {
+            avc_filter16_h(mut pix,at,d,limit,bs,depth)
+            return
+        }
         if chroma || bs[0]|bs[1] != 0 { avc_filter8(mut pix,at,d,along,limit,bs,chroma,depth) }
         if n == 4 && bs[2]|bs[3] != 0 { avc_filter8(mut pix,at+8*along,d,along,limit,bs[2..],false,depth) }
         return
@@ -943,4 +1024,98 @@ priv fn avc_wave_picture(mut pic: Picture, active: AvcActivity, strengths: [AvcE
     }
     channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
     if failed { fail .Video }
+}
+
+// Reconstruct and deblock one full 4:2:0 frame row-by-row on a single worker without seam channels or an edge table.
+@overflow(wrap)
+priv fn avc_reconstruct_frame(mut pic: Picture, meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists) fails { Error } {
+    let y_size = w*rows*256
+    let uv_size = y_size/4
+    let stride_y = w*16
+    let stride_uv = w*8
+    let current = avc_poc(pic,false,false)
+    let mv = pic.mv
+    let depth = p.depth
+    let chroma_bias = std.num.max(0i64,std.num.max(p.chroma[0],p.chroma[1]))
+    let above_y = Vec.filled(stride_y,0i16)
+    let above_u = Vec.filled(stride_uv,0i16)
+    let above_v = Vec.filled(stride_uv,0i16)
+    let empty_res: [i16] = []
+    let empty_i64: [i64] = []
+    let empty_fields: [bool] = []
+    let r_buf = [0i16;256]
+    let mc_left = [0i16;256]
+    let mc_right = [0i16;256]
+    let uv_modes: [u8;4] = [2,1,0,3]
+    for my in 0u64..rows {
+        let y_row_off = my*16*stride_y
+        let u_row_off = y_size+my*8*stride_uv
+        let v_row_off = y_size+uv_size+my*8*stride_uv
+        for mx in 0u64..w {
+            let addr = my*w+mx
+            let job = jobs[addr]
+            if job.reuse { continue }
+            if job.copy {
+                let a = avc.refs[lists.frames[0][0]].yuv
+                for r in 0u64..16 {
+                    let pos = y_row_off+r*stride_y+mx*16
+                    copy_samples(mut pic.yuv,pos,a,pos,16)
+                }
+                for r in 0u64..8 {
+                    let pu = u_row_off+r*stride_uv+mx*8
+                    let pv = v_row_off+r*stride_uv+mx*8
+                    copy_samples(mut pic.yuv,pu,a,pu,8)
+                    copy_samples(mut pic.yuv,pv,a,pv,8)
+                }
+                continue
+            }
+            let mb = avc_mb(meta,addr+1)
+            if mb.intra {
+                if mb.pcm { continue }
+                let at_y = mx*16
+                if mb.large && mb.mode == 0 && mb.luma_count == 0 {
+                    avc_repeat_top(mut pic.yuv[y_row_off..y_row_off+16*stride_y],at_y,stride_y,16,mb.neighbors[1],above_y)?
+                } else {
+                    let res = if avc_eval_plane_tx(0,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
+                    intra_plane(mut pic.yuv[y_row_off..y_row_off+16*stride_y],at_y,stride_y,mb,mb.mode,mb.neighbors,empty_i64,false,depth,above_y,res)?
+                }
+                let a = mb.neighbors
+                let at_uv = mx*8
+                let res_u = if avc_eval_plane_tx(1,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
+                let eu = edges(pic.yuv[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv,8,8,a[0],a[1],a[2],false,false,depth,above_u)
+                predict_intra(mut pic.yuv[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv,eu,8,8,uv_modes[mb.chroma],true,true,empty_i64,0,8,false,res_u)?
+                let res_v = if avc_eval_plane_tx(2,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
+                let ev = edges(pic.yuv[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv,8,8,a[0],a[1],a[2],false,false,depth,above_v)
+                predict_intra(mut pic.yuv[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv,ev,8,8,uv_modes[mb.chroma],true,true,empty_i64,0,8,false,res_v)?
+                continue
+            }
+            let area_y = AvcArea { x: mx*16, y: my*16, offset: 0, w: 16, h: 16, stride: stride_y, height: rows*16, base: y_row_off+mx*16 }
+            let has_y = mb.cbp != 0 && avc_eval_plane_tx(0,mb,p,coeffs,mut r_buf)
+            if has_y { inter_picture_plane(mut pic.yuv,0,0,mv,current,addr,area_y,avc,sh,lists,r_buf,false,mb.uniform,mut mc_left,mut mc_right) }
+            else { inter_picture_plane(mut pic.yuv,0,0,mv,current,addr,area_y,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right) }
+            let area_u = AvcArea { x: mx*8, y: my*8, offset: y_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: u_row_off+mx*8 }
+            let has_u = mb.cbp >= 16 && avc_eval_plane_tx(1,mb,p,coeffs,mut r_buf)
+            if has_u { inter_picture_plane(mut pic.yuv,0,1,mv,current,addr,area_u,avc,sh,lists,r_buf,false,mb.uniform,mut mc_left,mut mc_right) }
+            else { inter_picture_plane(mut pic.yuv,0,1,mv,current,addr,area_u,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right) }
+            let area_v = AvcArea { x: mx*8, y: my*8, offset: y_size+uv_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: v_row_off+mx*8 }
+            let has_v = mb.cbp >= 16 && avc_eval_plane_tx(2,mb,p,coeffs,mut r_buf)
+            if has_v { inter_picture_plane(mut pic.yuv,0,2,mv,current,addr,area_v,avc,sh,lists,r_buf,false,mb.uniform,mut mc_left,mut mc_right) }
+            else { inter_picture_plane(mut pic.yuv,0,2,mv,current,addr,area_v,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right) }
+        }
+        if my+1 < rows {
+            copy_samples(mut above_y,0,pic.yuv,y_row_off+15*stride_y,stride_y)
+            copy_samples(mut above_u,0,pic.yuv,u_row_off+7*stride_uv,stride_uv)
+            copy_samples(mut above_v,0,pic.yuv,v_row_off+7*stride_uv,stride_uv)
+        }
+        for mx in 0u64..w {
+            let addr = my*w+mx
+            let edge = AvcEdges {}
+            avc_edges(mut edge,addr,meta,w,p,empty_fields,mv,chroma_bias)
+            if edge.mask == 0 { continue }
+            avc_filter_mb_in_chunk(mut pic.yuv[..y_size],y_row_off,addr,mx,edge,meta,p,0,16,16,stride_y)
+            avc_filter_mb_in_chunk(mut pic.yuv[y_size..y_size+uv_size],my*8*stride_uv,addr,mx,edge,meta,p,1,8,8,stride_uv)
+            avc_filter_mb_in_chunk(mut pic.yuv[y_size+uv_size..],my*8*stride_uv,addr,mx,edge,meta,p,2,8,8,stride_uv)
+        }
+    }
 }

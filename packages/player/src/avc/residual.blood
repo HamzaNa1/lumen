@@ -223,28 +223,31 @@ priv fn residual_sparse(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, mut coeffs: Ve
         let window = cabac_window(c)
         if mb.large {
             let inc = avc_coeff_context(true,mb,a,b,0,0,0,4,4)
-            mb.dc[0] = coeff_cabac_sparse_w(mut window,mut c,0,inc,16,0,mut coeffs)
+            mb.dc[0] = if cabac_read(mut window,mut c,85+inc) == 0 { 0u8 }
+                else { coeff_cabac_sparse_body(mut window,mut c,0,16,0,mut coeffs) }
         }
         for g in 0u64..4 {
             if (mb.cbp>>g.to_u8())&1 == 0 { continue }
             if mb.transform8 {
-                let first = BLOCK_ORDER[g*4].to_u64()
-                let inc = avc_coeff_context(true,mb,a,b,5,0,first,4,4)
-                let count = coeff_cabac_sparse_w(mut window,mut c,5,inc,64,0,mut coeffs)
+                let count = coeff_cabac_sparse_8x8(mut window,mut c,mut coeffs)
                 for k in 0u64..4 { mb.nz[BLOCK_ORDER[g*4+k].to_u64()] = count }
                 continue
             }
+            let cat = 2-dc
+            let flag_base = AVC_FLAG_BASE[cat]
             for j in 0u64..4 {
                 let i = BLOCK_ORDER[g*4+j].to_u64()
-                let inc = avc_coeff_context(true,mb,a,b,2-dc,0,i,4,4)
-                mb.nz[i] = coeff_cabac_sparse_w(mut window,mut c,2-dc,inc,16-dc,dc,mut coeffs)
+                let inc = avc_coeff_context(true,mb,a,b,cat,0,i,4,4)
+                mb.nz[i] = if cabac_read(mut window,mut c,flag_base+inc) == 0 { 0u8 }
+                    else { coeff_cabac_sparse_body(mut window,mut c,cat,16-dc,dc,mut coeffs) }
             }
         }
         mb.luma_count = (coeffs.len()-mb.coeff_start.to_u64()).to_u16()
         if mb.cbp >= 16 {
             for plane in 0u64..2 {
                 let inc = avc_coeff_context(true,mb,a,b,3,plane+1,0,2,2)
-                mb.dc[plane+1] = coeff_cabac_sparse_w(mut window,mut c,3,inc,4,0,mut coeffs)
+                mb.dc[plane+1] = if cabac_read(mut window,mut c,97+inc) == 0 { 0u8 }
+                    else { coeff_cabac_sparse_body(mut window,mut c,3,4,0,mut coeffs) }
             }
             if mb.cbp >= 32 {
                 for plane in 0u64..2 {
@@ -252,7 +255,8 @@ priv fn residual_sparse(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, mut coeffs: Ve
                     for i in 0u64..4 {
                         let idx = 16+plane*16+i
                         let inc = avc_coeff_context(true,mb,a,b,4,plane+1,i,2,2)
-                        mb.nz[idx] = coeff_cabac_sparse_w(mut window,mut c,4,inc,15,1,mut coeffs)
+                        mb.nz[idx] = if cabac_read(mut window,mut c,101+inc) == 0 { 0u8 }
+                            else { coeff_cabac_sparse_body(mut window,mut c,4,15,1,mut coeffs) }
                     }
                     mb.ac_count[plane] = (coeffs.len()-start).to_u8()
                 }

@@ -344,6 +344,7 @@ priv fn narrow16(v: simd<i16,16>, low: i16 = 0, high: i16 = 255) -> simd<u8,16> 
         b[8].to_u8(),b[9].to_u8(),b[10].to_u8(),b[11].to_u8(),b[12].to_u8(),b[13].to_u8(),b[14].to_u8(),b[15].to_u8()])
 }
 
+@overflow(wrap)
 priv fn narrow_wide8_rows(wide: [i16], p: player.YuvPlane, w: u64, begin: u64, mut dst: [u8]) {
     let rows = dst.len()/w
     for r in 0u64..rows {
@@ -351,6 +352,11 @@ priv fn narrow_wide8_rows(wide: [i16], p: player.YuvPlane, w: u64, begin: u64, m
         let at = p.offset+std.num.min(y,p.height-1)*p.stride
         let out = r*w
         let x = 0u64
+        while x+32 <= p.width {
+            std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(wide,at+x)),mut dst,out+x)
+            std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(wide,at+x+16)),mut dst,out+x+16)
+            x += 32
+        }
         while x+16 <= p.width {
             std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(wide,at+x)),mut dst,out+x)
             x += 16

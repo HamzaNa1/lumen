@@ -381,6 +381,107 @@ priv fn disposable(data: [u8], length: u64) -> bool fails { Error } {
     picture
 }
 
+priv fn avc_batch_budget(s: Sps, workers: u64) -> u64 {
+    let count = (s.mbw*s.mbh).to_u64()
+    if !avc_batchable(s,count) { return 1 }
+    if s.refs == 1 { return AVC_AHEAD }
+    let mem_cap = std.num.max(2u64,196608/count)
+    let want = if workers >= 4 { std.num.min(16u64,workers*2) } else { std.num.max(4u64,workers*2) }
+    std.num.min(want,mem_cap)
+}
+
+priv struct AvcWaveJob {
+    work: Option<AvcWork> = .None
+    lists: RefLists = RefLists {}
+    display: bool = false
+    is_ref: bool = false
+    id: u64 = 0
+    failed: bool = false
+}
+
+priv fn avc_run_wave_job(mut job: AvcWaveJob, avc_ro: Avc, s: Sps, p: Pps, w: u64, h: u64, per_frame: u64) needs { std.tasks.Tasks } {
+    let .Some(work) = std.mem.replace(mut job.work,.None) else { return }
+    let header = work.header
+    if s.refs > 1 && header.kind != 2 {
+        if (try resolve_motion(mut work.pic,work.batch.jobs,avc_ro,job.lists,header)) is .Err(_) {
+            job.work = .Some(move work)
+            job.failed = true
+            return
+        }
+    }
+    if per_frame <= 1 {
+        if (try avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,
+            work.batch.coeffs,w,h,p,avc_ro,header,job.lists)) is .Err(_) {
+            job.failed = true
+        }
+    } else {
+        let n = work.meta.ids.len()-1
+        avc_strengths_into(work.pic,work.meta,w,p,mut work.edges,per_frame)
+        for k in 0u64..n {
+            let bit = 1u32<<(k&31).to_u32()
+            let mask = work.edges[k].mask
+            if mask&16 != 0 { work.active.seam[k>>5] |= bit }
+            if mask != 0 { work.active.filter[k>>5] |= bit }
+            if work.batch.jobs[k].intra { work.active.intra[k>>5] |= bit }
+            work.batch.jobs[k].edge = k.to_u16()
+        }
+        if (try avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,
+            work.batch.jobs,work.batch.coeffs,w,h,p,avc_ro,header,job.lists,per_frame)) is .Err(_) {
+            job.failed = true
+        }
+    }
+    job.work = .Some(move work)
+}
+
+priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: Vec<VideoPacket>,
+    displays: [bool], ids: [u64]) -> Vec<Frame> needs { std.tasks.Tasks } fails { Error } {
+    let jobs: Vec<AvcWaveJob> = Vec.with_capacity(items.len())
+    let active_count = 0u64
+    for i in 0u64..items.len() {
+        let .Avc { work } = std.mem.replace(mut items[i].plan,.None) else { fail .Video }
+        let is_ref = work.header.reference || work.header.idr || work.header.clear || !work.header.forget.is_empty()
+        if !displays[i] && !is_ref {
+            recycle_mv(mut avc.mv_pool,move work.pic.mv)
+            save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
+            jobs.push(AvcWaveJob { id: ids[i] })
+            continue
+        }
+        work.pic.poc = if work.header.idr { work.header.poc } else { picture_order(avc,work.header) }
+        let lists = if work.header.kind == 2 { RefLists {} } else { reference_lists(avc,work.header,work.pic.poc)? }
+        let n = work.meta.ids.len()-1
+        work.pic.yuv = move take_wide(mut avc.pool,n*384).samples
+        active_count += 1
+        jobs.push(AvcWaveJob { work: .Some(move work), lists: move lists, display: displays[i], is_ref, id: ids[i] })
+    }
+    let workers = avc_workers(avc)
+    let base_w = if active_count == 0 { 1u64 } else { std.num.max(1u64,workers/active_count) }
+    let extra_w = if active_count == 0 || workers < active_count { 0u64 } else { workers%active_count }
+    let s = avc.config.sps
+    let p = avc.config.pps
+    let w = s.mbw.to_u64()
+    let h = s.mbh.to_u64()
+    let avc_ro = avc
+    std.tasks.par_for_chunks_mut<AvcWaveJob>(mut jobs,1,|idx, mut slot| {
+        let per_frame = base_w+if idx < extra_w { 1u64 } else { 0u64 }
+        avc_run_wave_job(mut slot[0],avc_ro,s,p,w,h,per_frame)
+    })
+    let frames: Vec<Frame> = Vec.with_capacity(jobs.len())
+    for job in move jobs {
+        if job.failed { fail .Video }
+        let .Some(work) = move job.work else {
+            frames.push(Frame {})
+            continue
+        }
+        let header = work.header
+        if header.idr { avc_clear_refs(mut avc,mut queued); avc.last_poc = 0 }
+        avc_mark(mut avc,mut queued,header)
+        let frame = avc_wrap_picture(mut avc,move work.pic,job.display,mut queued,job.id)
+        save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
+        frames.push(move frame)
+    }
+    frames
+}
+
 priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move plan: VideoPlan = .None) -> Picture needs { std.tasks.Tasks } fails { Error } {
     if move plan is .Avc { work } {
         if !work.bytes.is_empty() {
@@ -388,15 +489,40 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
             avc_continue(template,mut work,1)?
         }
         let header = work.header
+        if header.idr { avc_clear_refs(mut avc,mut queued); avc.last_poc = 0 }
         let n = work.meta.ids.len()-1
         work.pic.poc = picture_order(avc,header)
         let lists = reference_lists(avc,header,work.pic.poc)?
         let buffer = take_wide(mut avc.pool,n*384)
         work.pic.yuv = move buffer.samples
         let w = avc.config.sps.mbw.to_u64()
+        let h = avc.config.sps.mbh.to_u64()
         let workers = avc_workers(avc)
+        if workers <= 1 {
+            if avc.config.sps.refs > 1 && header.kind != 2 {
+                resolve_motion(mut work.pic,work.batch.jobs,avc,lists,header)?
+            } else if avc.config.sps.refs == 1 && header.kind != 2 {
+                work.pic.single_poc = .Some(avc.refs[lists.frames[0][0]].poc.to_i32())
+                let ref = avc.refs[lists.frames[0][0]].versions
+                let fresh = std.sync.next_unique_id()
+                let reuse = buffer.stride == w*16 && buffer.versions.len() == n && ref.len() == n
+                let versions = if reuse { move buffer.versions } else { Vec.filled(n,fresh) }
+                if ref.len() == n {
+                    for i in 0u64..n {
+                        let job = work.batch.jobs[i]
+                        if reuse && job.copy && ref[i] != 0 && versions[i] == ref[i] { work.batch.jobs[i].reuse = true }
+                        versions[i] = if job.unchanged { ref[i] } else { fresh }
+                    }
+                }
+                work.pic.versions = move versions
+            }
+            avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,work.batch.coeffs,w,h,avc.config.pps,avc,header,lists)?
+            avc_mark(mut avc,mut queued,header)
+            save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
+            return move work.pic
+        }
         if avc.config.sps.refs > 1 {
-            resolve_motion(mut work.pic,work.batch.jobs,avc,lists,header)?
+            if header.kind != 2 { resolve_motion(mut work.pic,work.batch.jobs,avc,lists,header)? }
             avc_strengths_into(work.pic,work.meta,w,avc.config.pps,mut work.edges,workers)
             for i in 0u64..n {
                 let bit = 1u32<<(i&31).to_u32()
@@ -423,7 +549,7 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         }
         work.batch.lists = move lists
         let b = work.batch
-        avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps,avc,header,b.lists,workers)?
+        avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,w,h,avc.config.pps,avc,header,b.lists,workers)?
         avc_mark(mut avc,mut queued,header)
         save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
@@ -460,14 +586,70 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
     let sh = slices[0].header
     if sh.first != 0 { fail .Video }
     if sh.idr { avc_clear_refs(mut avc,mut queued); avc.last_poc = 0 }
+    let s = avc.config.sps
+    let count = (s.mbw*s.mbh).to_u64()
+    let workers = avc_workers(avc)
+    if slices.len() == 1 && avc_batchable(s,count) {
+        let w = s.mbw.to_u64()
+        let h = s.mbh.to_u64()
+        let scratch = take_scratch(mut avc)
+        let pool = std.mem.replace(mut avc.pool,[])
+        let pic = avc_picture_pooled(avc,mut pool,sh,count,false)
+        avc.pool = move pool
+        let meta = move scratch.meta
+        meta.ids.truncate(1)
+        meta.items.truncate(1)
+        if meta.ids.cap() < count+1 { meta.ids.reserve(count+1) }
+        let batch = move scratch.batch
+        batch.jobs.clear()
+        batch.coeffs.clear()
+        batch.has_intra = false
+        let cursor = AvcCursor {}
+        let b = Bits { data: slices[0].bytes, pos: slices[0].pos }
+        let parsed = avc_parse_slice(mut pic,mut meta,avc,sh,b,0,count,true,mut cursor,move batch,1)?
+        if meta.ids.len()-1 != count { fail .Truncated }
+        if workers <= 1 {
+            avc_reconstruct_frame(mut pic,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists)?
+            if sh.reference && s.refs == 1 {
+                pic.versions = Vec.filled(count,std.sync.next_unique_id())
+            }
+            avc_mark(mut avc,mut queued,sh)
+            save_scratch(mut avc,AvcScratch { meta: move meta, edges: move scratch.edges, batch: move parsed, active: move scratch.active })
+            return move pic
+        }
+        let edges = move scratch.edges
+        avc_strengths_into(pic,meta,w,avc.config.pps,mut edges,workers)
+        let words = (count+31)/32+1
+        let active = move scratch.active
+        if active.intra.len() == words {
+            for i in 0u64..words { active.intra[i] = 0; active.filter[i] = 0; active.seam[i] = 0 }
+        } else {
+            active = AvcActivity { intra: Vec.filled(words,0u32), filter: Vec.filled(words,0u32), seam: Vec.filled(words,0u32) }
+        }
+        for i in 0u64..count {
+            let bit = 1u32<<(i&31).to_u32()
+            let mask = edges[i].mask
+            if mask&16 != 0 { active.seam[i>>5] |= bit }
+            if mask != 0 { active.filter[i>>5] |= bit }
+            let mb = avc_mb(meta,i+1)
+            if mb.intra && !mb.pcm { active.intra[i>>5] |= bit }
+            parsed.jobs[i].edge = i.to_u16()
+        }
+        avc_wave_picture(mut pic,active,edges,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists,workers)?
+        if sh.reference && s.refs == 1 {
+            pic.versions = Vec.filled(count,std.sync.next_unique_id())
+        }
+        avc_mark(mut avc,mut queued,sh)
+        save_scratch(mut avc,AvcScratch { meta: move meta, edges: move edges, batch: move parsed, active: move active })
+        return move pic
+    }
     let pool = std.mem.replace(mut avc.pool,[])
     let decoded_res = try avc_slices(avc,mut pool,slices)
     avc.pool = move pool
     let decoded = decoded_res?
     deblock(mut decoded.pic,decoded.meta,avc.config.sps.mbw.to_u64(),avc.config.pps)
-    let s = avc.config.sps
-    if sh.reference && s.refs == 1 && avc_batchable(s,(s.mbw*s.mbh).to_u64()) {
-        decoded.pic.versions = Vec.filled((s.mbw*s.mbh).to_u64(),std.sync.next_unique_id())
+    if sh.reference && s.refs == 1 && avc_batchable(s,count) {
+        decoded.pic.versions = Vec.filled(count,std.sync.next_unique_id())
     }
     avc_mark(mut avc,mut queued,sh)
     move decoded.pic
@@ -491,7 +673,7 @@ priv fn avc_prepare(avc: Avc, nal: [u8], move scratch: AvcScratch) -> AvcWork fa
     let bytes = rbsp(nal)?
     let b = Bits { data: bytes }
     let sh = parse_slice(mut b,nal[0],s,p)?
-    if sh.first != 0 || sh.kind == 2 { fail .Unsupported }
+    if sh.first != 0 { fail .Unsupported }
     if s.refs == 1 && (sh.kind != 0 || sh.refs[0] != 1 || !sh.reorder[0].is_empty() || sh.clear || !sh.forget.is_empty()) {
         fail .Unsupported
     }
@@ -576,7 +758,7 @@ priv fn avc_slice_offset(data: [u8], length: u64) -> u64 fails { Error } {
         let size = nal_length(data,pos,length)?
         pos += length
         let kind = data[pos]&31
-        if kind == 1 && pos+size == data.len() { return pos }
+        if (kind == 1 || kind == 5) && pos+size == data.len() { return pos }
         if kind != 9 && kind != 6 && kind != 12 { fail .Unsupported }
         pos += size
     }
@@ -596,7 +778,8 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     let n = starts.len()
     if n == 0 { return }
     let workers = avc_workers(avc)
-    let chunk = std.num.max(1u64,(n+workers-1)/workers)
+    let _ = initial
+    let chunk = if workers >= n { 1u64 } else { 1u64 }
     std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],chunk,|group, mut dst| {
         let base = group*chunk
         for k in 0u64..dst.len() {
@@ -609,10 +792,7 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
                 .Scratch { scratch } => avc_prepare(avc,dst[k].data[starts[i]..],move scratch) ?? { continue }
                 _ => avc_prepare(avc,dst[k].data[starts[i]..],AvcScratch {}) ?? { continue }
             }
-            // Give each packet a head start so its remaining work divides evenly across future pictures.
-            let steps = if initial { n } else { i+1 }
-            let share = if initial { n-i } else { 1u64 }
-            if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
+            if (try avc_continue(avc,mut work,1,1)) is .Ok(_) {
                 dst[k].plan = .Avc { work: move work }
             }
         }

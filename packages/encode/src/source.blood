@@ -24,8 +24,7 @@ pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> st
 
 priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false, threads: u64 = 0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
-    let workers = if threads > 1 { std.num.clamp(threads,8u64,32u64) } else { threads }
-    let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection,borrow,workers)? }
+    let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection,borrow,threads)? }
         else { player.Playback.packets(move movie) }
     if !playback.warning.is_empty() { fail .Unsupported }
     Source { reader, duration:playback.duration, fps:playback.frame_rate,

@@ -43,7 +43,7 @@ priv fn clip8(x: i64) -> u8 { std.num.clamp(x,0,255).to_u8() }
 priv fn avg(a: i64, b: i64) -> i64 { (a+b+1)>>1 }
 
 @inline
-@overflow(trap)
+@overflow(wrap)
 priv fn tap(a: i64, b: i64, c: i64) -> i64 { (a+2*b+c+2)>>2 }
 
 // Only the 4x4 and 8x8 modes reach past the top edge into the next block.
@@ -228,6 +228,35 @@ priv fn predict_intra(mut pixels: [i16], at: u64, stride: u64, e: Edges, n: u64,
                 let result = std.simd.i16x8.sat_add(pred,std.simd.i16x8.load_slice(narrow,from+y*pitch+x))
                 std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,result)),mut pixels,at+y*stride+x)
                 row += dy
+            }
+        }
+        return
+    }
+    if n == 8 && !large && !narrow.is_empty() && (mode == 3 || mode == 7) {
+        let top16 = [0i16;18]
+        for k in 0u64..18 { top16[k] = e.top[k].to_i16() }
+        let zero = std.simd.i16x8.splat(0)
+        let peak = std.simd.i16x8.splat(((1i64<<e.depth)-1).to_i16())
+        let one = std.simd.i16x8.splat(1)
+        let two = std.simd.i16x8.splat(2)
+        if mode == 3 {
+            for y in 0u64..8 {
+                let t0 = std.simd.i16x8.load_slice(top16,y+1)
+                let t1 = std.simd.i16x8.load_slice(top16,y+2)
+                let t2 = std.simd.i16x8.load_slice(top16,y+3)
+                let pred = (t0+t1+t1+t2+two)>>two
+                let res = pred+std.simd.i16x8.load_slice(narrow,from+y*pitch)
+                std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,res)),mut pixels,at+y*stride)
+            }
+        } else {
+            for y in 0u64..8 {
+                let off = 1+(y>>1)
+                let t0 = std.simd.i16x8.load_slice(top16,off)
+                let t1 = std.simd.i16x8.load_slice(top16,off+1)
+                let pred = if y&1 == 0 { (t0+t1+one)>>one }
+                    else { (t0+t1+t1+std.simd.i16x8.load_slice(top16,off+2)+two)>>two }
+                let res = pred+std.simd.i16x8.load_slice(narrow,from+y*pitch)
+                std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,res)),mut pixels,at+y*stride)
             }
         }
         return

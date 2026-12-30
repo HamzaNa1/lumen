@@ -110,8 +110,20 @@ priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, depth:
     let h3 = r3>>six; let l3 = r3&mask
     let h4 = r4>>six; let l4 = r4&mask
     if b.fx == 2 && b.fy == 2 {
+        if depth == 8 {
+            for j in 0u64..b.h {
+                let r5 = avc_taps_8(data,at+(j+3)*s)
+                let h5 = r5>>six; let l5 = r5&mask
+                let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+                let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+                std.simd.i16x8.store_slice(val,mut out,j*b.w+col)
+                h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+                l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+            }
+            return
+        }
         for j in 0u64..b.h {
-            let r5 = if depth == 8 { avc_taps_8(data,at+(j+3)*s) } else { avc_taps(data,at+(j+3)*s,1,mid) }
+            let r5 = avc_taps(data,at+(j+3)*s,1,mid)
             let h5 = r5>>six; let l5 = r5&mask
             let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
             let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
@@ -123,8 +135,22 @@ priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, depth:
     }
     if b.fx == 2 {
         let bottom = b.fy == 3
+        if depth == 8 {
+            for j in 0u64..b.h {
+                let r5 = avc_taps_8(data,at+(j+3)*s)
+                let h5 = r5>>six; let l5 = r5&mask
+                let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+                let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+                let raw = if bottom { r3 } else { r2 }
+                std.simd.i16x8.store_slice(avc_average(val,avc_half(raw,mid)),mut out,j*b.w+col)
+                r2 = r3; r3 = r4; r4 = r5
+                h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+                l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+            }
+            return
+        }
         for j in 0u64..b.h {
-            let r5 = if depth == 8 { avc_taps_8(data,at+(j+3)*s) } else { avc_taps(data,at+(j+3)*s,1,mid) }
+            let r5 = avc_taps(data,at+(j+3)*s,1,mid)
             let h5 = r5>>six; let l5 = r5&mask
             let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
             let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
