@@ -21,6 +21,7 @@ struct VideoDevice {
     int (*receive)(VideoDevice *, uint8_t *, size_t);
     void (*close)(VideoDevice *);
     int pending;
+    int max_pending;
 };
 
 VideoDevice *va_open(const VideoConfig *, const char *);

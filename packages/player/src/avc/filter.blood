@@ -433,10 +433,18 @@ priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimi
         write_edge8(mut pix,across,at,v[4])
         return
     }
+    let beta = limit.beta.to_i16()
     let any_near = for i in 0u64..8 {
+        if bs[i>>2] == 0 { continue }
         let off = at+i*across
-        let diff = pix[off-1]-pix[off]
-        if diff < alpha && -diff < alpha { break true }
+        let p0 = pix[off-1]
+        let q0 = pix[off]
+        let diff = p0-q0
+        if diff >= alpha || -diff >= alpha { continue }
+        let dp = pix[off-2]-p0
+        if dp >= beta || -dp >= beta { continue }
+        let dq = pix[off+1]-q0
+        if dq < beta && -dq < beta { break true }
     } else { false }
     if !any_near { return }
     for i in 0u64..8 { v[i] = std.simd.i16x8.load_slice(pix,at-4+i*across) }

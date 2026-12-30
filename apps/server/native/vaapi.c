@@ -23,9 +23,10 @@ typedef struct {
     VADisplay dpy;
     VAContextID context;
     VAConfigID config;
-    VASurfaceID surfaces[3];
-    VAImage upload;
-    VABufferID coded;
+    VASurfaceID surfaces[5];
+    VAImage upload[2];
+    VABufferID coded[2];
+    unsigned submit_slot, recv_slot;
     VAPictureH264 previous;
     unsigned packed;
     __typeof__(vaSyncBuffer) *sync_buffer;
@@ -36,10 +37,12 @@ typedef struct {
 
 static void va_close(VideoDevice *device) {
     Va *v = (Va *)device;
-    if (v->coded != VA_INVALID_ID) v->vaDestroyBuffer(v->dpy, v->coded);
-    if (v->upload.image_id != VA_INVALID_ID) v->vaDestroyImage(v->dpy, v->upload.image_id);
+    for (unsigned i = 0; i < 2; ++i) {
+        if (v->coded[i] != VA_INVALID_ID) v->vaDestroyBuffer(v->dpy, v->coded[i]);
+        if (v->upload[i].image_id != VA_INVALID_ID) v->vaDestroyImage(v->dpy, v->upload[i].image_id);
+    }
     if (v->context != VA_INVALID_ID) v->vaDestroyContext(v->dpy, v->context);
-    if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, 3);
+    if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, 5);
     if (v->config != VA_INVALID_ID) v->vaDestroyConfig(v->dpy, v->config);
     if (v->initialized) v->vaTerminate(v->dpy);
     if (v->fd >= 0) close(v->fd);
@@ -70,29 +73,37 @@ static int configure(Va *v, VAEntrypoint entry) {
     return 1;
 }
 
-static int upload(Va *v, const uint8_t *src) {
+static int init_padding(Va *v, VAImage *img) {
     const VideoConfig *c = &v->base.config;
-    VAImage *img = &v->upload;
+    if (img->width == c->width && img->height == c->height) return 1;
+    void *addr = NULL;
+    if (v->vaMapBuffer(v->dpy, img->buf, &addr) || !addr) return 0;
+    // Some drivers copy the complete macroblock-aligned surface even for a cropped image.
+    for (unsigned plane = 0; plane < 2; ++plane) {
+        uint8_t *base = (uint8_t *)addr + img->offsets[plane];
+        size_t pitch = img->pitches[plane], rows = c->height >> plane;
+        int fill = plane ? 128 : 16;
+        if (img->width > c->width) {
+            for (unsigned row = 0; row < rows; ++row)
+                memset(base + row * pitch + c->width, fill, img->width - c->width);
+        }
+        if (img->height > c->height)
+            memset(base + rows * pitch, fill, ((img->height - c->height) >> plane) * pitch);
+    }
+    return !v->vaUnmapBuffer(v->dpy, img->buf);
+}
+
+static int upload(Va *v, unsigned slot, const uint8_t *src) {
+    const VideoConfig *c = &v->base.config;
+    VAImage *img = &v->upload[slot];
     void *addr = NULL;
     if (v->vaMapBuffer(v->dpy, img->buf, &addr)) return 0;
     if (addr) {
-        // Some drivers copy the complete macroblock-aligned surface even for a cropped image.
-        for (unsigned plane = 0; plane < 2; ++plane) {
-            uint8_t *base = (uint8_t *)addr + img->offsets[plane];
-            size_t pitch = img->pitches[plane], rows = c->height >> plane;
-            int fill = plane ? 128 : 16;
-            if (img->width > c->width) {
-                for (unsigned row = 0; row < rows; ++row)
-                    memset(base + row * pitch + c->width, fill, img->width - c->width);
-            }
-            if (img->height > c->height)
-                memset(base + rows * pitch, fill, ((img->height - c->height) >> plane) * pitch);
-        }
         upload_nv12(c, src, (uint8_t *)addr + img->offsets[0], img->pitches[0],
                     (uint8_t *)addr + img->offsets[1], img->pitches[1]);
     }
     if (v->vaUnmapBuffer(v->dpy, img->buf) || !addr) return 0;
-    return !v->vaPutImage(v->dpy, v->surfaces[0], img->image_id,
+    return !v->vaPutImage(v->dpy, v->surfaces[slot], img->image_id,
                           0, 0, img->width, img->height, 0, 0, img->width, img->height);
 }
 
@@ -182,11 +193,14 @@ static void copy_coded(uint8_t *dst, const uint8_t *src, size_t size) {
 
 static int va_receive(VideoDevice *device, uint8_t *out, size_t cap) {
     Va *v = (Va *)device;
-    VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded, 2000000000ULL)
+    unsigned slot = v->recv_slot;
+    v->recv_slot ^= 1u;
+    VAStatus rc = v->sync_buffer ? v->sync_buffer(v->dpy, v->coded[slot], 2000000000ULL)
                                  : VA_STATUS_ERROR_UNIMPLEMENTED;
-    if (rc == VA_STATUS_ERROR_UNIMPLEMENTED) rc = v->vaSyncSurface(v->dpy, v->surfaces[0]);
+    if (rc == VA_STATUS_ERROR_UNIMPLEMENTED) rc = v->vaSyncSurface(v->dpy, v->surfaces[slot]);
+    if (!out || !cap) return rc ? -1 : 0;
     void *data = NULL;
-    if (rc || !cap || v->vaMapBuffer(v->dpy, v->coded, &data)) return -1;
+    if (rc || v->vaMapBuffer(v->dpy, v->coded[slot], &data)) return -1;
     size_t written = 0;
     unsigned count = 0;
     for (VACodedBufferSegment *s = data; s; s = s->next) {
@@ -199,7 +213,7 @@ static int va_receive(VideoDevice *device, uint8_t *out, size_t cap) {
         copy_coded(out + written, s->buf, s->size);
         written += s->size;
     }
-    if (v->vaUnmapBuffer(v->dpy, v->coded) || !written) return -1;
+    if (v->vaUnmapBuffer(v->dpy, v->coded[slot]) || !written) return -1;
     return (int)written;
 }
 
@@ -207,14 +221,15 @@ static int va_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
                      const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
     Va *v = (Va *)device;
     const VideoConfig *c = &device->config;
-    if (!upload(v, src)) return -1;
+    unsigned slot = v->submit_slot;
+    if (!upload(v, slot, src)) return -1;
     unsigned pos = frame % c->gop;
     int key = pos == 0;
     VAPictureH264 invalid = { .picture_id = VA_INVALID_SURFACE, .flags = VA_PICTURE_H264_INVALID };
     VAEncPictureParameterBufferH264 pic = {
-        .CurrPic = { .picture_id = v->surfaces[1 + frame % 2], .frame_idx = pos & 255,
+        .CurrPic = { .picture_id = v->surfaces[2 + frame % 3], .frame_idx = pos & 255,
                      .TopFieldOrderCnt = 2 * pos, .BottomFieldOrderCnt = 2 * pos },
-        .coded_buf = v->coded, .frame_num = pos & 255, .pic_init_qp = 26,
+        .coded_buf = v->coded[slot], .frame_num = pos & 255, .pic_init_qp = 26,
         .pic_fields.bits = { .idr_pic_flag = key, .reference_pic_flag = 1,
             .entropy_coding_mode_flag = c->main_profile, .deblocking_filter_control_present_flag = 1 }
     };
@@ -234,10 +249,11 @@ static int va_submit(VideoDevice *device, uint32_t frame, const uint8_t *src,
         (key && (v->packed & VA_ENC_PACKED_HEADER_PICTURE) &&
             !packed(&p, VAEncPackedHeaderPicture, pps, pps_len)) ||
         !add(&p, VAEncSliceParameterBufferType, sizeof(slice), &slice)) goto done;
-    if (v->vaBeginPicture(v->dpy, v->context, v->surfaces[0])) goto done;
+    if (v->vaBeginPicture(v->dpy, v->context, v->surfaces[slot])) goto done;
     VAStatus status = v->vaRenderPicture(v->dpy, v->context, p.ids, p.count);
     if (v->vaEndPicture(v->dpy, v->context) || status) goto done;
     result = 0;
+    v->submit_slot ^= 1u;
     v->previous = pic.CurrPic;
     v->previous.flags = VA_PICTURE_H264_SHORT_TERM_REFERENCE;
 done:
@@ -248,8 +264,9 @@ done:
 VideoDevice *va_open(const VideoConfig *c, const char *path) {
     Va *v = calloc(1, sizeof(*v));
     if (!v) return NULL;
-    v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close };
-    v->config = v->context = v->coded = v->upload.image_id = VA_INVALID_ID;
+    v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close, .max_pending = 2 };
+    v->config = v->context = v->coded[0] = v->coded[1] = VA_INVALID_ID;
+    v->upload[0].image_id = v->upload[1].image_id = VA_INVALID_ID;
     v->fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat info;
     if (v->fd < 0 || fstat(v->fd, &info) || !S_ISCHR(info.st_mode)) goto fail;
@@ -267,19 +284,22 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     v->initialized = 1;
     if (!configure(v, VAEntrypointEncSlice) && !configure(v, VAEntrypointEncSliceLP)) goto fail;
     unsigned w = (c->width + 15) & ~15u, h = (c->height + 15) & ~15u;
-    if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, 3, NULL, 0))
+    if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, 5, NULL, 0))
         goto fail;
     v->allocated = 1;
-    if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, 3, &v->context))
+    if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, 5, &v->context))
         goto fail;
     VAImageFormat format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
-    if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload)) goto fail;
-    if (v->upload.width != w || v->upload.height != h ||
-        v->upload.format.fourcc != VA_FOURCC_NV12 || v->upload.num_planes < 2) goto fail;
-    for (unsigned i = 0; i < 2; ++i) {
-        if (v->upload.pitches[i] < w ||
-            v->upload.offsets[i] + (uint64_t)v->upload.pitches[i] * (h >> i) > v->upload.data_size)
-            goto fail;
+    for (unsigned s = 0; s < 2; ++s) {
+        if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload[s])) goto fail;
+        if (v->upload[s].width != w || v->upload[s].height != h ||
+            v->upload[s].format.fourcc != VA_FOURCC_NV12 || v->upload[s].num_planes < 2) goto fail;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (v->upload[s].pitches[i] < w ||
+                v->upload[s].offsets[i] + (uint64_t)v->upload[s].pitches[i] * (h >> i) > v->upload[s].data_size)
+                goto fail;
+        }
+        if (!init_padding(v, &v->upload[s])) goto fail;
     }
     unsigned cap = w * h * 2 + 65536;
     if (cap > 16777216) cap = 16777216;
@@ -290,9 +310,14 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
         initial = calloc(1, cap);
         if (!initial) goto fail;
     }
-    VAStatus rc = v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, initial, &v->coded);
+    for (unsigned s = 0; s < 2; ++s) {
+        VAStatus rc = v->vaCreateBuffer(v->dpy, v->context, VAEncCodedBufferType, cap, 1, initial, &v->coded[s]);
+        if (rc) {
+            free(initial);
+            goto fail;
+        }
+    }
     free(initial);
-    if (rc) goto fail;
     return &v->base;
 fail:
     va_close(&v->base);

@@ -91,7 +91,8 @@ priv fn avc_eval_plane_tx(plane: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff], mut ou
     }
     at += mb.dc[1].to_u64()+mb.dc[2].to_u64()
     if plane == 2 { at += mb.ac_count[0].to_u64() }
-    for i in 0u64..64 { out[i] = 0 }
+    let z16 = std.simd.i16x16.splat(0)
+    for i in 0u64..4 { std.simd.i16x16.store_slice(z16,mut out,i*16) }
     for i in 0u64..4 {
         let n = mb.nz[plane*16+i].to_u64()
         if n == 0 && dc[i] == 0 { continue }

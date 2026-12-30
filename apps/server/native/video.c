@@ -20,23 +20,27 @@ uintptr_t lumen_video_open(const VideoConfig *c, int va, const char *device) {
 int lumen_video_submit(uintptr_t handle, uint32_t frame, const uint8_t *src, size_t bytes,
                        const uint8_t *sps, size_t sps_len, const uint8_t *pps, size_t pps_len) {
     VideoDevice *device = (VideoDevice *)handle;
-    if (!device || device->pending || bytes != device->config.width * device->config.height * 3 / 2 ||
+    int limit = device && device->max_pending > 0 ? device->max_pending : 1;
+    if (!device || device->pending >= limit || bytes != device->config.width * device->config.height * 3 / 2 ||
         sps_len > 65535 || pps_len > 65535) return -1;
     if (device->submit(device, frame, src, sps, sps_len, pps, pps_len)) return -1;
-    device->pending = 1;
+    device->pending++;
     return 0;
 }
 
 int lumen_video_receive(uintptr_t handle, uint8_t *out, size_t cap) {
     VideoDevice *device = (VideoDevice *)handle;
-    if (!device || !device->pending || !cap || cap > 16777216) return -1;
-    device->pending = 0;
+    if (!device || device->pending <= 0 || !cap || cap > 16777216) return -1;
+    device->pending--;
     return device->receive(device, out, cap);
 }
 
 void lumen_video_close(uintptr_t handle) {
     VideoDevice *device = (VideoDevice *)handle;
     if (!device) return;
-    if (device->pending) device->receive(device, NULL, 0);
+    while (device->pending > 0) {
+        device->pending--;
+        device->receive(device, NULL, 0);
+    }
     device->close(device);
 }
