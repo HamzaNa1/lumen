@@ -78,6 +78,14 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
         let packets: Vec<VideoPacket> = []
         for s in track.samples { packets.push(VideoPacket { data: data[s.offset..s.offset+s.size.to_u64()].to_vec() }) }
         for i in 0u64..packets.len() {
+            if i == 1 {
+                let start = avc_slice_offset(packets[i].data,dec.config.length_size)?
+                let padded = avc_prepare(dec,packets[i].data[start..],AvcScratch {})?
+                padded.bytes.resize_u8(1024*1024,0)
+                avc_continue(dec,mut padded,1)?
+                // A padded slice must not leave the read-ahead pool sized to the packet.
+                assert padded.batch.coeffs.cap() <= padded.batch.jobs.len()*384
+            }
             if i%12 == 1 {
                 avc_plan_packets(dec,mut packets[i..i+AVC_AHEAD])
                 for j in i..i+AVC_AHEAD { assert packets[j].plan is .Avc { .. } }
@@ -343,4 +351,18 @@ test "AVC skip runs match eight CABAC skips without crossing a slice end or read
         assert !avc_skip_eight(mut c,meta,1)
         meta.ids[i] = 2
     }
+}
+
+test "CABAC coefficient runs propagate short input and overlong extensions" {
+    let empty = Bits { data:[] }
+    let dense = Entropy { b:empty,cabac:true }
+    let values = [0i64;64]
+    assert (try coeff_cabac(mut dense,5,0,mut values)) is .Err(.Truncated)
+    let sparse = Entropy { b:empty,cabac:true }
+    let list: Vec<AvcCoeff> = []
+    assert (try coeff_cabac_sparse(mut sparse,5,0,64,0,mut list)) is .Err(.Truncated)
+    let short = Entropy { b:empty,cabac:true,avail:1 }
+    assert (try extension(mut short,1)) is .Err(.Truncated)
+    let ones = Entropy { b:empty,cabac:true,avail:48,offset:(510i64<<48)-1 }
+    assert (try extension(mut ones,0)) is .Err(.Video)
 }

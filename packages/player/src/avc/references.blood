@@ -59,7 +59,7 @@ priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error
 }
 
 priv fn recycle_mv(mut pool: Vec<AvcMotionField>, move mv: AvcMotionField) {
-    if mv.offsets.cap() == 0 || pool.len() >= 8 { return }
+    if mv.offsets.cap() == 0 || pool.len() >= AVC_AHEAD { return }
     pool.push(move mv)
 }
 
