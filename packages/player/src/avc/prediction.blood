@@ -1,5 +1,96 @@
 namespace player
 
+@inline(always)
+@overflow(wrap)
+priv fn widen8_u8(src: [u8], at: u64) -> simd<i16,8> {
+    let a = src[at..at+8]
+    std.simd.i16x8.from_array([
+        a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+        a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+}
+
+@overflow(wrap)
+pub fn avc_inter_block_u8(src: [u8], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,
+    dx: i16, dy: i16, chroma: bool, mut out: [i16]) {
+    if stride > 8192 || height > 8192 || stride*height > src.len() ||
+        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < std.num.max(8u64,w)*h ||
+        (w != 8 && w != 16 && !(chroma && w == 4)) || h > 16 || (chroma && w > 8) { return }
+    let shift = if chroma { 3i64 } else { 2i64 }
+    let mask = if chroma { 7i64 } else { 3i64 }
+    let sx = x.to_i64()+(dx.to_i64()>>shift)
+    let sy = y.to_i64()+(dy.to_i64()>>shift)
+    let fx = dx.to_i64()&mask
+    let fy = dy.to_i64()&mask
+    if fx == 0 && fy == 0 && sx >= 0 && sy >= 0 && sx+w.to_i64() <= stride.to_i64() && sy+h.to_i64() <= height.to_i64() {
+        let base = sy.to_u64()*stride+sx.to_u64()
+        if w == 16 {
+            for j in 0u64..h { std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,base+j*stride)),mut out,j*16) }
+        } else if w == 8 {
+            for j in 0u64..h { std.simd.i16x8.store_slice(widen8_u8(src,base+j*stride),mut out,j*8) }
+        } else {
+            for j in 0u64..h {
+                let r = base+j*stride
+                for i in 0u64..4 { out[j*4+i] = src[r+i].to_i16() }
+            }
+        }
+        return
+    }
+    if chroma && sx >= 0 && sy >= 0 && sx+w.to_i64()+yes(fx != 0).to_i64() <= stride.to_i64() &&
+        sy+h.to_i64()+yes(fy != 0).to_i64() <= height.to_i64() && w == 8 {
+        let base = sy.to_u64()*stride+sx.to_u64()
+        let wx0 = std.simd.i16x8.splat((8-fx).to_i16())
+        let wx1 = std.simd.i16x8.splat(fx.to_i16())
+        if fy == 0 {
+            let four = std.simd.i16x8.splat(4)
+            let three = std.simd.i16x8.splat(3)
+            for j in 0u64..h {
+                let r = base+j*stride
+                std.simd.i16x8.store_slice((widen8_u8(src,r)*wx0+widen8_u8(src,r+1)*wx1+four)>>three,mut out,j*8)
+            }
+            return
+        }
+        let wy0 = std.simd.i16x8.splat((8-fy).to_i16())
+        let wy1 = std.simd.i16x8.splat(fy.to_i16())
+        if fx == 0 {
+            let four = std.simd.i16x8.splat(4)
+            let three = std.simd.i16x8.splat(3)
+            let prev = widen8_u8(src,base)
+            for j in 0u64..h {
+                let next = widen8_u8(src,base+(j+1)*stride)
+                std.simd.i16x8.store_slice((prev*wy0+next*wy1+four)>>three,mut out,j*8)
+                prev = next
+            }
+            return
+        }
+        let r32 = std.simd.i16x8.splat(32)
+        let six = std.simd.i16x8.splat(6)
+        let prev = widen8_u8(src,base)*wx0+widen8_u8(src,base+1)*wx1
+        for j in 0u64..h {
+            let r = base+(j+1)*stride
+            let next = widen8_u8(src,r)*wx0+widen8_u8(src,r+1)*wx1
+            std.simd.i16x8.store_slice((prev*wy0+next*wy1+r32)>>six,mut out,j*8)
+            prev = next
+        }
+        return
+    }
+    let pad = if chroma { 0i64 } else { 2i64 }
+    let extra = if chroma { 1i64 } else { 5i64 }
+    let pw = (w.to_i64()+extra).to_u64()
+    let ph = (h.to_i64()+extra).to_u64()
+    let patch = [0i16;441]
+    for j in 0u64..ph {
+        let py = std.num.clamp(sy-pad+j.to_i64(),0i64,height.to_i64()-1).to_u64()*stride
+        for i in 0u64..pw {
+            let px = std.num.clamp(sx-pad+i.to_i64(),0i64,stride.to_i64()-1).to_u64()
+            patch[j*pw+i] = src[py+px].to_i16()
+        }
+    }
+    let b = AvcBlock { stride:pw,height:ph,x:pad.to_u64(),y:pad.to_u64(),w,h,origin:0 }
+    let offset = avc_sample_block(patch,Motion { x:fx.to_i16(),y:fy.to_i16(),index:0 },b,8,chroma,mut out)
+    if offset == 0 { return }
+    for j in 0u64..h { copy_samples(mut out,j*w,patch,offset-1+j*pw,w) }
+}
+
 // Encoder and decoder must predict the same samples, including edge extension,
 // subpixel rounding and in-loop filtering. These entry points cover 8-bit 4:2:0.
 pub fn avc_inter_block(src: [i16], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,

@@ -22,13 +22,20 @@ priv fn cabac_carry(mut b: Writer) {
 
 @cold
 @overflow(wrap)
-priv fn cabac_flush(mut b: Writer, mut c: Cabac) {
-    c.shifts -= 32
-    let bits = c.shifts+9
-    let prefix = c.low>>bits
+priv fn cabac_flush_vals(mut b: Writer, low: u64, shifts: u64) -> (u64,u64) {
+    let next_shifts = shifts-32
+    let bits = next_shifts+9
+    let prefix = low>>bits
     if prefix>>32 != 0 { cabac_carry(mut b) }
     b.data.push_u32_be((prefix&0xffffffff).to_u32())
-    c.low &= (1u64<<bits)-1
+    (low&((1u64<<bits)-1),next_shifts)
+}
+
+@cold
+priv fn cabac_flush(mut b: Writer, mut c: Cabac) {
+    let (low,shifts) = cabac_flush_vals(mut b,c.low,c.shifts)
+    c.low = low
+    c.shifts = shifts
 }
 
 @inline(always)
@@ -87,6 +94,7 @@ priv fn cabac_end(mut b: Writer, mut c: Cabac, final: bool) {
     if final {
         if c.low>>(9+c.shifts) != 0 { cabac_carry(mut b) }
         put(mut b,c.shifts+1,c.low>>8)
+        flush_writer(mut b)
         c.shifts = 0
     }
 }
@@ -109,9 +117,55 @@ test "AVC termination carries across pending words without changing the slice he
 @inline(always)
 priv fn set(value: bool) -> u64 { if value { 1 } else { 0 } }
 
+@derive(Copy)
+priv struct CabacReg {
+    low: u64
+    range: u64
+    shifts: u64
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn reg_decision(mut b: Writer, mut r: CabacReg, mut state_arr: [u8;460], ctx: u64, value: bool) {
+    let state = state_arr[ctx]
+    let entry = player.CABAC_STATE[state.to_u64()|((r.range<<1)&384)]
+    let lps = (entry&255).to_u64()
+    let threshold = r.range-lps
+    let rare = value != (state&1 != 0)
+    r.low += if rare { threshold } else { 0u64 }
+    r.range = if rare { lps } else { threshold }
+    state_arr[ctx] = (if rare { entry>>25 } else { (entry>>17)&127 }).to_u8()
+    let shift = if rare { ((entry>>8)&255).to_u64() } else { (511-threshold)>>8 }
+    r.low <<= shift
+    r.range <<= shift
+    r.shifts += shift
+    if r.shifts >= 48 {
+        let (nl,ns) = cabac_flush_vals(mut b,r.low,r.shifts)
+        r.low = nl
+        r.shifts = ns
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn reg_bypass(mut b: Writer, mut r: CabacReg, value: bool) {
+    r.low = (r.low<<1)+if value { r.range } else { 0u64 }
+    r.shifts += 1
+    if r.shifts >= 48 {
+        let (nl,ns) = cabac_flush_vals(mut b,r.low,r.shifts)
+        r.low = nl
+        r.shifts = ns
+    }
+}
+
+@overflow(wrap)
 priv fn cabac_block(mut b: Writer, mut c: Cabac, category: u64, inc: u64, levels: [i16], count: u8) {
-    decision(mut b,mut c,player.AVC_FLAG_BASE[category]+inc,count != 0)
-    if count == 0 { return }
+    let r = CabacReg { low:c.low,range:c.range,shifts:c.shifts }
+    reg_decision(mut b,mut r,mut c.state,player.AVC_FLAG_BASE[category]+inc,count != 0)
+    if count == 0 {
+        c.low = r.low; c.range = r.range; c.shifts = r.shifts
+        return
+    }
     let sig = player.AVC_SIG_FRAME[category]
     let last = player.AVC_LAST_FRAME[category]
     let base = player.AVC_LEVEL_BASE[category]
@@ -119,10 +173,11 @@ priv fn cabac_block(mut b: Writer, mut c: Cabac, category: u64, inc: u64, levels
     let left = count
     let finish = levels.len()
     for i in 0u64..levels.len()-1 {
-        decision(mut b,mut c,sig+i,levels[i] != 0)
-        if levels[i] == 0 { continue }
+        let nz = levels[i] != 0
+        reg_decision(mut b,mut r,mut c.state,sig+i,nz)
+        if !nz { continue }
         left -= 1
-        decision(mut b,mut c,last+i,left == 0)
+        reg_decision(mut b,mut r,mut c.state,last+i,left == 0)
         if left == 0 { finish = i+1; break }
     }
     let ones = 0u64
@@ -133,15 +188,22 @@ priv fn cabac_block(mut b: Writer, mut c: Cabac, category: u64, inc: u64, levels
         if value == 0 { continue }
         let magnitude = value.to_i64().unsigned_abs()
         let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,ones+1) }
-        decision(mut b,mut c,base+ctx,magnitude > 1)
+        reg_decision(mut b,mut r,mut c.state,base+ctx,magnitude > 1)
         if magnitude > 1 {
             let code = base+5+std.num.min(greater,limit)
-            for k in 2u64..std.num.min(15u64,magnitude+1) { decision(mut b,mut c,code,magnitude > k) }
-            if magnitude >= 15 { cabac_suffix(mut b,mut c,magnitude-15,0) }
+            for k in 2u64..std.num.min(15u64,magnitude+1) { reg_decision(mut b,mut r,mut c.state,code,magnitude > k) }
+            if magnitude >= 15 {
+                let rest = magnitude-15
+                let n = 0u64
+                while rest >= 1u64<<n { reg_bypass(mut b,mut r,true); rest -= 1u64<<n; n += 1 }
+                reg_bypass(mut b,mut r,false)
+                while n > 0 { n -= 1; reg_bypass(mut b,mut r,(rest>>n)&1 != 0) }
+            }
             greater += 1
         } else { ones += 1 }
-        bypass_bit(mut b,mut c,value < 0)
+        reg_bypass(mut b,mut r,value < 0)
     }
+    c.low = r.low; c.range = r.range; c.shifts = r.shifts
 }
 
 @inline

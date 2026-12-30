@@ -81,11 +81,35 @@ priv fn error4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u6
 @inline(always)
 @overflow(wrap)
 priv fn satd4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u64, step: u64) -> u64 {
-    let delta = error4(original,at,pitch,prediction,base,step)
-    let t = hadamard(transpose4(hadamard(delta)))
-    let sum = std.simd.i32x4.splat(0)
-    for v in t { sum += std.simd.i32x4.max(v,std.simd.i32x4.splat(0)-v) }
-    (std.simd.i32x4.reduce_add(sum).to_u64()+1)/2
+    let a = original[at..at+4]
+    let b = original[at+pitch..at+pitch+4]
+    let c = original[at+2*pitch..at+2*pitch+4]
+    let d = original[at+3*pitch..at+3*pitch+4]
+    let p0 = prediction[base..base+4]
+    let p1 = prediction[base+step..base+step+4]
+    let p2 = prediction[base+2*step..base+2*step+4]
+    let p3 = prediction[base+3*step..base+3*step+4]
+    let r0 = std.simd.i16x8.from_array([a[0]-p0[0],a[1]-p0[1],a[2]-p0[2],a[3]-p0[3],b[0]-p1[0],b[1]-p1[1],b[2]-p1[2],b[3]-p1[3]])
+    let r2 = std.simd.i16x8.from_array([c[0]-p2[0],c[1]-p2[1],c[2]-p2[2],c[3]-p2[3],d[0]-p3[0],d[1]-p3[1],d[2]-p3[2],d[3]-p3[3]])
+    let s0 = r0+r2
+    let s1 = r0-r2
+    let e = std.simd.i16x8.to_array(s0)
+    let f = std.simd.i16x8.to_array(s1)
+    let t0 = std.simd.i16x8.from_array([e[0]+e[4],e[1]+e[5],e[2]+e[6],e[3]+e[7],e[0]-e[4],e[1]-e[5],e[2]-e[6],e[3]-e[7]])
+    let t1 = std.simd.i16x8.from_array([f[0]+f[4],f[1]+f[5],f[2]+f[6],f[3]+f[7],f[0]-f[4],f[1]-f[5],f[2]-f[6],f[3]-f[7]])
+    let u = std.simd.i16x8.to_array(t0)
+    let v = std.simd.i16x8.to_array(t1)
+    let c0 = std.simd.i16x8.from_array([u[0],v[0],v[4],u[4],u[1],v[1],v[5],u[5]])
+    let c2 = std.simd.i16x8.from_array([u[2],v[2],v[6],u[6],u[3],v[3],v[7],u[7]])
+    let x0 = c0+c2
+    let x1 = c0-c2
+    let g = std.simd.i16x8.to_array(x0)
+    let h = std.simd.i16x8.to_array(x1)
+    let y0 = std.simd.i16x8.from_array([g[0]+g[4],g[1]+g[5],g[2]+g[6],g[3]+g[7],g[0]-g[4],g[1]-g[5],g[2]-g[6],g[3]-g[7]])
+    let y1 = std.simd.i16x8.from_array([h[0]+h[4],h[1]+h[5],h[2]+h[6],h[3]+h[7],h[0]-h[4],h[1]-h[5],h[2]-h[6],h[3]-h[7]])
+    let zero = std.simd.i16x8.splat(0)
+    let sum = std.simd.i16x8.max(y0,zero-y0)+std.simd.i16x8.max(y1,zero-y1)
+    ((std.simd.i16x8.reduce_add(sum).to_i64()&65535).to_u64()+1)/2
 }
 
 @inline(always)

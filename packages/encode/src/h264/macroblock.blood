@@ -79,5 +79,8 @@ priv fn start_slice(mut b: Writer, first: u64, frame: u64, gop: u64, qp: i64, ca
     ue(mut b,2)
     se(mut b,0)
     se(mut b,0)
-    if cabac { while b.used != 0 { flag(mut b,true) } }
+    if cabac {
+        while b.used&7 != 0 { flag(mut b,true) }
+        flush_writer(mut b)
+    }
 }

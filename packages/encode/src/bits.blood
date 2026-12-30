@@ -9,14 +9,24 @@ priv struct Writer {
 @inline
 priv fn bit_count(b: Writer) -> u64 { b.data.len()*8+b.used }
 
-@inline
+@inline(always)
 @overflow(wrap)
-priv fn put(mut b: Writer, count: u64, value: u64) {
-    b.word = (b.word<<count) | (value&((1u64<<count)-1))
-    b.used += count
+priv fn flush_writer(mut b: Writer) {
     while b.used >= 8 {
         b.used -= 8
         b.data.push_byte(((b.word>>b.used)&255).to_u8())
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn put(mut b: Writer, count: u64, value: u64) {
+    if b.used+count >= 64 { flush_writer(mut b) }
+    b.word = (b.word<<count) | (value&((1u64<<count)-1))
+    b.used += count
+    if b.used >= 32 {
+        b.used -= 32
+        b.data.push_u32_be(((b.word>>b.used)&0xffffffff).to_u32())
     }
 }
 
@@ -35,7 +45,9 @@ priv fn se(mut b: Writer, n: i64) {
 }
 
 priv fn align(mut b: Writer) {
-    if b.used != 0 { put(mut b,8-b.used,0) }
+    let rem = b.used&7
+    if rem != 0 { put(mut b,8-rem,0) }
+    flush_writer(mut b)
 }
 
 priv fn trailing(mut b: Writer) { flag(mut b,true); align(mut b) }

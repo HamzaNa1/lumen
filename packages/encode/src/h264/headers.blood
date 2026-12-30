@@ -31,7 +31,15 @@ priv fn nal(mut output: std.bytes.Bytes, header: u8, data: [u8]) {
     output.push_byte(header)
     let zeros = 0u64
     let from = 0u64
-    for i in 0u64..data.len() {
+    let i = 0u64
+    let len = data.len()
+    let zero16 = std.simd.u8x16.splat(0)
+    while i < len {
+        if zeros == 0 && i+16 <= len {
+            let mask = std.simd.boolx16.bitmask(std.simd.u8x16.load(data,i) == zero16)
+            if mask == 0 { i += 16; continue }
+            i += mask.trailing_zeros().to_u64()
+        }
         let c = data[i]
         if zeros == 2 && c <= 3 {
             output.push_bytes(data[from..i])
@@ -40,6 +48,7 @@ priv fn nal(mut output: std.bytes.Bytes, header: u8, data: [u8]) {
             zeros = 0
         }
         zeros = if c == 0 { zeros+1 } else { 0 }
+        i += 1
     }
     output.push_bytes(data[from..])
 }

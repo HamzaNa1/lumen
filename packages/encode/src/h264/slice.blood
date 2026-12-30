@@ -62,6 +62,57 @@ priv fn read_mb(v: Video, src: [u8], x: u64, y: u64) -> [i16;384] {
     out
 }
 
+priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst_u8: [u8], mut dst: [i16]) {
+    if x+n <= w && y+n <= h {
+        if n == 16 {
+            for row in 0u64..16 {
+                let raw = std.simd.u8x16.load(src,(y+row)*w+x)
+                std.simd.u8x16.store(raw,mut dst_u8,row*16)
+                std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(raw),mut dst,row*16)
+            }
+            return
+        }
+        if n == 8 {
+            for row in 0u64..8 {
+                let start = (y+row)*w+x
+                let a = src[start..start+8]
+                for j in 0u64..8 { dst_u8[row*8+j] = a[j] }
+                let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+                    a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+                std.simd.i16x8.store_slice(v,mut dst,row*8)
+            }
+            return
+        }
+    }
+    for row in 0u64..n {
+        let start = std.num.min(y+row,h-1)*w
+        if n == 16 && x+16 <= w {
+            let raw = std.simd.u8x16.load(src,start+x)
+            std.simd.u8x16.store(raw,mut dst_u8,row*16)
+            std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(raw),mut dst,row*16)
+        } else if n == 8 && x+8 <= w {
+            let a = src[start+x..start+x+8]
+            for j in 0u64..8 { dst_u8[row*8+j] = a[j] }
+            let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+                a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+            std.simd.i16x8.store_slice(v,mut dst,row*8)
+        } else {
+            for j in 0u64..n {
+                let p = src[start+std.num.min(x+j,w-1)]
+                dst_u8[row*n+j] = p
+                dst[row*n+j] = p.to_i16()
+            }
+        }
+    }
+}
+
+priv fn read_mb_pair(v: Video, src: [u8], x: u64, y: u64, mut out_u8: [u8;384], mut out: [i16;384]) {
+    let n = v.width*v.height
+    gather_plane_pair(src,v.width,v.height,x,y,16,mut out_u8[..256],mut out[..256])
+    gather_plane_pair(src[n..],v.width/2,v.height/2,x/2,y/2,8,mut out_u8[256..320],mut out[256..320])
+    gather_plane_pair(src[n+n/4..],v.width/2,v.height/2,x/2,y/2,8,mut out_u8[320..],mut out[320..])
+}
+
 priv fn save_prediction(mut dst: [i16], stride: u64, x: u64, y: u64, size: u64, src: [i16]) {
     for row in 0u64..size {
         let at = (y+row)*stride+x
@@ -113,21 +164,21 @@ priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: 
     std.num.clamp(target+adjust*strength/4,12i64,51i64)
 }
 
-priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u64,
+priv fn predict_mb(src: AvcInput, original_u8: [u8], original: [i16], mut s: AvcBand, x: u64, y: u64,
     neighbors: Surround, lambda: u64, mut r: Residual) -> Coded {
     let pred = [0i16;384]
     let w = s.cols*16
     let n = w*s.rows*16
     let mb = Coded { valid:true,kind:INTRA16 }
     let inter = if src.key { 1000000u64 } else {
-        choose_motion(original,src.ref,x,y+16*s.start,neighbors,s.blocks[y/16*s.cols+x/16].motion[0],lambda,mut mb)
+        choose_motion(original_u8,original,src.ref,x,y+16*s.start,neighbors,s.blocks[y/16*s.cols+x/16].motion[0],lambda,mut mb)
     }
     // One mode bit and two zero deltas leave no luma error at this cost.
     if inter == 3*lambda && mb.kind == P16 && mb.motion[0] == (Vector {}) {
         let frame = src.ref.width*src.ref.height
         let at = frame+(s.start*16+y)/2*(w/2)+x/2
-        if sad8(original[256..],8,src.ref.data,at,w/2,8) == 0 &&
-            sad8(original[320..],8,src.ref.data,at+frame/4,w/2,8) == 0 {
+        if sad8_u8(original_u8[256..],8,src.ref.data,at,w/2,8) == 0 &&
+            sad8_u8(original_u8[320..],8,src.ref.data,at+frame/4,w/2,8) == 0 {
             save_prediction(mut s.recon,w,x,y,16,original)
             for k in 0u64..2 {
                 save_prediction(mut s.recon.slice_mut(n+k*n/4,n+(k+1)*n/4),w/2,x/2,y/2,8,original[256+k*64..])
@@ -141,7 +192,7 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
     let chroma = if src.key { 0u64 } else { sad8(original[256..],8,pred,256,8,16) }
     // A flat luma match can still move a saturated edge into the wrong block.
     let color = chroma > 96+24*lambda && chroma*3 > inter
-    if src.key || color || inter > 1024+lambda*300 {
+    if src.key || color || inter > 1536+lambda*300 {
         let mode = 2u8
         let spatial_pred = [0i16;384]
         let spatial = choose_luma(original,s.recon,w,x,y,mut mode,mut spatial_pred)
@@ -180,12 +231,14 @@ priv fn predict_mb(src: AvcInput, original: [i16], mut s: AvcBand, x: u64, y: u6
 priv fn slice_row(mut s: AvcBand, src: AvcInput, tables: Cavlc) {
     if s.row >= s.rows { return }
     let lambda = std.num.max(1u64,(0.5*((s.target.to_f64()-12.0)/6.0).exp2()).round().to_u64())
+    let original_u8 = [0u8;384]
+    let original = [0i16;384]
     for col in 0u64..s.cols {
         let i = s.row*s.cols+col
-        let original = read_mb(src.video,src.pixels,col*16,(s.row+s.start)*16)
+        read_mb_pair(src.video,src.pixels,col*16,(s.row+s.start)*16,mut original_u8,mut original)
         let neighbors = surround(s.blocks,i,col,s.cols)
         let r = Residual {}
-        let mb = predict_mb(src,original,mut s,col*16,s.row*16,neighbors,lambda,mut r)
+        let mb = predict_mb(src,original_u8,original,mut s,col*16,s.row*16,neighbors,lambda,mut r)
         if src.video.main {
             if i != 0 { cabac_end(mut s.writer,mut s.cabac,false) }
             cabac_macroblock(mut s.writer,mut s.cabac,mb,neighbors.left,neighbors.top,r,src.key,mb.qp-s.qp)

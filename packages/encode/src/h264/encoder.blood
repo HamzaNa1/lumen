@@ -11,8 +11,8 @@ pub struct H264 {
     priv headers: Headers
     priv tables: Cavlc = cavlc_tables()
     priv bands: Vec<AvcBand> = []
-    priv reference: Vec<i16>
-    priv half: Vec<i16> = []
+    priv reference: Vec<u8>
+    priv half: Vec<u8> = []
     priv cols: u64
     priv rows: u64
     priv frame: u64 = 0
@@ -31,7 +31,7 @@ pub fn H264.new(video: Video, threads: u64 = 0, crf: Option<i64> = .None)
     let size = cols*rows*384
     let headers = parameter_sets(v,v.main,AVC_CHROMA_OFFSET)?
     if crf is .Some(q) && (q < 12 || q > 51) { fail .Video }
-    let e = H264 { video:v,headers,cols,rows,crf,reference:Vec.filled(size,0i16) }
+    let e = H264 { video:v,headers,cols,rows,crf,reference:Vec.filled(size,0u8) }
     let count = std.num.min(parallelism(threads),std.num.max(1u64,rows/2))
     for k in 0u64..count {
         let start = k*rows/count
@@ -152,22 +152,58 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
     total
 }
 
-priv fn save_band(mut pixels: [i16], s: AvcBand, w: u64, h: u64) {
-    let n = s.rows*16*w
-    let from = s.start*16*w
-    let size = w*h
-    let _ = std.slice.copy_from(mut pixels[from..from+n],s.recon[..n])
-    for k in 0u64..2 {
-        let dst = size+k*size/4+from/4
-        let src = n+k*n/4
-        let _ = std.slice.copy_from(mut pixels[dst..dst+n/4],s.recon[src..src+n/4])
+priv fn narrow_i16_to_u8(src: [i16], from: u64, mut dst: [u8], at: u64, len: u64) {
+    let i = 0u64
+    while i+16 <= len {
+        std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(src,from+i)),mut dst,at+i)
+        i += 16
+    }
+    while i < len {
+        dst[at+i] = std.num.clamp(src[from+i],0i16,255i16).to_u8()
+        i += 1
     }
 }
 
-priv fn half_samples(src: [i16], w: u64, h: u64, workers: u64, mut dst: [i16]) needs { std.tasks.Tasks } {
+priv fn save_bands(mut pixels: [u8], bands: [AvcBand], w: u64, h: u64) needs { std.tasks.Tasks } {
+    let size = w*h
+    let count = bands.len()
+    if count <= 1 || size < 65536 {
+        for s in bands {
+            let n = s.rows*16*w
+            let from = s.start*16*w
+            narrow_i16_to_u8(s.recon,0,mut pixels,from,n)
+            for k in 0u64..2 {
+                narrow_i16_to_u8(s.recon,n+k*n/4,mut pixels,size+k*size/4+from/4,n/4)
+            }
+        }
+        return
+    }
+    let mb_rows = h/16
+    let chunk_rows = (mb_rows+count-1)/count
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[..size],chunk_rows*16*w,|part,mut dst| {
+        let start_row = part*chunk_rows
+        let rows_here = dst.len()/(16*w)
+        let b = 0u64
+        for r in 0u64..rows_here {
+            let my = start_row+r
+            while b+1 < count && my >= bands[b].start+bands[b].rows { b += 1 }
+            let s = bands[b]
+            narrow_i16_to_u8(s.recon,(my-s.start)*16*w,mut dst,r*16*w,16*w)
+        }
+    })
+    std.tasks.par_for_chunks_mut<u8>(mut pixels[size..],size/4,|plane,mut dst| {
+        for s in bands {
+            let n = s.rows*16*w
+            let from = s.start*16*w
+            narrow_i16_to_u8(s.recon,n+plane*n/4,mut dst,from/4,n/4)
+        }
+    })
+}
+
+priv fn half_samples(src: [u8], w: u64, h: u64, workers: u64, mut dst: [u8]) needs { std.tasks.Tasks } {
     let rows = (h+workers-1)/workers
-    std.tasks.par_for_chunks_mut<i16>(mut dst,rows*w*3,|i,mut bytes| {
-        player.avc_interpolate(src,w,h,i*rows,mut bytes)
+    std.tasks.par_for_chunks_mut<u8>(mut dst,rows*w*3,|i,mut bytes| {
+        player.avc_interpolate_u8(src,w,h,i*rows,mut bytes)
     })
 }
 
@@ -194,7 +230,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
     let qp = std.num.max(e.qp,factor)
     if key && constant_quality { qp = std.num.max(12i64,qp-2) }
     if !key && w*h >= 320*180 && w*h <= 4194304 {
-        if e.half.is_empty() { e.half = Vec.filled(w*h*3,0i16) }
+        if e.half.is_empty() { e.half = Vec.filled(w*h*3,0u8) }
         half_samples(e.reference.view_of(),w,h,e.bands.len(),mut e.half)
     }
     let balance = constant_quality && e.frame%v.gop == 1 && e.bands.len() > 1 && e.rows >= 4*e.bands.len()
@@ -224,7 +260,7 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
         if qp == MAX_AVC_TARGET { fail .Limit }
         qp = std.num.min(MAX_AVC_TARGET,qp+5)
     }
-    for band in e.bands { save_band(mut e.reference,band,w,h) }
+    save_bands(mut e.reference,e.bands.view_of(),w,h)
     let bits = out.len()*8
     e.buffer = e.buffer+bits-std.num.min(e.buffer+bits,drain)
     if key && e.crf is .None {
@@ -247,7 +283,7 @@ priv fn reference_plane(e: H264, plane: u64) -> Vec<u8> {
     let bytes: Vec<u8> = []
     for y in 0u64..e.video.height>>shift {
         let row = start+y*(e.cols*16>>shift)
-        for x in 0u64..e.video.width>>shift { bytes.push(e.reference[row+x].to_u8()) }
+        for x in 0u64..e.video.width>>shift { bytes.push(e.reference[row+x]) }
     }
     bytes
 }

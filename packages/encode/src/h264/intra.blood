@@ -56,8 +56,15 @@ priv fn intra_small(original: [i16], mut recon: [i16], stride: u64, x: u64, y: u
             for col in 0u64..4 { input[4*row+col] = original[at+row*16+col] }
         }
         let edge = player.avc_intra(recon,stride,x+px,y+py,4,right) ?? { return }
-        for m in 0u8..9 {
-            let mode = if m == 0 { expected } else if m <= expected { m-1 } else { m }
+        let order: [u8;9] = [2,0,1,3,4,5,6,7,8]
+        let tried = 0u16
+        let fast_cutoff = 40+6*lambda
+        for step in 0u64..10 {
+            let mode = if step == 0 { expected } else { order[step-1] }
+            let bit = 1u16<<mode.to_u16()
+            if tried&bit != 0 { continue }
+            tried |= bit
+            if step == 4 && best <= fast_cutoff { break }
             if !edge.predict(mode,mut tmp) { continue }
             let cost = satd4(input,0,4,tmp,0,4)+if mode == expected { 0u64 } else { 3*lambda }
             if cost < best {
