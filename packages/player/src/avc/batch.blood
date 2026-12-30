@@ -108,7 +108,8 @@ priv fn avc_reconstruct(mut pic: Picture, meta: AvcMetadata, avc: Avc, sh: Slice
     let empty_res: [i16] = []
     let first_row = first/width
     let last_row = (first+batch.len()+width-1)/width
-    let step = width*256
+    let rows_per_chunk = std.num.max(1u64,height/16)
+    let step = width*256*rows_per_chunk
     std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,step,|group, mut strip| {
         let from = group*step
         let r_buf = [0i16;256]

@@ -236,13 +236,7 @@ priv fn avc_filter_plane(mut pixels: [i16], edges: [AvcEdges], meta: AvcMetadata
                 if limit.beta == 0 { continue }
                 let base = area.base+d*edge*distance
                 let at = (4*direction+edge)*4
-                for j in 0u64..4 {
-                    let bs = group.strength[at+j].to_u64()
-                    if bs == 0 { continue }
-                    for k in 0u64..n {
-                        filter_line(mut pixels,base+(j*n+k)*along,d,limit.alpha,limit.beta,bs,chroma,pps.depth)
-                    }
-                }
+                avc_filter_edge(mut pixels,base,d,along,n,limit,group.strength[at..at+4],chroma,pps.depth)
             }
         }
     }
@@ -295,7 +289,7 @@ priv fn avc_clip8(v: simd<i16,8>, bound: simd<i16,8>) -> simd<i16,8> {
     std.simd.i16x8.max(std.simd.i16x8.splat(0)-bound,std.simd.i16x8.min(bound,v))
 }
 
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn avc_filter8(mut pix: [i16], at: u64, d: u64, across: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
     if d != 1 {
@@ -380,7 +374,7 @@ priv fn avc_filter_columns(mut pix: [i16], at: u64, d: u64, limit: AvcLimit, bs:
     }
 }
 
-@inline(always)
+@inline
 @overflow(wrap)
 priv fn avc_filter_edge(mut pix: [i16], at: u64, d: u64, along: u64, n: u64, limit: AvcLimit, bs: [u8], chroma: bool, depth: i64) {
     if depth <= 12 && ((chroma && n == 2) || (!chroma && n == 4)) {
@@ -570,16 +564,29 @@ priv fn avc_filter_y_wavefront(mut plane_pix: [i16], edges: [AvcEdges], meta: Av
     std.sync.Channel.release(move done_ch)
 }
 
-priv fn avc_strengths(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) -> Vec<AvcEdges> needs { std.tasks.Tasks } {
+priv fn avc_strengths_into(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps, mut rows: Vec<AvcEdges>) needs { std.tasks.Tasks } {
     let count = meta.ids.len()-1
     let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
-    let rows = Vec.filled(count,AvcEdges {})
+    if rows.len() < count {
+        rows.reserve(count-rows.len())
+        while rows.len() < count { rows.push(AvcEdges {}) }
+    } else if rows.len() > count {
+        rows.truncate(count)
+    }
     let fields = pic.fields.view_of()
     let mv = pic.mv
-    let group = std.num.max(512u64,(count+15)/16)
+    let group = std.num.max(512u64,(count+7)/8)
     std.tasks.par_for_chunks_mut<AvcEdges>(mut rows,group,|part, mut chunk| {
-        for j in 0u64..chunk.len() { avc_edges(mut chunk[j],part*group+j,meta,width,pps,fields,mv,chroma_bias) }
+        for j in 0u64..chunk.len() {
+            chunk[j] = AvcEdges {}
+            avc_edges(mut chunk[j],part*group+j,meta,width,pps,fields,mv,chroma_bias)
+        }
     })
+}
+
+priv fn avc_strengths(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) -> Vec<AvcEdges> needs { std.tasks.Tasks } {
+    let rows: Vec<AvcEdges> = []
+    avc_strengths_into(pic,meta,width,pps,mut rows)
     rows
 }
 
@@ -611,8 +618,10 @@ priv fn deblock(mut pic: Picture, meta: AvcMetadata, width: u64, pps: Pps) needs
 }
 
 priv struct AvcBoundary {
-    raw: Vec<i16>
-    pixels: Vec<i16>
+    raw_len: u16 = 0
+    span: u16 = 0
+    raw: [i16;128] = [0;128]
+    pixels: [i16;512] = [0;512]
 }
 
 priv const AVC_EMPTY_RES: [i16;256] = [0;256]
@@ -732,10 +741,13 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
         if y != 0 && g*AVC_STEP < w+y+2 && avc_needs_seam(active,y,g,w) {
             if (try seams[i-1].recv()) is .Ok(edge) {
                 let x = wave_front(AVC_STEP,g,y-1,w)*n
-                copy_samples(mut first,x,edge.raw,0,edge.raw.len())
+                let rlen = edge.raw_len.to_u64()
+                if rlen != 0 { copy_samples(mut first,x,edge.raw,0,rlen) }
                 let off = wave_front(AVC_STEP,g,y+2,w)*n
-                let span = edge.pixels.len()/4
-                for k in 0u64..4 { copy_samples(mut top,k*stride+off,edge.pixels,k*span,span) }
+                let span = edge.span.to_u64()
+                if span != 0 {
+                    for k in 0u64..4 { copy_samples(mut top,k*stride+off,edge.pixels,k*span,span) }
+                }
             }
         }
         for r in 0u64..height {
@@ -749,10 +761,13 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
             }
         }
         let send = below < rows && g >= (below-1)/AVC_STEP && avc_needs_seam(active,below,g,w)
-        let raw: Vec<i16> = []
+        let boundary = AvcBoundary {}
         if send {
             let left = band.len()-stride
-            raw = band[left+wave_front(AVC_STEP,g,below-1,w)*n..left+wave_front(AVC_STEP,g+1,below-1,w)*n].to_vec()
+            let rx = wave_front(AVC_STEP,g,below-1,w)*n
+            let rlen = wave_front(AVC_STEP,g+1,below-1,w)*n-rx
+            boundary.raw_len = rlen.to_u16()
+            if rlen != 0 { copy_samples(mut boundary.raw,0,band,left+rx,rlen) }
         }
         for r in 0u64..height {
             let lo = wave_front(AVC_STEP,g,y+r+2,w)
@@ -773,9 +788,11 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
         if send {
             let x = wave_front(AVC_STEP,g,below+2,w)*n
             let span = wave_front(AVC_STEP,g+1,below+2,w)*n-x
-            let data = Vec.filled(4*span,0i16)
-            for k in 0u64..4 { copy_samples(mut data,k*span,band,band.len()-(4-k)*stride+x,span) }
-            let _ = seams[i].send(AvcBoundary { raw: move raw, pixels: move data })
+            boundary.span = span.to_u16()
+            if span != 0 {
+                for k in 0u64..4 { copy_samples(mut boundary.pixels,k*span,band,band.len()-(4-k)*stride+x,span) }
+            }
+            let _ = seams[i].send(move boundary)
         }
     }
     let _ = complete.send(AvcBand { n,y,offset: at-top.len(), pixels: move top, failed })
@@ -785,7 +802,7 @@ priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdg
     w: u64, rows: u64, p: Pps) needs { std.tasks.Tasks } fails { Error } {
     let y = w*rows*256
     let end = y+y/2
-    let lanes = std.num.min(20u64,std.tasks.Tasks.width()*5/4)
+    let lanes = std.num.min(8u64,std.tasks.Tasks.width())
     let step = (end+w*256*lanes-1)/(w*256*lanes)*w*256
     let count = (end+step-1)/step
     let channels = Vec.new_linear<std.sync.Channel<AvcBoundary>>()

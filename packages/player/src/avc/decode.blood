@@ -144,7 +144,7 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
     let budget = if steps == share { 0u64 } else { c.b.pos+((c.b.data.len()*8-c.b.pos)+(count-start)*8)*share/steps }
     if parallel && !more {
         batch.reserve(count-first)
-        tx_coeffs.reserve((count-first)*12)
+        tx_coeffs.reserve(std.num.max((count-first)*12,c.b.data.len()/2))
     }
     let first_weight = sh.weights[0][0]
     let copy_zero = sh.kind == 0
@@ -363,7 +363,7 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         let w = avc.config.sps.mbw.to_u64()
         if avc.config.sps.refs > 1 {
             resolve_motion(mut work.pic,work.batch.jobs,avc,lists,header)?
-            work.edges = avc_strengths(work.pic,work.meta,w,avc.config.pps)
+            avc_strengths_into(work.pic,work.meta,w,avc.config.pps,mut work.edges)
             for i in 0u64..n {
                 let bit = 1u32<<(i&31).to_u32()
                 let mask = work.edges[i].mask

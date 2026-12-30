@@ -589,15 +589,35 @@ priv fn snapshot_samples(mut v: VideoDecoder, ref: u64) -> Vec<i16> needs { std.
         v = .Vp9Video { decoder: move decoder }
         return move dst
     }
+    if v is .H264 { .. } {
+        let .H264 { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
+        let found: Option<Vec<i16>> = .None
+        for pic in decoder.refs {
+            if pic.display_id == ref {
+                let dst = take_wide(mut decoder.pool,pic.yuv.len())
+                found = .Some(copy_reference(pic.yuv,move dst.samples))
+                break
+            }
+        }
+        v = .H264 { decoder: move decoder }
+        if move found is .Some(samples) { return move samples }
+        fail .Video
+    }
+    if v is .H265 { .. } {
+        let .H265 { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
+        let found: Option<Vec<i16>> = .None
+        for pic in decoder.dpb {
+            if pic.display_id == ref {
+                let dst = take_wide(mut decoder.pool.yuv,pic.yuv.len())
+                found = .Some(copy_reference(pic.yuv,move dst.samples))
+                break
+            }
+        }
+        v = .H265 { decoder: move decoder }
+        if move found is .Some(samples) { return move samples }
+        fail .Video
+    }
     match v {
-        .H264 { decoder } => {
-            for pic in decoder.refs { if pic.display_id == ref { return copy_reference(pic.yuv) } }
-            fail .Video
-        }
-        .H265 { decoder } => {
-            for pic in decoder.dpb { if pic.display_id == ref { return copy_reference(pic.yuv) } }
-            fail .Video
-        }
         .Av1Video { decoder } => copy_reference(decoder.pictures[ref-1].pixels)
         _ => fail .Video
     }
