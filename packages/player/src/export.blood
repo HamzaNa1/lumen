@@ -46,7 +46,7 @@ pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
 
 // Borrow reference storage directly from the decoder for one synchronous consumer without copying.
 pub fn Playback.with_frame_yuv(mut p: Playback, frame: Frame, use_yuv: (Yuv) -> Result<(),Error>)
-    -> bool needs { std.tasks.Tasks } fails { Error } {
+    -> bool fails { Error } {
     let ref = frame.source.reference
     if ref == 0 {
         let .Some(yuv) = frame.yuv() else { return false }
