@@ -627,7 +627,7 @@ priv fn avc_filter_y_wavefront(mut plane_pix: [i16], edges: [AvcEdges], meta: Av
     std.sync.Channel.release(move done_ch)
 }
 
-priv fn avc_strengths_into(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps, mut rows: Vec<AvcEdges>) needs { std.tasks.Tasks } {
+priv fn avc_strengths_into(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps, mut rows: Vec<AvcEdges>, workers: u64 = 8) needs { std.tasks.Tasks } {
     let count = meta.ids.len()-1
     let chroma_bias = std.num.max(0i64,std.num.max(pps.chroma[0],pps.chroma[1]))
     if rows.len() < count {
@@ -638,7 +638,8 @@ priv fn avc_strengths_into(pic: Picture, meta: AvcMetadata, width: u64, pps: Pps
     }
     let fields = pic.fields.view_of()
     let mv = pic.mv
-    let group = std.num.max(512u64,(count+7)/8)
+    let chunks = std.num.max(1u64,workers)
+    let group = std.num.max(512u64,(count+chunks-1)/chunks)
     std.tasks.par_for_chunks_mut<AvcEdges>(mut rows,group,|part, mut chunk| {
         for j in 0u64..chunk.len() {
             chunk[j] = AvcEdges {}
@@ -862,10 +863,10 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
 }
 
 priv fn avc_wave_picture(mut pix: [i16], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps) needs { std.tasks.Tasks } fails { Error } {
+    w: u64, rows: u64, p: Pps, workers: u64 = 8) needs { std.tasks.Tasks } fails { Error } {
     let y = w*rows*256
     let end = y+y/2
-    let lanes = std.num.min(8u64,std.tasks.Tasks.width())
+    let lanes = std.num.max(1u64,std.num.min(workers,std.tasks.Tasks.width()))
     let step = (end+w*256*lanes-1)/(w*256*lanes)*w*256
     let count = (end+step-1)/step
     let channels = Vec.new_linear<std.sync.Channel<AvcBoundary>>()

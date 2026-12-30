@@ -21,6 +21,13 @@ pub struct Avc {
     priv last_poc: i64 = 0
     priv scratches: Vec<AvcScratch> = []
     priv mv_pool: Vec<AvcMotionField> = []
+    priv max_workers: u64 = 0
+}
+
+priv fn avc_workers(avc: Avc) -> u64 needs { std.tasks.Tasks } {
+    let available = std.num.max(1u64,std.tasks.Tasks.width())
+    let cap = if avc.max_workers == 0 { 8u64 } else { avc.max_workers }
+    std.num.min(cap,available)
 }
 
 pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
@@ -116,11 +123,12 @@ priv fn avc_batchable(s: Sps, count: u64) -> bool {
 @overflow(wrap)
 priv fn decode_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: Slice, b: Bits, origin: u64, count: u64) needs { std.tasks.Tasks } fails { Error } {
     let s = avc.config.sps
+    let workers = avc_workers(avc)
     let parallel = avc_batchable(s,count) && count == (s.mbw*s.mbh).to_u64() && sh.kind != 2 &&
-        count-(sh.first.to_u64()-origin) >= 1024 && std.tasks.Tasks.width() > 1
+        count-(sh.first.to_u64()-origin) >= 1024 && workers > 1
     let cursor = AvcCursor {}
     let parsed = avc_parse_slice(mut pic,mut meta,avc,sh,b,origin,count,parallel,mut cursor,AvcBatch {},1)?
-    if parallel { avc_reconstruct(mut pic,meta,avc,sh,parsed.lists,parsed.jobs,parsed.coeffs,parsed.has_intra)? }
+    if parallel { avc_reconstruct(mut pic,meta,avc,sh,parsed.lists,parsed.jobs,parsed.coeffs,parsed.has_intra,workers)? }
 }
 
 // State 125 predicts a skip and stays at 125. The entire run must fit the current input window.
@@ -385,9 +393,10 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         let buffer = take_wide(mut avc.pool,n*384)
         work.pic.yuv = move buffer.samples
         let w = avc.config.sps.mbw.to_u64()
+        let workers = avc_workers(avc)
         if avc.config.sps.refs > 1 {
             resolve_motion(mut work.pic,work.batch.jobs,avc,lists,header)?
-            avc_strengths_into(work.pic,work.meta,w,avc.config.pps,mut work.edges)
+            avc_strengths_into(work.pic,work.meta,w,avc.config.pps,mut work.edges,workers)
             for i in 0u64..n {
                 let bit = 1u32<<(i&31).to_u32()
                 let mask = work.edges[i].mask
@@ -413,8 +422,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         }
         work.batch.lists = move lists
         let b = work.batch
-        avc_reconstruct(mut work.pic,work.meta,avc,header,b.lists,b.jobs,b.coeffs,false)?
-        avc_wave_picture(mut work.pic.yuv,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps)?
+        avc_reconstruct(mut work.pic,work.meta,avc,header,b.lists,b.jobs,b.coeffs,false,workers)?
+        avc_wave_picture(mut work.pic.yuv,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps,workers)?
         avc_mark(mut avc,mut queued,header)
         save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
@@ -556,7 +565,7 @@ priv fn avc_plan_edges(mut work: AvcWork, start: u64, w: u64, p: Pps) {
 
 priv fn avc_plan_packets(avc: Avc, mut packets: [VideoPacket]) needs { std.tasks.Tasks } {
     if packets[0].plan is .Avc { .. } { return }
-    let template = Avc { config: avc.config, refs: [Picture { yuv: [] }] }
+    let template = Avc { config: avc.config, max_workers: avc.max_workers, refs: [Picture { yuv: [] }] }
     avc_fill_work(template,mut packets,true)
 }
 
@@ -586,20 +595,26 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     }
     let n = starts.len()
     if n == 0 { return }
-    std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],1,|i, mut dst| {
-        let work = match std.mem.replace(mut dst[0].plan,.None) {
-            .Avc { work } => {
-                if work.bytes.is_empty() { dst[0].plan = .Avc { work: move work }; return }
-                move work
+    let workers = avc_workers(avc)
+    let chunk = std.num.max(1u64,(n+workers-1)/workers)
+    std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],chunk,|group, mut dst| {
+        let base = group*chunk
+        for k in 0u64..dst.len() {
+            let i = base+k
+            let work = match std.mem.replace(mut dst[k].plan,.None) {
+                .Avc { work } => {
+                    if work.bytes.is_empty() { dst[k].plan = .Avc { work: move work }; continue }
+                    move work
+                }
+                .Scratch { scratch } => avc_prepare(avc,dst[k].data[starts[i]..],move scratch) ?? { continue }
+                _ => avc_prepare(avc,dst[k].data[starts[i]..],AvcScratch {}) ?? { continue }
             }
-            .Scratch { scratch } => avc_prepare(avc,dst[0].data[starts[i]..],move scratch) ?? { return }
-            _ => avc_prepare(avc,dst[0].data[starts[i]..],AvcScratch {}) ?? { return }
-        }
-        // Give each packet a head start so its remaining work divides evenly across future pictures.
-        let steps = if initial { n } else { i+1 }
-        let share = if initial { n-i } else { 1u64 }
-        if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
-            dst[0].plan = .Avc { work: move work }
+            // Give each packet a head start so its remaining work divides evenly across future pictures.
+            let steps = if initial { n } else { i+1 }
+            let share = if initial { n-i } else { 1u64 }
+            if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
+                dst[k].plan = .Avc { work: move work }
+            }
         }
     })
 }

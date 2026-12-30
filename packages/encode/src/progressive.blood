@@ -70,7 +70,7 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
         }
     }
     if !select.video && !pass_video.active && !pass_audio.active && select.audio == 0 { fail .Unsupported }
-    let src = indexed_source(move reader,move movie,select,true)?
+    let src = indexed_source(move reader,move movie,select,true,settings.threads)?
     Progressive { src,settings,pass_video,pass_audio,image,sound,voice }
 }
 

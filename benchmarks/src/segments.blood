@@ -14,7 +14,7 @@ priv fn measure_stages(path: str, threads: u64, height: u64)
     let (fd,size) = open_clip(path)?
     defer std.sys.Fs.close_quiet(move fd)
     let start = std.sys.Clock.now()
-    let src = encode.Source.open(size,player.Selection { audio:0 },|at,n| { server.media_range(fd,at,n) },|| false,4.0,0.0,true)
+    let src = encode.Source.open(size,player.Selection { audio:0 },|at,n| { server.media_range(fd,at,n) },|| false,4.0,0.0,true,threads)
         ?? { fail wire.internal("Cannot open video") }
     let decode = std.sys.Clock.now()-start
     let prepare = 0u64

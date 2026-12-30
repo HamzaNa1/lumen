@@ -350,6 +350,14 @@ pub fn Playback.borrow_references(mut p: Playback) {
     p.borrow_references = true
 }
 
+pub fn Playback.set_workers(mut p: Playback, limit: u64) {
+    if p.v is .H264 { .. } {
+        let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { return }
+        decoder.max_workers = limit
+        p.v = .H264 { decoder: move decoder }
+    }
+}
+
 pub fn Playback.materialize(mut p: Playback, mut frame: Frame) needs { std.tasks.Tasks } fails { Error } {
     let ref = frame.source.reference
     if ref == 0 { return }
@@ -780,10 +788,12 @@ priv const VP9_AHEAD: u64 = 5
 
 priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.tasks.Tasks } fails { Error } {
     let avc_config: Option<AvcConfig> = .None
+    let avc_limit = 0u64
     let tail = p.packets.len()-1
     if packet.plan is .Avc { .. } {
         let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
         avc_config = .Some(decoder.config)
+        avc_limit = decoder.max_workers
         avc_attach_scratches(mut decoder,mut p.packets)
         p.v = .H264 { decoder: move decoder }
     } else if p.packets[tail].plan is .Vp8 { work, .. } && work.jobs.is_empty() {
@@ -799,7 +809,7 @@ priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.t
         let parse = fork {
             let packets = pending.recv() ?? []
             if avc_config is .Some(config) {
-                let avc = Avc { config, refs: [Picture { yuv: [] }] }
+                let avc = Avc { config, max_workers: avc_limit, refs: [Picture { yuv: [] }] }
                 avc_fill_work(avc,mut packets)
             } else { vp_fill_packets(mut packets) }
             packets

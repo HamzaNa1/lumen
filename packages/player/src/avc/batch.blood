@@ -97,7 +97,7 @@ priv fn avc_eval_plane_tx(plane: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff], mut ou
 
 // Motion compensation only reads earlier pictures. Intra prediction needs the final left and top samples.
 priv fn avc_reconstruct(mut pic: Picture, meta: AvcMetadata, avc: Avc, sh: Slice, lists: RefLists,
-    batch: [AvcJob], tx_coeffs: [AvcCoeff], has_intra: bool) needs { std.tasks.Tasks } fails { Error } {
+    batch: [AvcJob], tx_coeffs: [AvcCoeff], has_intra: bool, workers: u64 = 8) needs { std.tasks.Tasks } fails { Error } {
     let first = sh.first.to_u64()
     let width = avc.config.sps.mbw.to_u64()
     let height = avc.config.sps.mbh.to_u64()
@@ -108,8 +108,14 @@ priv fn avc_reconstruct(mut pic: Picture, meta: AvcMetadata, avc: Avc, sh: Slice
     let empty_res: [i16] = []
     let first_row = first/width
     let last_row = (first+batch.len()+width-1)/width
-    let rows_per_chunk = std.num.max(1u64,height/16)
-    let step = width*256*rows_per_chunk
+    let step = if workers < 8 {
+        let chunks = std.num.max(1u64,workers)
+        let end = size+size/2
+        (end+width*256*chunks-1)/(width*256*chunks)*width*256
+    } else {
+        let rows_per_chunk = std.num.max(1u64,height/16)
+        width*256*rows_per_chunk
+    }
     std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,step,|group, mut strip| {
         let from = group*step
         let r_buf = [0i16;256]

@@ -9,8 +9,15 @@ pub struct Source {
     video: bool
 }
 
+priv fn decode_workers(threads: u64) -> u64 needs { std.tasks.Tasks } {
+    let available = std.num.clamp(std.tasks.Tasks.width(),1u64,32u64)
+    if threads == 0 { std.num.min(available,8u64) }
+    else if threads == 1 { 1u64 }
+    else { std.num.min(available,std.num.max(threads,4u64)) }
+}
+
 pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
-    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0, borrow: bool = false)
+    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0, borrow: bool = false, threads: u64 = 0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
     let from = selection
     from.seconds = std.num.max(0.0,selection.seconds-lookback)
@@ -19,15 +26,16 @@ pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> st
     reader.index(mut movie,load,cancelled)?
     // Keep an earlier picture available for padding without decoding a previous GOP on every final segment.
     let target = if selection.seconds < movie.duration { selection } else { from }
-    indexed_source(move reader,move movie,target,borrow)?
+    indexed_source(move reader,move movie,target,borrow,threads)?
 }
 
-priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false)
+priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false, threads: u64 = 0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
     let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection)? }
         else { player.Playback.packets(move movie) }
     if !playback.warning.is_empty() { fail .Unsupported }
     if borrow { playback.borrow_references() }
+    playback.set_workers(decode_workers(threads))
     Source { reader, duration:playback.duration, fps:playback.frame_rate,
         video:!playback.video_codec.is_empty(),audio:!playback.audio_codec.is_empty(),playback }
 }
