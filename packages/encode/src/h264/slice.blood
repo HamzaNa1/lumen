@@ -142,39 +142,26 @@ priv struct AvcInput {
     constant_quality: bool
     minimum: i64
     strength: i64
-    aq_center: i64 = 64
 }
 
 @overflow(wrap)
-priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: i64, center: i64 = 64) -> i64 {
+priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: i64) -> i64 {
     if strength == 0 || target >= 48 { return std.num.min(target,51i64) }
-    // Four 8x8 sub-block variances (variance AQ). Step edges have low local variance and get
-    // lower QP, while dense texture absorbs higher QP with less visible distortion.
-    let energy = 0u64
-    for by in 0u64..2 {
-        for bx in 0u64..2 {
-            let sum = std.simd.i16x8.splat(0)
-            let sum2 = std.simd.i32x4.splat(0)
-            let base = by*128+bx*8
-            for r in 0u64..8 {
-                let v = std.simd.i16x8.load_slice(pixels,base+r*16)
-                sum += v
-                sum2 += std.simd.i16x8.madd(v,v)
-            }
-            let s = std.simd.i16x8.reduce_add(sum).to_i64()
-            let s2 = std.simd.i32x4.reduce_add(sum2).to_i64()
-            let v8 = s2-(s*s)/64
-            if v8 > 0 { energy += v8.to_u64() }
-        }
+    // Sample both halves of the block. Spend more bits in smooth areas, where small errors persist.
+    let zero = std.simd.i16x8.splat(0)
+    // In constant quality mode an isolated high-contrast edge shouldn't count as dense texture.
+    let limit = std.simd.i16x8.splat(if constant_quality { 16i16 } else { 255i16 })
+    let sum = zero
+    for i in 0u64..8 {
+        let at = i*32+(i&1)*7
+        let diff = std.simd.i16x8.load_slice(pixels,at)-std.simd.i16x8.load_slice(pixels,at+1)
+        sum += std.simd.i16x8.min(std.simd.i16x8.max(diff,zero-diff),limit)
     }
-    let log4 = if energy <= 1 { 0i64 } else {
-        let bits = 63-energy.leading_zeros()
-        let frac = if bits >= 2 { (energy>>(bits-2))&3 } else { 0u64 }
-        (bits*4+frac).to_i64()
-    }
-    let raw = if constant_quality { (log4-center)/4 } else { (log4-center)/3 }
-    let hi = if constant_quality { 1i64 } else { 5i64 }
-    let adjust = std.num.clamp(raw,-6i64,hi)
+    let change = std.simd.i16x8.reduce_add(sum)
+    let mild = if constant_quality { 320i16 } else { 288i16 }
+    let adjust = if change < 96 { -7i64 } else if change < mild { -3i64 }
+        else if change < 640 { 0i64 } else if constant_quality { 1i64 }
+        else if change < 1280 { 2i64 } else { 4i64 }
     std.num.clamp(target+adjust*strength/4,12i64,51i64)
 }
 
@@ -200,7 +187,7 @@ priv fn predict_mb(src: AvcInput, original_u8: [u8], original: [i16], mut s: Avc
             return Coded { valid:true,kind:SKIP,qp:s.qp }
         }
     }
-    let qp = detail_qp(original,s.target,src.constant_quality,src.strength,src.aq_center)
+    let qp = detail_qp(original,s.target,src.constant_quality,src.strength)
     mb.qp = qp
     if !src.key { compensate(src.ref,x,y+16*s.start,mb,mut pred) }
     let chroma = if src.key { 0u64 } else { sad8(original[256..],8,pred,256,8,16) }

@@ -289,58 +289,6 @@ priv fn vector_search(mut s: Search, seed: Vector, full: bool, neighbors: Surrou
     }
 }
 
-priv fn subpel_satd(s: Search, dx: i64, dy: i64, limit: u64 = 100000000) -> u64 {
-    if dx < -1024 || dx > 1023 || dy < -512 || dy > 511 { return limit }
-    let x = s.x.to_i64()+(dx>>2)
-    let y = s.y.to_i64()+(dy>>2)
-    if x < 0 || y < 0 || x+s.w.to_i64() > s.ref.width.to_i64() || y+s.h.to_i64() > s.ref.height.to_i64() { return limit }
-    let v = Vector { x:dx.to_i16(),y:dy.to_i16() }
-    let mv_cost = s.lambda*(motion_cost(v.x,s.prediction.x)+motion_cost(v.y,s.prediction.y))*3/2
-    if mv_cost >= limit { return limit }
-    let rem = limit-mv_cost
-    if (dx|dy)&3 == 0 {
-        return mv_cost+satd_block_u8(s.src,16,s.ref.data,y.to_u64()*s.ref.width+x.to_u64(),s.ref.width,s.w,s.h,rem)
-    }
-    if half_cached(s.ref,x,y,s.w,s.h,v) {
-        let samples = avc_positions(s.ref,x.to_u64(),y.to_u64(),(dx&3).to_u64(),(dy&3).to_u64())
-        let stride = s.ref.width*3
-        if samples.pitch == 0 {
-            return mv_cost+satd_block_u8(s.src,16,s.ref.half,samples.start,stride,s.w,s.h,rem)
-        }
-        let other = if samples.pitch == s.ref.width { s.ref.data } else { s.ref.half }
-        if s.w == 16 {
-            return mv_cost+satd_avg16_u8(s.src,other,samples.other,samples.pitch,s.ref.half,samples.start,stride,s.h,rem)
-        }
-    }
-    let pred = [0i16;256]
-    player.avc_inter_block_u8(s.ref.data,s.ref.width,s.ref.height,s.x,s.y,s.w,s.h,v.x,v.y,false,mut pred)
-    mv_cost+satd_block(s.src16,16,pred,s.w,s.w,s.h)
-}
-
-priv fn refine_qpel_satd(mut s: Search) {
-    let bx = s.best.x.to_i64()
-    let by = s.best.y.to_i64()
-    let best_cost = subpel_satd(s,bx,by)
-    let nx = bx
-    let ny = by
-    for (ox,oy) in [(-1i64,0i64),(1,0),(0,-1),(0,1)] {
-        let c = subpel_satd(s,bx+ox,by+oy,best_cost)
-        if c < best_cost {
-            best_cost = c
-            nx = bx+ox
-            ny = by+oy
-        }
-    }
-    if nx != bx || ny != by {
-        s.best = Vector { x:nx.to_i16(),y:ny.to_i16() }
-        // Keep s.score on the SAD scale for partition and intra comparisons.
-        let prev = s.score
-        s.score = 100000000
-        try_vector(mut s,nx,ny)
-        if s.score > prev { s.score = prev }
-    }
-}
-
 priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64, y: u64, neighbors: Surround,
     previous: Vector, lambda: u64, mut mb: Coded) -> u64 {
     let cost = 100000000u64
@@ -364,7 +312,8 @@ priv fn choose_motion(original_u8: [u8], original: [i16], ref: Reference, x: u64
             if kind == P16 || kind == P8 {
                 vector_search(mut s,seed,kind == P16,neighbors)
                 if kind == P16 && s.score > s.w*s.h*std.num.clamp(s.lambda,4u64,10u64)/2 {
-                    refine_qpel_satd(mut s)
+                    let best = s.best
+                    diamond(mut s,1,best)
                 }
                 if kind == P8 { split[at] = s.best }
             } else {

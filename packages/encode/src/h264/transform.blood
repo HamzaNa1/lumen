@@ -114,137 +114,6 @@ priv fn satd4(original: [i16], at: u64, pitch: u64, prediction: [i16], base: u64
 
 @inline(always)
 @overflow(wrap)
-priv fn quad_hadamard(rows: [simd<i16,16>;4]) -> [simd<i16,16>;4] {
-    let a = rows[0]+rows[2]
-    let b = rows[0]-rows[2]
-    let c = rows[1]+rows[3]
-    let d = rows[1]-rows[3]
-    [a+c,b+d,b-d,a-c]
-}
-
-@inline(always)
-priv fn quad_transpose(rows: [simd<i16,16>;4]) -> [simd<i16,16>;4] {
-    let a = std.simd.i16x16.to_array(rows[0])
-    let b = std.simd.i16x16.to_array(rows[1])
-    let c = std.simd.i16x16.to_array(rows[2])
-    let d = std.simd.i16x16.to_array(rows[3])
-    [std.simd.i16x16.from_array([a[0],b[0],c[0],d[0],a[4],b[4],c[4],d[4],a[8],b[8],c[8],d[8],a[12],b[12],c[12],d[12]]),
-     std.simd.i16x16.from_array([a[1],b[1],c[1],d[1],a[5],b[5],c[5],d[5],a[9],b[9],c[9],d[9],a[13],b[13],c[13],d[13]]),
-     std.simd.i16x16.from_array([a[2],b[2],c[2],d[2],a[6],b[6],c[6],d[6],a[10],b[10],c[10],d[10],a[14],b[14],c[14],d[14]]),
-     std.simd.i16x16.from_array([a[3],b[3],c[3],d[3],a[7],b[7],c[7],d[7],a[11],b[11],c[11],d[11],a[15],b[15],c[15],d[15]])]
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn quad_hadamard_abs(rows: [simd<i16,16>;4]) -> u64 {
-    let h = quad_hadamard(quad_transpose(quad_hadamard(rows)))
-    let zero = std.simd.i16x16.splat(0)
-    // Each 4x4 Hadamard sum is always even, so summing across blocks before >>1 is exact.
-    let s0 = std.simd.i16x16.max(h[0],zero-h[0])+std.simd.i16x16.max(h[1],zero-h[1])
-    let s1 = std.simd.i16x16.max(h[2],zero-h[2])+std.simd.i16x16.max(h[3],zero-h[3])
-    let sum = (std.simd.i16x16.reduce_add(s0).to_i64()&65535)+(std.simd.i16x16.reduce_add(s1).to_i64()&65535)
-    sum.to_u64()>>1
-}
-
-@overflow(wrap)
-priv fn satd_block(original: [i16], pitch: u64, pred: [i16], stride: u64, w: u64, h: u64) -> u64 {
-    if w == 16 && h > 0 && (h-1)*pitch+16 <= original.len() && (h-1)*stride+16 <= pred.len() {
-        let total = 0u64
-        let y = 0u64
-        while y < h {
-            let ay = y*pitch
-            let by = y*stride
-            let rows = [
-                std.simd.i16x16.load_slice(original,ay)-std.simd.i16x16.load_slice(pred,by),
-                std.simd.i16x16.load_slice(original,ay+pitch)-std.simd.i16x16.load_slice(pred,by+stride),
-                std.simd.i16x16.load_slice(original,ay+2*pitch)-std.simd.i16x16.load_slice(pred,by+2*stride),
-                std.simd.i16x16.load_slice(original,ay+3*pitch)-std.simd.i16x16.load_slice(pred,by+3*stride)]
-            total += quad_hadamard_abs(rows)
-            y += 4
-        }
-        return total
-    }
-    let total = 0u64
-    let y = 0u64
-    while y < h {
-        let x = 0u64
-        while x < w {
-            total += satd4(original,y*pitch+x,pitch,pred,y*stride+x,stride)
-            x += 4
-        }
-        y += 4
-    }
-    total
-}
-
-priv fn satd_block_u8(src: [u8], pitch: u64, ref: [u8], start: u64, stride: u64, w: u64, h: u64, limit: u64 = std.u64.MAX) -> u64 {
-    if w == 16 && h > 0 && (h-1)*pitch+16 <= src.len() && start+(h-1)*stride+16 <= ref.len() {
-        let total = 0u64
-        let y = 0u64
-        while y < h {
-            let ay = y*pitch
-            let by = start+y*stride
-            let rows = [
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,ay))-std.simd.i16x16.widen_u8(std.simd.u8x16.load(ref,by)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,ay+pitch))-std.simd.i16x16.widen_u8(std.simd.u8x16.load(ref,by+stride)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,ay+2*pitch))-std.simd.i16x16.widen_u8(std.simd.u8x16.load(ref,by+2*stride)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,ay+3*pitch))-std.simd.i16x16.widen_u8(std.simd.u8x16.load(ref,by+3*stride))]
-            total += quad_hadamard_abs(rows)
-            if total >= limit { return limit }
-            y += 4
-        }
-        return total
-    }
-    0
-}
-
-priv fn satd_avg16_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start: u64, stride: u64, h: u64, limit: u64 = std.u64.MAX) -> u64 {
-    if h == 0 || (h-1)*16+16 > src.len() || at+(h-1)*pitch+16 > a.len() || start+(h-1)*stride+16 > b.len() { return limit }
-    let one8 = std.simd.u8x16.splat(1)
-    let total = 0u64
-    let y = 0u64
-    while y < h {
-        let rows = [std.simd.i16x16.splat(0);4]
-        for k in 0u64..4 {
-            let r = y+k
-            let p = std.simd.u8x16.load(a,at+r*pitch)
-            let q = std.simd.u8x16.load(b,start+r*stride)
-            let avg = std.simd.u8x16.wrapping_sub(p|q,(p^q)>>one8)
-            rows[k] = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,r*16))-std.simd.i16x16.widen_u8(avg)
-        }
-        total += quad_hadamard_abs(rows)
-        if total >= limit { return limit }
-        y += 4
-    }
-    total
-}
-
-// x264 coefficient decimation table indexed by zero run length before a +-1 level.
-priv const DECIMATE_COST: [u8;16] = [3,2,2,1,1,1,0,0,0,0,0,0,0,0,0,0]
-
-@inline(always)
-@overflow(wrap)
-priv fn decimate_score(coeff: [i16;16], first: u64) -> u64 {
-    let mask = coefficient_mask(coeff).to_u64()>>first
-    if mask == 0 { return 0 }
-    let score = 0u64
-    let idx = 0u64
-    let bits = mask
-    while bits != 0 {
-        let run = bits.trailing_zeros()
-        idx += run
-        let v = coeff[first+idx]
-        if v < -1 || v > 1 { return 9 }
-        score += DECIMATE_COST[run].to_u64()
-        if score > 6 { return score }
-        bits >>= run+1
-        idx += 1
-    }
-    score
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn quant_dc(q: Quantizer, value: i32) -> i16 {
     let magnitude = if value < 0 { -value } else { value }
     let level = (magnitude*q.factors[0]+q.bias*2)>>(q.shift+1)
@@ -394,8 +263,23 @@ priv fn restore_pair(mut pixels: [i16], at: u64, stride: u64, q: Quantizer,
     let has0 = n0 != 0 || (separate && dc0 != 0)
     let has1 = n1 != 0 || (separate && dc1 != 0)
     if !has0 && !has1 { return }
-    if !has0 { restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1); return }
-    if !has1 { restore4(mut pixels,at,stride,q,c0,separate,dc0,n0); return }
+    let dc_only0 = n0 == 0 || (!separate && n0 == 1 && c0[0] != 0)
+    let dc_only1 = n1 == 0 || (!separate && n1 == 1 && c1[0] != 0)
+    if dc_only0 && dc_only1 {
+        if has0 { restore4(mut pixels,at,stride,q,c0,separate,dc0,n0) }
+        if has1 { restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1) }
+        return
+    }
+    if dc_only0 {
+        if has0 { restore4(mut pixels,at,stride,q,c0,separate,dc0,n0) }
+        restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1)
+        return
+    }
+    if dc_only1 {
+        restore4(mut pixels,at,stride,q,c0,separate,dc0,n0)
+        if has1 { restore4(mut pixels,at+4,stride,q,c1,separate,dc1,n1) }
+        return
+    }
     let m0 = if separate { dc0 } else { c0[0].to_i32()*q.inverse[0] }
     let m1 = if separate { dc1 } else { c1[0].to_i32()*q.inverse[0] }
     let buf = [0i16;32]
@@ -570,7 +454,6 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
     let blocks = if y { 16u64 } else { 4u64 }
     let base = if y { 0u64 } else { 12+4*plane }
     let separate = !y || mb.kind == INTRA16
-    let is_inter = !intra(mb)
     if residual_zero(original,pred,q,y,separate) { return }
     let dc = [0i32;16]
     for pair in 0u64..blocks/2 {
@@ -579,59 +462,11 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         let index = base+i
         forward_blocks(original,pred,at,n,q,separate,mut r.ac[index..],mut dc[i..],mut mb.counts[index..])
     }
-    if is_inter {
-        let luma_limit = if mb.qp >= 34 { 3u64 } else if mb.qp >= 28 { 1u64 } else { 0u64 }
-        let chroma_limit = if mb.qp >= 30 { 4u64 } else { 0u64 }
-        if y {
-            for g in 0u64..4 {
-                let score = 0u64
-                if luma_limit > 0 {
-                    for j in 0u64..4 {
-                        let i = player.BLOCK_ORDER[g*4+j].to_u64()
-                        if mb.counts[i] != 0 { score += decimate_score(r.ac[i],0) }
-                        if score > luma_limit { break }
-                    }
-                    if score <= luma_limit {
-                        for j in 0u64..4 {
-                            let i = player.BLOCK_ORDER[g*4+j].to_u64()
-                            if mb.counts[i] != 0 {
-                                r.ac[i] = [0i16;16]
-                                mb.counts[i] = 0
-                            }
-                        }
-                    } else { mb.pattern |= 1u8<<g.to_u8() }
-                } else {
-                    for j in 0u64..4 {
-                        if mb.counts[player.BLOCK_ORDER[g*4+j].to_u64()] != 0 { mb.pattern |= 1u8<<g.to_u8(); break }
-                    }
-                }
-            }
-        } else if chroma_limit > 0 {
-            let score = 0u64
-            for i in 0u64..4 {
-                if mb.counts[base+i] != 0 { score += decimate_score(r.ac[base+i],1) }
-                if score > chroma_limit { break }
-            }
-            if score <= chroma_limit {
-                for i in 0u64..4 {
-                    if mb.counts[base+i] != 0 {
-                        r.ac[base+i] = [0i16;16]
-                        mb.counts[base+i] = 0
-                    }
-                }
-            } else { mb.pattern = (mb.pattern&15)|32 }
-        } else {
-            for i in 0u64..4 {
-                if mb.counts[base+i] != 0 { mb.pattern = (mb.pattern&15)|32; break }
-            }
-        }
-    } else {
-        for i in 0u64..blocks {
-            if mb.counts[base+i] == 0 { continue }
-            if !y { mb.pattern = (mb.pattern&15)|32; break }
-            else if separate { mb.pattern |= 15; break }
-            else { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
-        }
+    for i in 0u64..blocks {
+        if mb.counts[base+i] == 0 { continue }
+        if !y { mb.pattern = (mb.pattern&15)|32; break }
+        else if separate { mb.pattern |= 15; break }
+        else { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
     }
     if separate {
         mb.dc[plane] = dc_transform(mut dc,q,y,mut r.dc[plane])
