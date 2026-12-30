@@ -282,6 +282,39 @@ test "AVC plane prediction matches the wide path for gradients, clipping and chr
     }
 }
 
+test "AVC motion interpolation matches the scalar filters at every fractional offset" {
+    let src = [0i16;1024]
+    for depth in [8i64,10] {
+        let peak = (1i64<<depth)-1
+        for i in 0u64..src.len() {
+            src[i] = ((i*199+i*i*41+(i>>5)*17)&peak.to_u64()).to_i16()
+        }
+        let p = Plane { data:[], wide:src, peak, w:32, h:32 }
+        for chroma in [true,false] {
+            let unit = if chroma { 8i64 } else { 4i64 }
+            for side in [4u64,8,16] {
+                let w = side>>yes(chroma)
+                let b = AvcBlock { w,h:side,stride:32,height:32,origin:0,x:8,y:8 }
+                for delta in [-10i64,0,23] {
+                    for pos in 1i64..unit*unit {
+                        let dx = delta*unit+pos%unit
+                        let dy = delta*unit+pos/unit
+                        let mv = Motion { x:dx.to_i16(),y:dy.to_i16(),index:0 }
+                        let out = [0i16;256]
+                        assert avc_sample_block(src,mv,b,depth,chroma,mut out) == 0
+                        for i in 0u64..w*side {
+                            let x = (b.x+i%w).to_i64()*unit+dx
+                            let y = (b.y+i/w).to_i64()*unit+dy
+                            let value = if chroma { chroma_sample(p,x,y) } else { luma_sample(p,x,y) }
+                            assert out[i].to_i64() == value
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "AVC SIMD filtering across both edge directions agrees with the scalar line filter" {
     let stride = 24u64
     for depth in [8i64,10,12] {
