@@ -20,6 +20,7 @@ priv fn cabac_carry(mut b: Writer) {
     }
 }
 
+@cold
 @overflow(wrap)
 priv fn cabac_flush(mut b: Writer, mut c: Cabac) {
     c.shifts -= 32

@@ -329,15 +329,9 @@ priv fn extend_row(mut line: [i16], w: u64) {
     for i in w+2..w+5 { line[i] = line[w+1] }
 }
 
-// Filtering a whole plane lets each row reuse the vertical tap sums for all three half-pixel positions.
 @overflow(wrap)
-pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
-    if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
-        tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
-    let end = row+tile.len()/(w*3)
-    let mid = std.simd.i16x8.splat(128)
-    let vertical = Vec.filled(w+5,0i16)
-    let current = Vec.filled(w+5,0i16)
+priv fn avc_interpolate_rows(src: [i16], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [i16]) {
+    let bias = std.simd.i16x8.splat(4096)
     for y in row..end {
         let start = (y-row)*w*3
         let a = (std.num.max(y,2u64)-2)*w
@@ -348,11 +342,11 @@ pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
         let x = 0u64
         loop {
             let c = std.simd.i16x8.load_slice(src,y*w+x)
-            let v = avc_six(std.simd.i16x8.load_slice(src,a+x)-mid,std.simd.i16x8.load_slice(src,b+x)-mid,
-                c-mid,std.simd.i16x8.load_slice(src,d+x)-mid,
-                std.simd.i16x8.load_slice(src,e+x)-mid,std.simd.i16x8.load_slice(src,f+x)-mid)
-            std.simd.i16x8.store_slice(avc_half(v,mid),mut tile,start+w+x)
-            std.simd.i16x8.store_slice(v,mut vertical,x+2)
+            let raw = avc_six(std.simd.i16x8.load_slice(src,a+x),std.simd.i16x8.load_slice(src,b+x),
+                c,std.simd.i16x8.load_slice(src,d+x),
+                std.simd.i16x8.load_slice(src,e+x),std.simd.i16x8.load_slice(src,f+x))
+            std.simd.i16x8.store_slice(avc_half8(raw),mut tile,start+w+x)
+            std.simd.i16x8.store_slice(raw-bias,mut vertical,x+2)
             std.simd.i16x8.store_slice(c,mut current,x+2)
             if x+8 == w { break }
             x = std.num.min(w-8,x+8)
@@ -361,11 +355,27 @@ pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
         extend_row(mut current,w)
         x = 0
         loop {
-            let hor = avc_taps(current,x+2,1,mid)
-            std.simd.i16x8.store_slice(avc_half(hor,mid),mut tile,start+x)
+            std.simd.i16x8.store_slice(avc_half8(avc_taps_raw(current,x+2,1)),mut tile,start+x)
             std.simd.i16x8.store_slice(avc_diagonal8(vertical,x+2),mut tile,start+2*w+x)
             if x+8 == w { break }
             x = std.num.min(w-8,x+8)
         }
     }
+}
+
+// Filtering a whole plane lets each row reuse the vertical tap sums for all three half-pixel positions.
+@overflow(wrap)
+pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
+    if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
+        tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
+    let end = row+tile.len()/(w*3)
+    if w+5 <= 2048 {
+        let vertical = [0i16;2048]
+        let current = [0i16;2048]
+        avc_interpolate_rows(src,w,h,row,end,mut vertical[..w+5],mut current[..w+5],mut tile)
+        return
+    }
+    let vertical = Vec.filled(w+5,0i16)
+    let current = Vec.filled(w+5,0i16)
+    avc_interpolate_rows(src,w,h,row,end,mut vertical,mut current,mut tile)
 }

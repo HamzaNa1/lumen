@@ -18,6 +18,25 @@ priv struct AvcBand {
 }
 
 priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst: [i16]) {
+    if x+n <= w && y+n <= h {
+        if n == 16 {
+            for row in 0u64..16 {
+                let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+row)*w+x))
+                std.simd.i16x16.store_slice(v,mut dst,row*16)
+            }
+            return
+        }
+        if n == 8 {
+            for row in 0u64..8 {
+                let start = (y+row)*w+x
+                let a = src[start..start+8]
+                let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
+                    a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+                std.simd.i16x8.store_slice(v,mut dst,row*8)
+            }
+            return
+        }
+    }
     for row in 0u64..n {
         let start = std.num.min(y+row,h-1)*w
         if n == 16 && x+16 <= w {

@@ -43,16 +43,6 @@ priv fn transpose4(rows: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
 
 @inline(always)
 @overflow(wrap)
-priv fn integer_idct(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
-    let a = x[0]+x[2]
-    let b = x[0]-x[2]
-    let c = (x[1]>>std.simd.i32x4.splat(1))-x[3]
-    let d = x[1]+(x[3]>>std.simd.i32x4.splat(1))
-    [a+d,b+c,b-c,a-d]
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn hadamard(x: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
     let a = x[0]+x[2]
     let b = x[0]-x[2]
@@ -169,12 +159,15 @@ priv fn forward_blocks(original: [i16], pred: [i16], at: u64, stride: u64, q: Qu
     mut ac: [[i16;16]], mut dc: [i32], mut counts: [u8]) {
     let zero = std.simd.i16x8.splat(0)
     let rows = [zero;4]
-    for j in 0u64..4 {
-        let start = at+j*stride
-        if stride == 4 {
+    if stride == 4 {
+        for j in 0u64..4 {
+            let start = at+j*4
             rows[j] = std.simd.i16x8.from_array([original[start]-pred[start],original[start+1]-pred[start+1],
                 original[start+2]-pred[start+2],original[start+3]-pred[start+3],0,0,0,0])
-        } else {
+        }
+    } else {
+        for j in 0u64..4 {
+            let start = at+j*stride
             rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
         }
     }
@@ -243,15 +236,43 @@ priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [
         return
     }
     for i in 1u64..16 {
+        let c = coeff[i]
+        if c == 0 { continue }
         let j = player.SCAN4[i].to_u64()
-        m[j] = coeff[i].to_i32()*q.inverse[(j&1)+((j>>2)&1)]
+        m[j] = c.to_i32()*q.inverse[(j&1)+((j>>2)&1)]
     }
-    let v = integer_idct(transpose4(integer_idct(transpose4(rows4(m)))))
+    for i in 0u64..4 {
+        let o = i*4
+        let m0 = m[o]; let m1 = m[o+1]; let m2 = m[o+2]; let m3 = m[o+3]
+        if (m0|m1|m2|m3) == 0 { continue }
+        let a = m0+m2
+        let b = m0-m2
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        m[o] = a+d
+        m[o+1] = b+c
+        m[o+2] = b-c
+        m[o+3] = a-d
+    }
+    let one = std.simd.i32x4.splat(1)
+    let r32 = std.simd.i32x4.splat(32)
+    let six = std.simd.i32x4.splat(6)
+    let m0 = std.simd.i32x4.load_slice(m,0)
+    let m1 = std.simd.i32x4.load_slice(m,4)
+    let m2 = std.simd.i32x4.load_slice(m,8)
+    let m3 = std.simd.i32x4.load_slice(m,12)
+    let a = m0+m2+r32
+    let b = m0-m2+r32
+    let c = (m1>>one)-m3
+    let d = m1+(m3>>one)
+    let v = [a+d,b+c,b-c,a-d]
     for y in 0u64..4 {
         let k = at+y*stride
-        let r = (v[y]+std.simd.i32x4.splat(32))>>std.simd.i32x4.splat(6)
-        let line = std.simd.i32x4.to_array(std.simd.i32x4.clamp(r+row4(pixels,k),0,255))
-        for x in 0u64..4 { pixels[k+x] = line[x].to_i16() }
+        let line = std.simd.i32x4.to_array(std.simd.i32x4.clamp((v[y]>>six)+row4(pixels,k),0,255))
+        pixels[k] = line[0].to_i16()
+        pixels[k+1] = line[1].to_i16()
+        pixels[k+2] = line[2].to_i16()
+        pixels[k+3] = line[3].to_i16()
     }
 }
 
