@@ -82,20 +82,92 @@ priv fn copy_u8(mut out: [u8], dest: u64, src: [u8], from: u64, width: u64) {
 @inline(always)
 @overflow(wrap)
 priv fn avc_taps_u8_8(data: [u8], at: u64) -> simd<i16,8> {
-    avc_six(widen8_u8(data,at-2),widen8_u8(data,at-1),widen8_u8(data,at),
-        widen8_u8(data,at+1),widen8_u8(data,at+2),widen8_u8(data,at+3))
+    let row = data[at-2..at+11]
+    avc_six(widen8_u8(row,0),widen8_u8(row,1),widen8_u8(row,2),
+        widen8_u8(row,3),widen8_u8(row,4),widen8_u8(row,5))
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn avc_taps_u8_16(data: [u8], at: u64) -> simd<i16,16> {
+    let row = data[at-2..at+19]
     avc_six16(
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at-2)),
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at-1)),
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at)),
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at+1)),
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at+2)),
-        std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at+3)))
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,0)),
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,1)),
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,2)),
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,3)),
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,4)),
+        std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,5)))
+}
+
+priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_at: u64, out_stride: u64) {
+    let s = b.stride
+    if b.h == 0 || b.h > 16 || s > 65536 || out_stride > 65536 || at < 2*s+2 ||
+        at+(b.h+2)*s+19 > data.len() || out_at+(b.h-1)*out_stride+16 > out.len() { return }
+    let src = data[at-2*s-2..at+(b.h+2)*s+19]
+    let six = std.simd.i16x16.splat(6)
+    let mask = std.simd.i16x16.splat(63)
+    let mid = std.simd.i16x16.splat(128)
+    let zero = std.simd.i16x16.splat(0)
+    let peak = std.simd.i16x16.splat(255)
+    let bias = std.simd.i16x16.splat(4096)
+    let r0 = avc_taps_u8_16(src,2)-bias
+    let r1 = avc_taps_u8_16(src,s+2)-bias
+    let r2 = avc_taps_u8_16(src,2*s+2)-bias
+    let r3 = avc_taps_u8_16(src,3*s+2)-bias
+    let r4 = avc_taps_u8_16(src,4*s+2)-bias
+    let h0 = r0>>six; let l0 = r0&mask
+    let h1 = r1>>six; let l1 = r1&mask
+    let h2 = r2>>six; let l2 = r2&mask
+    let h3 = r3>>six; let l3 = r3&mask
+    let h4 = r4>>six; let l4 = r4&mask
+    if b.fx == 2 && b.fy == 2 {
+        for j in 0u64..b.h {
+            let r5 = avc_taps_u8_16(src,(j+5)*s+2)-bias
+            let h5 = r5>>six; let l5 = r5&mask
+            let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
+            let val = mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4))
+            std.simd.u8x16.store(narrow16_u8(val),mut out,out_at+j*out_stride)
+            h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+            l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        }
+        return
+    }
+    if b.fx == 2 {
+        let bottom = b.fy == 3
+        for j in 0u64..b.h {
+            let r5 = avc_taps_u8_16(src,(j+5)*s+2)-bias
+            let h5 = r5>>six; let l5 = r5&mask
+            let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
+            let val = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+            let raw = if bottom { r3 } else { r2 }
+            let half_h = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((raw+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)),peak))
+            std.simd.u8x16.store(narrow16_u8(avc_average16(val,half_h)),mut out,out_at+j*out_stride)
+            r2 = r3; r3 = r4; r4 = r5
+            h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+            l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        }
+        return
+    }
+    let dx = yes(b.fx == 3)+2
+    let v0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,dx))
+    let v1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,s+dx))
+    let v2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,2*s+dx))
+    let v3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,3*s+dx))
+    let v4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,4*s+dx))
+    for j in 0u64..b.h {
+        let row_at = (j+5)*s
+        let r5 = avc_taps_u8_16(src,row_at+2)-bias
+        let h5 = r5>>six; let l5 = r5&mask
+        let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
+        let val = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+        let v5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,row_at+dx))
+        let vert = avc_half8_16(avc_six16(v0,v1,v2,v3,v4,v5))
+        std.simd.u8x16.store(narrow16_u8(avc_average16(val,vert)),mut out,out_at+j*out_stride)
+        h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+        l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5
+    }
 }
 
 @overflow(wrap)
@@ -171,6 +243,10 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
     let s = b.stride
     let col = 0u64
     if b.fx != 0 && b.fy != 0 && (b.fx == 2 || b.fy == 2) {
+        if b.w == 16 {
+            avc_diagonal_u8_16(data,base,b,mut out,out_at,out_stride)
+            return
+        }
         while col < b.w {
             avc_diagonal_u8(data,base+col,b,col,mut out,out_at,out_stride)
             col += 8
@@ -271,8 +347,8 @@ priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at:
         let four = std.simd.i16x8.splat(4)
         let three = std.simd.i16x8.splat(3)
         for y in 0u64..b.h {
-            let row = base+y*b.stride
-            let value = (widen8_u8(data,row)*left+widen8_u8(data,row+1)*right+four)>>three
+            let row = data[base+y*b.stride..base+y*b.stride+9]
+            let value = (widen8_u8(row,0)*left+widen8_u8(row,1)*right+four)>>three
             store_n_u8(value,mut out,out_at+y*out_stride,b.w)
         }
         return
@@ -294,10 +370,12 @@ priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at:
     let right = std.simd.i16x8.splat(b.fx.to_i16())
     let round = std.simd.i16x8.splat(32)
     let six = std.simd.i16x8.splat(6)
-    let first = widen8_u8(data,base)*left+widen8_u8(data,base+1)*right
+    let r0 = data[base..base+9]
+    let first = widen8_u8(r0,0)*left+widen8_u8(r0,1)*right
     for y in 0u64..b.h {
-        let row = base+(y+1)*b.stride
-        let second = widen8_u8(data,row)*left+widen8_u8(data,row+1)*right
+        let r = base+(y+1)*b.stride
+        let row = data[r..r+9]
+        let second = widen8_u8(row,0)*left+widen8_u8(row,1)*right
         store_n_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride,b.w)
         first = second
     }
@@ -942,13 +1020,14 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
 }
 
 @inline(always)
-@overflow(wrap)
 priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst_row: u64) {
+    if across > 65536 || base+15*across+8 > pix.len() || (dst_row+8)*16 > dst.len() { return }
+    let s = pix[base..base+15*across+8]
     let t = [std.simd.i16x8.splat(0);8]
     let b = [std.simd.i16x8.splat(0);8]
-    for i in 0u64..8 { t[i] = widen8_u8(pix,base+i*across) }
+    for i in 0u64..8 { t[i] = widen8_u8(s,i*across) }
     transpose_samples(mut t)
-    for i in 0u64..8 { b[i] = widen8_u8(pix,base+(8+i)*across) }
+    for i in 0u64..8 { b[i] = widen8_u8(s,(8+i)*across) }
     transpose_samples(mut b)
     for k in 0u64..8 {
         let off = (dst_row+k)*16
@@ -958,14 +1037,15 @@ priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst
 }
 
 @inline(always)
-@overflow(wrap)
 priv fn avc_store_strip8_u8(mut pix: [u8], base: u64, across: u64, src: [u8], src_row: u64) {
+    if across > 65536 || base+15*across+8 > pix.len() || (src_row+8)*16 > src.len() { return }
+    let s = src[src_row*16..(src_row+8)*16]
     let t = [std.simd.i16x8.splat(0);8]
     let b = [std.simd.i16x8.splat(0);8]
     for k in 0u64..8 {
-        let off = (src_row+k)*16
-        t[k] = widen8_u8(src,off)
-        b[k] = widen8_u8(src,off+8)
+        let off = k*16
+        t[k] = widen8_u8(s,off)
+        b[k] = widen8_u8(s,off+8)
     }
     transpose_samples(mut t)
     transpose_samples(mut b)

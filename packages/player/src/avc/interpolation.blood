@@ -73,9 +73,10 @@ priv fn avc_six16(a: simd<i16,16>, b: simd<i16,16>, c: simd<i16,16>, d: simd<i16
 @inline(always)
 @overflow(wrap)
 priv fn avc_taps_raw16(data: [i16], at: u64) -> simd<i16,16> {
-    avc_six16(std.simd.i16x16.load_slice(data,at-2),std.simd.i16x16.load_slice(data,at-1),
-        std.simd.i16x16.load_slice(data,at),std.simd.i16x16.load_slice(data,at+1),
-        std.simd.i16x16.load_slice(data,at+2),std.simd.i16x16.load_slice(data,at+3))
+    let row = data[at-2..at+19]
+    avc_six16(std.simd.i16x16.load_slice(row,0),std.simd.i16x16.load_slice(row,1),
+        std.simd.i16x16.load_slice(row,2),std.simd.i16x16.load_slice(row,3),
+        std.simd.i16x16.load_slice(row,4),std.simd.i16x16.load_slice(row,5))
 }
 
 @inline(always)
@@ -499,26 +500,32 @@ priv fn avc_pack_u8_pair(lo: simd<i16,8>, hi: simd<i16,8>) -> simd<u8,16> {
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8()])
 }
 
-@overflow(wrap)
 priv fn avc_interpolate_u8_rows(src: [u8], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [u8]) {
     let bias16 = std.simd.i16x16.splat(4096)
     for y in row..end {
         let start = (y-row)*w*3
         let a = (std.num.max(y,2u64)-2)*w
         let b = (std.num.max(y,1u64)-1)*w
+        let c0 = y*w
         let d = std.num.min(y+1,h-1)*w
         let e = std.num.min(y+2,h-1)*w
         let f = std.num.min(y+3,h-1)*w
+        let ra = src[a..a+w]
+        let rb = src[b..b+w]
+        let rc = src[c0..c0+w]
+        let rd = src[d..d+w]
+        let re = src[e..e+w]
+        let rf = src[f..f+w]
         let x = 0u64
         loop {
-            let c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,y*w+x))
+            let c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(rc,x))
             let raw = avc_six16(
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,a+x)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,b+x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(ra,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rb,x)),
                 c,
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,d+x)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,e+x)),
-                std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,f+x)))
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rd,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(re,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rf,x)))
             std.simd.u8x16.store(avc_pack_u8_16(avc_half8_16(raw)),mut tile,start+w+x)
             std.simd.i16x16.store_slice(raw-bias16,mut vertical,x+2)
             std.simd.i16x16.store_slice(c,mut current,x+2)
