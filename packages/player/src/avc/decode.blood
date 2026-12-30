@@ -19,7 +19,8 @@ pub struct Avc {
     priv refs: Vec<Picture> = []
     priv pool: Vec<VideoBuffer> = []
     priv last_poc: i64 = 0
-    priv scratch: AvcScratch = AvcScratch {}
+    priv scratches: Vec<AvcScratch> = []
+    priv mv_pool: Vec<AvcMotionField> = []
 }
 
 pub fn Avc.new(data: [u8]) -> Avc fails { Error } {
@@ -63,15 +64,38 @@ priv struct AvcCursor {
 }
 
 priv struct AvcActivity {
-    intra: Vec<u32>
-    filter: Vec<u32>
-    seam: Vec<u32>
+    intra: Vec<u32> = []
+    filter: Vec<u32> = []
+    seam: Vec<u32> = []
 }
 
 priv struct AvcScratch {
     meta: AvcMetadata = AvcMetadata {}
     edges: Vec<AvcEdges> = []
     batch: AvcBatch = AvcBatch {}
+    mv: AvcMotionField = AvcMotionField {}
+    active: AvcActivity = AvcActivity {}
+}
+
+priv fn save_scratch(mut avc: Avc, move s: AvcScratch) {
+    if avc.scratches.len() < 8 { avc.scratches.push(move s) }
+}
+
+priv fn take_scratch(mut avc: Avc) -> AvcScratch {
+    let s = avc.scratches.pop() ?? AvcScratch {}
+    if s.mv.offsets.cap() == 0 {
+        if (try avc.mv_pool.pop()) is .Ok(mv) { s.mv = move mv }
+    }
+    move s
+}
+
+priv fn avc_attach_scratches(mut avc: Avc, mut packets: [VideoPacket]) {
+    for i in 0u64..packets.len() {
+        if packets[i].plan is .None {
+            if avc.scratches.is_empty() && avc.mv_pool.is_empty() { break }
+            packets[i].plan = .Scratch { scratch: take_scratch(mut avc) }
+        }
+    }
 }
 
 priv struct AvcWork {
@@ -392,7 +416,7 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         avc_reconstruct(mut work.pic,work.meta,avc,header,b.lists,b.jobs,b.coeffs,false)?
         avc_wave_picture(mut work.pic.yuv,work.active,work.edges,work.meta,b.jobs,b.coeffs,avc.config.sps.mbw.to_u64(),avc.config.sps.mbh.to_u64(),avc.config.pps)?
         avc_mark(mut avc,mut queued,header)
-        avc.scratch = AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch }
+        save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
     }
     let slices: Vec<AvcSlice> = []
@@ -463,22 +487,32 @@ priv fn avc_prepare(avc: Avc, nal: [u8], move scratch: AvcScratch) -> AvcWork fa
         fail .Unsupported
     }
     let count = (s.mbw*s.mbh).to_u64()
-    let mv = AvcMotionField { offsets: Vec.with_capacity<u32>(count), pairs: Vec.with_capacity<[Motion;2]>(count*3) }
+    let mv = move scratch.mv
+    mv.offsets.clear()
+    mv.pairs.clear()
+    mv.pending.clear()
+    if mv.offsets.cap() < count { mv.offsets.reserve(count) }
+    if mv.pairs.cap() < count*3 { mv.pairs.reserve(count*3) }
     let pic = Picture { yuv: [], mv: move mv, bottom_poc: sh.bottom_poc, frame: sh.frame, reference: sh.reference }
     let meta = move scratch.meta
     meta.ids.truncate(1)
     meta.items.truncate(1)
-    meta.ids.reserve(count+1)
+    if meta.ids.cap() < count+1 { meta.ids.reserve(count+1) }
     let edges = move scratch.edges
     edges.clear()
-    if s.refs == 1 { edges.reserve(count/4) }
+    if s.refs == 1 && edges.cap() < count/4 { edges.reserve(count/4) }
     let batch = move scratch.batch
     batch.jobs.clear()
     batch.coeffs.clear()
     batch.has_intra = false
     let cursor = AvcCursor { pos: b.pos }
     let words = (count+31)/32+1
-    let active = AvcActivity { intra: Vec.filled(words,0u32), filter: Vec.filled(words,0u32), seam: Vec.filled(words,0u32) }
+    let active = move scratch.active
+    if active.intra.len() == words {
+        for i in 0u64..words { active.intra[i] = 0; active.filter[i] = 0; active.seam[i] = 0 }
+    } else {
+        active = AvcActivity { intra: Vec.filled(words,0u32), filter: Vec.filled(words,0u32), seam: Vec.filled(words,0u32) }
+    }
     AvcWork { pic: move pic, meta: move meta, active: move active, cursor, bytes: move bytes, batch: move batch, header: move sh, edges: move edges }
 }
 
@@ -543,6 +577,10 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     let length = avc.config.length_size
     let starts = Vec.with_capacity<u64>(packets.len())
     for item in packets {
+        if item.plan is .Avc { .. } {
+            starts.push(0)
+            continue
+        }
         let pos = avc_slice_offset(item.data,length) ?? { break }
         starts.push(pos)
     }
@@ -550,14 +588,17 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     if n == 0 { return }
     std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],1,|i, mut dst| {
         let work = match std.mem.replace(mut dst[0].plan,.None) {
-            .Avc { work } => move work
+            .Avc { work } => {
+                if work.bytes.is_empty() { dst[0].plan = .Avc { work: move work }; return }
+                move work
+            }
             .Scratch { scratch } => avc_prepare(avc,dst[0].data[starts[i]..],move scratch) ?? { return }
             _ => avc_prepare(avc,dst[0].data[starts[i]..],AvcScratch {}) ?? { return }
         }
         // Give each packet a head start so its remaining work divides evenly across future pictures.
         let steps = if initial { n } else { i+1 }
         let share = if initial { n-i } else { 1u64 }
-        if work.bytes.is_empty() || (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
+        if (try avc_continue(avc,mut work,steps,share)) is .Ok(_) {
             dst[0].plan = .Avc { work: move work }
         }
     })

@@ -713,7 +713,8 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
             let extend = (n < AVC_AHEAD && p.packets[n-1].plan is .Avc { .. }) ||
                 (n < VP8_AHEAD && p.packets[n-1].plan is .Vp8 { .. }) ||
                 (n == 1 && p.v is .Av1Video { .. }) || (n < VP9_AHEAD && p.v is .Vp9Video { .. })
-            if extend && video_batch(p.v,samples,p.next_v,cached) > n {
+            let want = if extend { video_batch(p.v,samples,p.next_v,cached) } else { 0u64 }
+            if want > n {
                 p.collecting = 1
                 p.waiting = p.video
                 return .Read { sample: samples[p.next_v+n] }
@@ -767,9 +768,7 @@ priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.t
     if packet.plan is .Avc { .. } {
         let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
         avc_config = .Some(decoder.config)
-        if p.packets[tail].plan is .None {
-            p.packets[tail].plan = .Scratch { scratch: std.mem.replace(mut decoder.scratch,AvcScratch {}) }
-        }
+        avc_attach_scratches(mut decoder,mut p.packets)
         p.v = .H264 { decoder: move decoder }
     } else if p.packets[tail].plan is .Vp8 { work, .. } && work.jobs.is_empty() {
         let .Vp8Video { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }

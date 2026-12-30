@@ -58,9 +58,15 @@ priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error
     lists
 }
 
+priv fn recycle_mv(mut pool: Vec<AvcMotionField>, move mv: AvcMotionField) {
+    if mv.offsets.cap() == 0 || pool.len() >= 8 { return }
+    pool.push(move mv)
+}
+
 priv fn avc_retire(mut avc: Avc, mut queued: Vec<QueuedFrame>, move pic: Picture) {
     release_samples(mut queued,pic.display_id,mut pic.yuv)
     recycle_wide(mut avc.pool,move pic.yuv)
+    recycle_mv(mut avc.mv_pool,move pic.mv)
 }
 
 priv fn avc_clear_refs(mut avc: Avc, mut queued: Vec<QueuedFrame>) {
@@ -71,11 +77,13 @@ priv fn avc_clear_refs(mut avc: Avc, mut queued: Vec<QueuedFrame>) {
 priv fn store_reference(mut avc: Avc, mut queued: Vec<QueuedFrame>, move pic: Picture) {
     if !pic.reference {
         recycle_wide(mut avc.pool,move pic.yuv)
+        recycle_mv(mut avc.mv_pool,move pic.mv)
         return
     }
     avc.last_poc = pic.poc
     if avc.config.sps.refs == 0 {
         recycle_wide(mut avc.pool,move pic.yuv)
+        recycle_mv(mut avc.mv_pool,move pic.mv)
         return
     }
     while avc.refs.len() >= avc.config.sps.refs.to_u64() {
