@@ -101,8 +101,15 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
     let v = [std.simd.i16x8.splat(0);8]
     let stride = if across == 1 { step } else { across }
     let start = at-4*step
-    for i in 0u64..8 { v[i] = vp_load8(pix,start+i*stride) }
-    if across != 1 { transpose_samples(mut v) }
+    if across == 1 {
+        v[2] = vp_load8(pix,start+2*stride)
+        v[3] = vp_load8(pix,start+3*stride)
+        v[4] = vp_load8(pix,start+4*stride)
+        v[5] = vp_load8(pix,start+5*stride)
+    } else {
+        for i in 0u64..8 { v[i] = vp_load8(pix,start+i*stride) }
+        transpose_samples(mut v)
+    }
     let (p1,p0,q0,q1) = (v[2],v[3],v[4],v[5])
     if !std.simd.boolx8.any((p0 != q0)|(p1 != q1)) { return }
     let one = std.simd.i16x8.splat(1)
@@ -120,6 +127,12 @@ priv fn vp_filter8(mut pix: [u8], at: u64, step: u64, across: u64, limit: i32, i
     let changes = vp_diff8(delta,zero) > (if mb { two } else { three })
     let permit = allowed & (var <= std.simd.i16x8.splat(inner.to_i16())) & changes
     if !std.simd.boolx8.any(permit) { return }
+    if across == 1 {
+        v[0] = vp_load8(pix,start)
+        v[1] = vp_load8(pix,start+stride)
+        v[6] = vp_load8(pix,start+6*stride)
+        v[7] = vp_load8(pix,start+7*stride)
+    }
     let (p3,p2,q2,q3) = (v[0],v[1],v[6],v[7])
     let outer = std.simd.i16x8.max(std.simd.i16x8.max(vp_diff8(p2,p1),vp_diff8(q2,q1)),
         std.simd.i16x8.max(vp_diff8(p3,p2),vp_diff8(q3,q2)))

@@ -9,10 +9,16 @@ priv struct VpMatch {
 
 @inline
 @overflow(wrap)
-priv fn vp_sad(original: [i16], pixels: [u8], start: u64, pitch: u64) -> u64 {
+priv fn vp_sad_limit(original: [i16], pixels: [u8], start: u64, pitch: u64, limit: u64) -> u64 {
     let zero = std.simd.i16x16.splat(0)
     let sum = zero
-    for y in 0u64..16 {
+    for y in 0u64..8 {
+        let v = std.simd.i16x16.load_slice(original,y*16)-vp_samples(pixels,start+y*pitch)
+        sum += std.simd.i16x16.max(v,zero-v)
+    }
+    let half = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    if half >= limit { return limit }
+    for y in 8u64..16 {
         let v = std.simd.i16x16.load_slice(original,y*16)-vp_samples(pixels,start+y*pitch)
         sum += std.simd.i16x16.max(v,zero-v)
     }
@@ -32,18 +38,31 @@ priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
 }
 
 @overflow(wrap)
-priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original: [i16], fx: u64, fy: u64) -> u64 {
+priv fn vp_linear_cost_limit(src: [u8], at: u64, stride: u64, original: [i16], fx: u64, fy: u64, limit: u64) -> u64 {
     let zero = std.simd.i16x16.splat(0)
     let sum = zero
     if fx == 0 || fy == 0 {
         let step = if fy == 0 { 1u64 } else { stride }
+        let half_pel = fx+fy == 4
         let weight = std.simd.i16x16.splat((fx+fy).to_i16())
-        for i in 0u64..16 {
+        let one = std.simd.i16x16.splat(1)
+        let three = std.simd.i16x16.splat(3)
+        let four = std.simd.i16x16.splat(4)
+        for i in 0u64..8 {
             let from = at+i*stride
             let a = vp_samples(src,from)
             let b = vp_samples(src,from+step)
-            let v = if fx+fy == 4 { (a+b+std.simd.i16x16.splat(1))>>std.simd.i16x16.splat(1) }
-                else { a+(((b-a)*weight+std.simd.i16x16.splat(4))>>std.simd.i16x16.splat(3)) }
+            let v = if half_pel { (a+b+one)>>one } else { a+(((b-a)*weight+four)>>three) }
+            let diff = std.simd.i16x16.load_slice(original,i*16)-v
+            sum += std.simd.i16x16.max(diff,zero-diff)
+        }
+        let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        if first >= limit { return limit }
+        for i in 8u64..16 {
+            let from = at+i*stride
+            let a = vp_samples(src,from)
+            let b = vp_samples(src,from+step)
+            let v = if half_pel { (a+b+one)>>one } else { a+(((b-a)*weight+four)>>three) }
             let diff = std.simd.i16x16.load_slice(original,i*16)-v
             sum += std.simd.i16x16.max(diff,zero-diff)
         }
@@ -51,16 +70,31 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original: [i16], fx: u64
     }
     let x = std.simd.i16x16.splat(fx.to_i16())
     let y = std.simd.i16x16.splat(fy.to_i16())
+    let three = std.simd.i16x16.splat(3)
+    let six = std.simd.i16x16.splat(6)
+    let r32 = std.simd.i16x16.splat(32)
     let a = vp_mix_row(src,at,x)
-    for i in 0u64..16 {
+    for i in 0u64..8 {
         let b = vp_mix_row(src,at+(i+1)*stride,x)
-        let tmp = (a<<std.simd.i16x16.splat(3))+(b-a)*y
-        let v = (tmp+std.simd.i16x16.splat(32))>>std.simd.i16x16.splat(6)
+        let v = ((a<<three)+(b-a)*y+r32)>>six
+        let diff = std.simd.i16x16.load_slice(original,i*16)-v
+        sum += std.simd.i16x16.max(diff,zero-diff)
+        a = b
+    }
+    let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    if first >= limit { return limit }
+    for i in 8u64..16 {
+        let b = vp_mix_row(src,at+(i+1)*stride,x)
+        let v = ((a<<three)+(b-a)*y+r32)>>six
         let diff = std.simd.i16x16.load_slice(original,i*16)-v
         sum += std.simd.i16x16.max(diff,zero-diff)
         a = b
     }
     (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+}
+
+priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original: [i16], fx: u64, fy: u64) -> u64 {
+    vp_linear_cost_limit(src,at,stride,original,fx,fy,std.u64.MAX)
 }
 
 priv fn vp_consider(original: [i16], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
@@ -70,7 +104,9 @@ priv fn vp_consider(original: [i16], pixels: [u8], pos: player.VpPos, mv: player
         motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
     }
     if id == 2 { bits += 3 }
-    if bits*lambda >= best.score { return }
+    let mv_cost = bits*lambda
+    if mv_cost >= best.score { return }
+    let limit = best.score-mv_cost
     let x = pos.x.to_i64()*16+(mv.x.to_i64()>>3)
     let y = pos.y.to_i64()*16+(mv.y.to_i64()>>3)
     let stride = pos.w*16
@@ -79,14 +115,14 @@ priv fn vp_consider(original: [i16], pixels: [u8], pos: player.VpPos, mv: player
     let cost = if x >= 0 && y >= 0 && x+border <= stride.to_i64() && y+border <= (pos.h*16).to_i64() {
         let start = y.to_u64()*stride+x.to_u64()
         // Rank fractional candidates with bilinear samples. Reconstruct the winner with the decoder's six taps.
-        if whole { vp_sad(original,pixels,start,stride) }
-        else { vp_linear_cost(pixels,start,stride,original,(mv.x&7).to_u64(),(mv.y&7).to_u64()) }
+        if whole { vp_sad_limit(original,pixels,start,stride,limit) }
+        else { vp_linear_cost_limit(pixels,start,stride,original,(mv.x&7).to_u64(),(mv.y&7).to_u64(),limit) }
     } else {
         let prediction = [0u8;256]
         player.vp8_motion(pixels,pos,0,mv,mut prediction)
-        vp_sad(original,prediction,0,16)
+        vp_sad_limit(original,prediction,0,16,limit)
     }
-    let score = cost+bits*lambda
+    let score = cost+mv_cost
     if score < best.score { best = VpMatch { mv,reference:id,score } }
 }
 
@@ -139,39 +175,59 @@ priv struct VpTrial {
     tokens: VpTokens = VpTokens {}
 }
 
-priv fn vp_search_row(v: Video, data: [u8], last: [u8], golden: [u8], row: u64,
-    lambda: u64, steps: VpSteps, threads: u64, top: [player.VpMode], mut trials: [VpTrial]) needs { std.tasks.Tasks } {
-    let w = trials.len()
-    let h = (v.height+15)/16
-    let group = (w+threads-1)/threads
-    std.tasks.par_for_chunks_mut<VpTrial>(mut trials,group,|part,mut outputs| {
+// Search a band of rows in one parallel pass using column-major tiles so workers reuse reference cache lines.
+priv fn vp_search_band(v: Video, data: [u8], last: [u8], golden: [u8], start_row: u64, band_rows: u64,
+    w: u64, h: u64, lambda: u64, steps: VpSteps, threads: u64, top: [player.VpMode], mut trials: [VpTrial]) needs { std.tasks.Tasks } {
+    let cols_per_part = (w+threads-1)/threads
+    let chunk_len = cols_per_part*band_rows
+    std.tasks.par_for_chunks_mut<VpTrial>(mut trials[..w*band_rows],chunk_len,|part,mut outputs| {
+        let col0 = part*cols_per_part
+        let tile_w = outputs.len()/band_rows
         let local = player.VpPos { x:0,y:0,w:1,h:1 }
-        for j in 0u64..outputs.len() {
-            let col = part*group+j
-            let pos = player.VpPos { x:col,y:row,w,h }
-            let original = read_mb(v,data,col*16,row*16)
-            let seed = if top[col].reference == 1 { top[col].mv[0] } else { player.VpMotion {} }
-            let zero = player.VpMotion {}
-            let left = if j > 0 && outputs[j-1].best.reference == 1 { outputs[j-1].best.mv } else { zero }
-            let tr = if col+1 < w && top[col+1].reference == 1 { top[col+1].mv[0] } else { zero }
-            let tl = if col > 0 && top[col-1].reference == 1 { top[col-1].mv[0] } else { zero }
-            let best = vp_match(original,last,golden,pos,lambda,seed,[left,tr,tl])
-            let src = if best.reference == 1 { last } else { golden }
-            for i in 0u64..3 {
-                let offset = if i == 0 { 0u64 } else { (3+i)*64 }
-                player.vp8_motion(src,pos,i,best.mv,mut outputs[j].pixels[offset..])
+        let zero = player.VpMotion {}
+        for r in 0u64..band_rows {
+            let row = start_row+r
+            let row_base = r*tile_w
+            for j in 0u64..tile_w {
+                let col = col0+j
+                let pos = player.VpPos { x:col,y:row,w,h }
+                let original = read_mb(v,data,col*16,row*16)
+                let seed = if r == 0 {
+                    if top[col].reference == 1 { top[col].mv[0] } else { zero }
+                } else {
+                    let up = outputs[(r-1)*tile_w+j].best
+                    if up.reference == 1 { up.mv } else { zero }
+                }
+                let left = if j > 0 && outputs[row_base+j-1].best.reference == 1 { outputs[row_base+j-1].best.mv } else { zero }
+                let tr = if r == 0 {
+                    if col+1 < w && top[col+1].reference == 1 { top[col+1].mv[0] } else { zero }
+                } else if j+1 < tile_w && outputs[(r-1)*tile_w+j+1].best.reference == 1 {
+                    outputs[(r-1)*tile_w+j+1].best.mv
+                } else { zero }
+                let tl = if r == 0 {
+                    if col > 0 && top[col-1].reference == 1 { top[col-1].mv[0] } else { zero }
+                } else if j > 0 && outputs[(r-1)*tile_w+j-1].best.reference == 1 {
+                    outputs[(r-1)*tile_w+j-1].best.mv
+                } else { zero }
+                let best = vp_match(original,last,golden,pos,lambda,seed,[left,tr,tl])
+                let src = if best.reference == 1 { last } else { golden }
+                let idx = row_base+j
+                for i in 0u64..3 {
+                    let offset = if i == 0 { 0u64 } else { (3+i)*64 }
+                    player.vp8_motion(src,pos,i,best.mv,mut outputs[idx].pixels[offset..])
+                }
+                let pred = [0i16;384]
+                for i in 0u64..24 {
+                    let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(outputs[idx].pixels,i*16))
+                    std.simd.i16x16.store_slice(vec,mut pred,i*16)
+                }
+                let tokens = VpTokens {}
+                for plane in 0u64..3 {
+                    vp_code_plane(original,pred,mut outputs[idx].pixels,local,plane,steps,mut tokens,true)
+                }
+                outputs[idx].tokens = move tokens
+                outputs[idx].best = best
             }
-            let pred = [0i16;384]
-            for i in 0u64..24 {
-                let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(outputs[j].pixels,i*16))
-                std.simd.i16x16.store_slice(vec,mut pred,i*16)
-            }
-            let tokens = VpTokens {}
-            for plane in 0u64..3 {
-                vp_code_plane(original,pred,mut outputs[j].pixels,local,plane,steps,mut tokens,true)
-            }
-            outputs[j].tokens = move tokens
-            outputs[j].best = best
         }
     })
 }
