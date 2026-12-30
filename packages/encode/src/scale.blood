@@ -420,8 +420,7 @@ priv fn scale_yuv(mut s: Scaler, src: player.Yuv, w: u64, h: u64, pad: bool, wor
     matrix420(mut s.output,w,h,src.matrix,src.full,bt601)
 }
 
-pub fn Scaler.frame_from(mut s: Scaler, mut source: Source, mut frame: player.Frame, video: Video, threads: u64,
-    cancelled: () -> bool, bt601: bool = false) -> [u8] from { s } needs { std.tasks.Tasks } fails { player.Error } {
+priv fn prepare_output(mut s: Scaler, frame: player.Frame, video: Video, cancelled: () -> bool) -> bool fails { player.Error } {
     if !video.valid() || frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
         frame.width*frame.height > 33554432 || frame.depth < 8 || frame.depth > 16 || cancelled() { fail .Limit }
     let w = video.width
@@ -429,25 +428,25 @@ pub fn Scaler.frame_from(mut s: Scaler, mut source: Source, mut frame: player.Fr
     let len = w*h
     let pad = !video.main && w >= frame.width && w-frame.width <= 1 && h >= frame.height && h-frame.height <= 1
     s.output.resize_u8(len+len/2,0)
-    let workers = parallelism(threads)
-    if source.with_frame_yuv(frame,|src| {
-        try scale_yuv(mut s,src,w,h,pad,workers,cancelled,bt601)
-    })? {
+    pad
+}
+
+pub fn Scaler.frame_from(mut s: Scaler, mut source: Source, mut frame: player.Frame, video: Video, threads: u64,
+    cancelled: () -> bool, bt601: bool = false) -> [u8] from { s } needs { std.tasks.Tasks } fails { player.Error } {
+    if source.playback.yuv(frame)? is .Some(src) && src.transfer != 16 && src.transfer != 18 {
+        let pad = prepare_output(mut s,frame,video,cancelled)?
+        scale_yuv(mut s,src,video.width,video.height,pad,parallelism(threads),cancelled,bt601)?
         return s.output.view_of()
     }
-    source.materialize(mut frame)?
+    source.playback.materialize(mut frame)?
     s.frame(mut frame,video,threads,cancelled,bt601)?
 }
 
 pub fn Scaler.frame(mut s: Scaler, mut frame: player.Frame, video: Video, threads: u64, cancelled: () -> bool, bt601: bool = false)
     -> [u8] needs { std.tasks.Tasks } fails { player.Error } {
-    if !video.valid() || frame.width == 0 || frame.height == 0 || frame.width > 32768 || frame.height > 32768 ||
-        frame.width*frame.height > 33554432 || frame.depth < 8 || frame.depth > 16 || cancelled() { fail .Limit }
+    let pad = prepare_output(mut s,frame,video,cancelled)?
     let w = video.width
     let h = video.height
-    let len = w*h
-    let pad = !video.main && w >= frame.width && w-frame.width <= 1 && h >= frame.height && h-frame.height <= 1
-    s.output.resize_u8(len+len/2,0)
     let workers = parallelism(threads)
     if frame.yuv() is .Some(src) && src.transfer != 16 && src.transfer != 18 {
         scale_yuv(mut s,src,w,h,pad,workers,cancelled,bt601)?
@@ -470,14 +469,20 @@ pub fn Scaler.pixels(s: Scaler) -> [u8] { s.output.view_of() }
 test "bicubic rows match scalar taps at both edges, on short rows and across vector tails" {
     let data = [0u8;1056]
     for i in 0u64..data.len() { data[i] = ((i*113+i*i*31)%256).to_u8() }
-    for width in [1u64,13,64,82,83,90] {
+    let wide = [0i16;1056]
+    for i in 0u64..data.len() { wide[i] = data[i].to_i16() }
+    for width in [1u64,12,13,15,18,24,27,64,82,83,90,93] {
         let p = player.YuvPlane { width,height:11,stride:96,offset:3 }
         let src = player.Yuv { bytes:data,wide:[],planes:[p;3],depth:8,full:false,matrix:1,transfer:1 }
-        for w in [3u64,17,32,41,42,60,99] {
+        let padded = player.Yuv { bytes:[],wide,planes:[p;3],depth:8,full:false,matrix:1,transfer:1 }
+        for w in [3u64,8,10,12,16,17,18,32,41,42,60,62,99] {
             let t = Planes {}
             prepare_axes(mut t,p,w,7)
             let out = Vec.filled(w*7,0u8)
             scale_rows(src,p,t,0,mut out)
+            let other = Vec.filled(w*7,0u8)
+            scale_rows(padded,p,t,0,mut other)
+            assert out.view_of() == other.view_of()
             for y in 0u64..7 {
                 let fy = t.y[y]
                 for x in 0u64..w {
@@ -495,8 +500,6 @@ test "bicubic rows match scalar taps at both edges, on short rows and across vec
         }
     }
     let rows = player.YuvPlane { width:83,height:10,stride:96,offset:3 }
-    let wide = [0i16;1056]
-    for i in 0u64..data.len() { wide[i] = data[i].to_i16() }
     let src8 = player.Yuv { bytes:[],wide,planes:[rows;3],depth:8,full:false,matrix:1,transfer:1 }
     for filter in axis(10,5,64) {
         let line = [0i16;83]

@@ -102,7 +102,7 @@ priv fn mutated_conversion(input: [u8], i: u64) -> u64 needs { std.tasks.Tasks }
     let choice = player.Selection { seconds:at,video:i%3 != 1,audio:if i%3 == 2 { 0 } else { 1 } }
     let polls = 0u64
     let src = encode.Source.open(input.len(),choice,|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
-        || { polls += 1; polls > 4096 },at+4.0)?
+        || { polls += 1; polls > 4096 },at+4.0,0.0,true)?
     let .Some(chunk) = src.next(|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
         || { polls += 1; polls > 4096 })? else { return 0 }
     let item = move chunk
@@ -110,7 +110,7 @@ priv fn mutated_conversion(input: [u8], i: u64) -> u64 needs { std.tasks.Tasks }
     if item.frame.width > 0 {
         let v = encode.Video { width:128,height:72,main:i%3 == 0 }
         let scaler = encode.Scaler.new()
-        let yuv = scaler.frame(mut item.frame,v,1,|| false,i&1 != 0)?
+        let yuv = scaler.frame_from(mut src,mut item.frame,v,1,|| false,i&1 != 0)?
         if i&1 == 0 {
             let avc = encode.H264.new(v,1)?
             bytes += avc.picture(yuv,|| false)?.len()

@@ -57,7 +57,7 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
         if last.width != 0 { src.recycle(mut last) }
         last = move item.frame
         if time >= start { pts = if time >= end || stub { start } else { time }; break }
-        src.materialize(mut last)?
+        src.playback.materialize(mut last)?
     }
     if last.width == 0 { fail .Video }
     let video = video_format(last,src.fps,height,bitrate)?

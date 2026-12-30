@@ -68,7 +68,7 @@ priv enum AudioDecoder {
     Mpeg { decoder: Mp3 }
 }
 
-priv fn open_video(t: Track, deferred: bool) -> VideoDecoder needs { std.tasks.Tasks } fails { Error } {
+priv fn open_video(t: Track, deferred: bool, workers: u64 = 0) -> VideoDecoder needs { std.tasks.Tasks } fails { Error } {
     let colors = ColorOutput { container: t.signal, deferred }
     match t.codec {
         "fsv1" => .Screen { previous: Frame {} }
@@ -76,6 +76,7 @@ priv fn open_video(t: Track, deferred: bool) -> VideoDecoder needs { std.tasks.T
         "jpeg" | "mjpa" | "MJPG" => .MotionJpeg { colors: move colors }
         "avc1" | "avc3" => {
             let decoder = Avc.new(t.config)?
+            decoder.max_workers = workers
             decoder.colors = move colors
             .H264 { decoder: move decoder }
         }
@@ -291,6 +292,7 @@ pub struct Playback {
     priv movie: Movie
     priv deferred: bool = false
     priv borrow_references: bool = false
+    priv workers: u64 = 0
     priv video: u64 = NO_TRACK
     priv audio: u64 = NO_TRACK
     priv subtitle: u64 = NO_TRACK
@@ -339,23 +341,11 @@ pub fn Playback.open(move movie: Movie, target: Selection) -> Playback needs { s
 }
 
 // The recipient must pass each picture through VideoRenderer before presenting it.
-pub fn Playback.open_deferred(move movie: Movie, target: Selection) -> Playback needs { std.tasks.Tasks } fails { Error } {
-    let p = Playback { movie: move movie, deferred: true }
+pub fn Playback.open_deferred(move movie: Movie, target: Selection, borrow_references: bool = false, workers: u64 = 0)
+    -> Playback needs { std.tasks.Tasks } fails { Error } {
+    let p = Playback { movie: move movie, deferred: true, borrow_references, workers }
     p.seek(target)?
     p
-}
-
-// Keep reference pixels in the decoder until the caller consumes them or calls materialize.
-pub fn Playback.borrow_references(mut p: Playback) {
-    p.borrow_references = true
-}
-
-pub fn Playback.set_workers(mut p: Playback, limit: u64) {
-    if p.v is .H264 { .. } {
-        let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { return }
-        decoder.max_workers = limit
-        p.v = .H264 { decoder: move decoder }
-    }
 }
 
 pub fn Playback.materialize(mut p: Playback, mut frame: Frame) needs { std.tasks.Tasks } fails { Error } {
@@ -364,7 +354,7 @@ pub fn Playback.materialize(mut p: Playback, mut frame: Frame) needs { std.tasks
     if frame.source.pending_samples != 0 {
         frame.source.samples = snapshot_samples(mut p.v,ref)?
         frame.source.pending_samples = 0
-    } else { frame.source.bytes = snapshot_anchor(p.v,ref)? }
+    } else { frame.source.bytes = anchor_pixels(p.v,ref)?.to_vec() }
     frame.source.reference = 0
 }
 
@@ -462,7 +452,7 @@ priv fn video_rate(t: Track) -> f64 {
 
 pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks } fails { Error } {
     let movie = std.mem.replace(mut p.movie,Movie { size: 0 })
-    p = Playback { movie: move movie, deferred: p.deferred }
+    p = Playback { movie: move movie, deferred: p.deferred, borrow_references: p.borrow_references, workers: p.workers }
     p.duration = p.movie.duration
     if !target.seconds.is_finite() { fail .Malformed }
     let time = std.num.clamp(target.seconds,0.0,p.duration)
@@ -471,7 +461,7 @@ pub fn Playback.seek(mut p: Playback, target: Selection) needs { std.tasks.Tasks
     if p.video != NO_TRACK {
         let track = p.movie.tracks[p.video]
         let overlay = p.subtitle != NO_TRACK && bitmap_codec(p.movie.tracks[p.subtitle].codec)
-        p.v = open_video(track,p.deferred && !overlay && !remap_pixels(track.layout))?
+        p.v = open_video(track,p.deferred && !overlay && !remap_pixels(track.layout),p.workers)?
         p.video_codec = track.codec.clone()
         p.frame_rate = video_rate(track)
         p.display = track.frame_at(time)
@@ -607,7 +597,8 @@ priv fn copy_reference(samples: [i16], move dst: Vec<i16> = []) -> Vec<i16> need
 }
 
 priv fn snapshot_samples(mut v: VideoDecoder, ref: u64) -> Vec<i16> needs { std.tasks.Tasks } fails { Error } {
-    if v is .Vp9Video { .. } {
+    if v is .Vp9Video { decoder: vp } {
+        if ref > vp.pictures.len() { fail .Video }
         let .Vp9Video { decoder } = std.mem.replace(mut v,.Off) else { fail .Video }
         let dst = n9_snapshot(decoder.pictures[ref-1],mut decoder.pool_yuv)
         v = .Vp9Video { decoder: move decoder }
@@ -641,18 +632,18 @@ priv fn snapshot_samples(mut v: VideoDecoder, ref: u64) -> Vec<i16> needs { std.
         if move found is .Some(samples) { return move samples }
         fail .Video
     }
-    match v {
-        .Av1Video { decoder } => copy_reference(decoder.pictures[ref-1].pixels)
-        _ => fail .Video
-    }
+    copy_reference(reference_samples(v,ref)?)
 }
 
-priv fn snapshot_anchor(v: VideoDecoder, age: u64) -> Vec<u8> fails { Error } {
+priv fn anchor_pixels(v: VideoDecoder, age: u64) -> [u8] from { v } fails { Error } {
     match v {
-        .MpegVideo { decoder } => if age == 2 { decoder.future.clone() } else { decoder.past.clone() }
-        .TheoraVideo { decoder } => decoder.previous.clone()
-        .Vp8Video { decoder } => decoder.pictures[age-1].clone()
-        .Visual { decoder } => if age == 2 { decoder.latest.yuv.clone() } else { decoder.prior.yuv.clone() }
+        .MpegVideo { decoder } => if age == 2 { decoder.future.view_of() } else { decoder.past.view_of() }
+        .TheoraVideo { decoder } => decoder.previous.view_of()
+        .Vp8Video { decoder } => {
+            if age == 0 || age > decoder.pictures.len() { fail .Video }
+            decoder.pictures[age-1].view_of()
+        }
+        .Visual { decoder } => if age == 2 { decoder.latest.yuv.view_of() } else { decoder.prior.yuv.view_of() }
         _ => fail .Video
     }
 }
@@ -682,13 +673,7 @@ priv fn prepare_chunk(mut p: Playback, cached: Sample -> bool) -> bool needs { s
                         cached(t.samples[p.next_v]) { return false }
                     let chosen = p.queued.swap_remove(i) ?? { fail .Video }
                     p.queued_bytes -= frame_storage(chosen.frame)
-                    if !p.borrow_references && ref != 0 {
-                        if chosen.frame.source.pending_samples != 0 {
-                            chosen.frame.source.samples = snapshot_samples(mut p.v,ref)?
-                            chosen.frame.source.pending_samples = 0
-                        } else { chosen.frame.source.bytes = snapshot_anchor(p.v,ref)? }
-                        chosen.frame.source.reference = 0
-                    }
+                    if !p.borrow_references && ref != 0 { p.materialize(mut chosen.frame)? }
                     p.presented = true
                     p.output.frame = move chosen.frame
                     p.output.picture_time = std.num.max(0.0,t.samples[wanted].pts)
@@ -737,8 +722,7 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
             let extend = (n < AVC_AHEAD && p.packets[n-1].plan is .Avc { .. }) ||
                 (n < VP8_AHEAD && p.packets[n-1].plan is .Vp8 { .. }) ||
                 (n == 1 && p.v is .Av1Video { .. }) || (n < VP9_AHEAD && p.v is .Vp9Video { .. })
-            let want = if extend { video_batch(p.v,samples,p.next_v,cached) } else { 0u64 }
-            if want > n {
+            if extend && video_batch(p.v,samples,p.next_v,cached) > n {
                 p.collecting = 1
                 p.waiting = p.video
                 return .Read { sample: samples[p.next_v+n] }
@@ -788,12 +772,11 @@ priv const VP9_AHEAD: u64 = 5
 
 priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.tasks.Tasks } fails { Error } {
     let avc_config: Option<AvcConfig> = .None
-    let avc_limit = 0u64
+    let workers = p.workers
     let tail = p.packets.len()-1
     if packet.plan is .Avc { .. } {
         let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
         avc_config = .Some(decoder.config)
-        avc_limit = decoder.max_workers
         avc_attach_scratches(mut decoder,mut p.packets)
         p.v = .H264 { decoder: move decoder }
     } else if p.packets[tail].plan is .Vp8 { work, .. } && work.jobs.is_empty() {
@@ -809,7 +792,7 @@ priv fn submit_parallel(mut p: Playback, move packet: VideoPacket) needs { std.t
         let parse = fork {
             let packets = pending.recv() ?? []
             if avc_config is .Some(config) {
-                let avc = Avc { config, max_workers: avc_limit, refs: [Picture { yuv: [] }] }
+                let avc = Avc { config, max_workers: workers, refs: [Picture { yuv: [] }] }
                 avc_fill_work(avc,mut packets)
             } else { vp_fill_packets(mut packets) }
             packets

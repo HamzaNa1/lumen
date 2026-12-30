@@ -44,98 +44,41 @@ pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
     yuv_from_slices(frame,frame.source.bytes.view_of(),frame.source.samples.view_of())
 }
 
-// Borrow reference storage directly from the decoder for one synchronous consumer without copying.
-pub fn Playback.with_frame_yuv(mut p: Playback, frame: Frame, use_yuv: (Yuv) -> Result<(),Error>)
-    -> bool fails { Error } {
-    let ref = frame.source.reference
-    if ref == 0 {
-        let .Some(yuv) = frame.yuv() else { return false }
-        if yuv.transfer == 16 || yuv.transfer == 18 { return false }
-        use_yuv(yuv)?
-        return true
-    }
-    let decoder_slot = std.mem.replace(mut p.v,.Off)
-    let ok = false
-    let err: Option<Error> = .None
-    if frame.source.pending_samples != 0 {
-        match move decoder_slot {
-            .H264 { decoder } => {
-                for pic in decoder.refs {
-                    if pic.display_id == ref {
-                        if yuv_from_slices(frame,[],pic.yuv.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                            ok = true
-                            if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                        }
-                        break
-                    }
-                }
-                p.v = .H264 { decoder: move decoder }
+priv fn reference_samples(v: VideoDecoder, ref: u64) -> [i16] fails { Error } {
+    match v {
+        .H264 { decoder } => {
+            for pic in decoder.refs {
+                if pic.display_id == ref { return pic.yuv.view_of() }
             }
-            .H265 { decoder } => {
-                for pic in decoder.dpb {
-                    if pic.display_id == ref {
-                        if yuv_from_slices(frame,[],pic.yuv.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                            ok = true
-                            if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                        }
-                        break
-                    }
-                }
-                p.v = .H265 { decoder: move decoder }
-            }
-            .Vp9Video { decoder } => {
-                if yuv_from_slices(frame,[],decoder.pictures[ref-1].pixels.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .Vp9Video { decoder: move decoder }
-            }
-            .Av1Video { decoder } => {
-                if yuv_from_slices(frame,[],decoder.pictures[ref-1].pixels.view_of()) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .Av1Video { decoder: move decoder }
-            }
-            other => { p.v = move other }
+            fail .Video
         }
-    } else {
-        match move decoder_slot {
-            .MpegVideo { decoder } => {
-                let bytes = if ref == 2 { decoder.future.view_of() } else { decoder.past.view_of() }
-                if yuv_from_slices(frame,bytes,[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .MpegVideo { decoder: move decoder }
+        .H265 { decoder } => {
+            for pic in decoder.dpb {
+                if pic.display_id == ref { return pic.yuv.view_of() }
             }
-            .TheoraVideo { decoder } => {
-                if yuv_from_slices(frame,decoder.previous.view_of(),[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .TheoraVideo { decoder: move decoder }
-            }
-            .Vp8Video { decoder } => {
-                if yuv_from_slices(frame,decoder.pictures[ref-1].view_of(),[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .Vp8Video { decoder: move decoder }
-            }
-            .Visual { decoder } => {
-                let bytes = if ref == 2 { decoder.latest.yuv.view_of() } else { decoder.prior.yuv.view_of() }
-                if yuv_from_slices(frame,bytes,[]) is .Some(yuv) && yuv.transfer != 16 && yuv.transfer != 18 {
-                    ok = true
-                    if use_yuv(yuv) is .Err(e) { err = .Some(e) }
-                }
-                p.v = .Visual { decoder: move decoder }
-            }
-            other => { p.v = move other }
+            fail .Video
         }
+        .Vp9Video { decoder } => {
+            if ref > decoder.pictures.len() { fail .Video }
+            decoder.pictures[ref-1].pixels.view_of()
+        }
+        .Av1Video { decoder } => {
+            if ref > decoder.pictures.len() { fail .Video }
+            decoder.pictures[ref-1].pixels.view_of()
+        }
+        _ => fail .Video
     }
-    if err is .Some(e) { fail e }
-    ok
+}
+
+// A reference frame borrows pixels until the next decode. Materialize it before retaining it.
+pub fn Playback.yuv(p: Playback, frame: Frame) -> Option<Yuv> from { p, frame } fails { Error } {
+    let source = frame.source
+    let ref = source.reference
+    if ref == 0 { return frame.yuv() }
+    if source.pending_samples != 0 {
+        return yuv_from_slices(frame,source.bytes.view_of(),reference_samples(p.v,ref)?)
+    }
+    yuv_from_slices(frame,anchor_pixels(p.v,ref)?,source.samples.view_of())
 }
 
 pub fn Frame.take_video_buffer(mut frame: Frame) -> VideoBuffer {

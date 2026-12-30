@@ -9,13 +9,6 @@ pub struct Source {
     video: bool
 }
 
-priv fn decode_workers(threads: u64) -> u64 needs { std.tasks.Tasks } {
-    let available = std.num.clamp(std.tasks.Tasks.width(),1u64,32u64)
-    if threads == 0 { std.num.min(available,8u64) }
-    else if threads == 1 { 1u64 }
-    else { std.num.min(available,std.num.max(threads,4u64)) }
-}
-
 pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
     cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0, borrow: bool = false, threads: u64 = 0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
@@ -31,11 +24,10 @@ pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> st
 
 priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false, threads: u64 = 0)
     -> Source needs { std.tasks.Tasks } fails { player.Error } {
-    let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection)? }
+    let workers = if threads > 1 { std.num.clamp(threads,4u64,32u64) } else { threads }
+    let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection,borrow,workers)? }
         else { player.Playback.packets(move movie) }
     if !playback.warning.is_empty() { fail .Unsupported }
-    if borrow { playback.borrow_references() }
-    playback.set_workers(decode_workers(threads))
     Source { reader, duration:playback.duration, fps:playback.frame_rate,
         video:!playback.video_codec.is_empty(),audio:!playback.audio_codec.is_empty(),playback }
 }
@@ -60,16 +52,6 @@ pub fn Source.next(mut src: Source, load: (u64,u64) -> std.bytes.Bytes, cancelle
             .Present { chunk } => return .Some(move chunk)
         }
     }
-}
-
-pub fn Source.with_frame_yuv(mut src: Source, frame: player.Frame,
-    use_yuv: (player.Yuv) -> Result<(),player.Error>)
-    -> bool needs { std.tasks.Tasks } fails { player.Error } {
-    src.playback.with_frame_yuv(frame,use_yuv)?
-}
-
-pub fn Source.materialize(mut src: Source, mut frame: player.Frame) needs { std.tasks.Tasks } fails { player.Error } {
-    src.playback.materialize(mut frame)?
 }
 
 pub fn Source.recycle(mut src: Source, mut frame: player.Frame) {
@@ -103,5 +85,35 @@ test "seeking the video track preserves YUV and the timestamp grid without decod
         let info = audio.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
         assert info is .Some(c) && c.start == 0.25 && c.audio.frames() > 0 && c.frame.width == 0
         assert (try audio.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
+    }
+}
+
+test "scaling a borrowed reference matches an owned snapshot through frame reordering and retirement" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let v = Video { width:80,height:48,main:true }
+        let direct = Scaler.new()
+        let owned = Scaler.new()
+        let borrowed = false
+        for name in ["motion.mp4","motion-hevc.mp4","motion-vp9.webm","motion-av1.mp4",
+            "motion.webm","motion.m2v","motion.m4v","motion.ogv"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let select = player.Selection { audio:0 }
+            let source = Source.open(data.len(),select,|at,n| {
+                std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+            },|| false,0.0,0.0,true)?
+            let count = 0u64
+            while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                let item = move chunk
+                if item.frame.width == 0 { continue }
+                if item.frame.yuv().is_none() && item.frame.rgba().is_empty() { borrowed = true }
+                let actual = direct.frame_from(mut source,mut item.frame,v,2,|| false)?.to_vec()
+                source.playback.materialize(mut item.frame)?
+                assert actual.view_of() == owned.frame(mut item.frame,v,2,|| false)?
+                source.recycle(mut item.frame)
+                count += 1
+            }
+            assert count > 0
+        }
+        assert borrowed
     }
 }
