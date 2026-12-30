@@ -152,7 +152,7 @@ priv fn mutated_remux(input: [u8]) -> u64 needs { std.tasks.Tasks } fails { play
             }
             .More => continue,
             .End => return total,
-            .Device => fail .Unsupported,
+            .Device | .DeviceBatch => fail .Unsupported,
         }
     }
     fail .Limit

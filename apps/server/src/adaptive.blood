@@ -84,6 +84,43 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
     let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
         threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
         ?? { fail service_unavailable("Cannot read this video track") }
+    if settings.encoder == "vaapi" {
+        let jobs = std.sync.Channel.new<VaapiJob>(4)
+        let free = std.sync.Channel.new<Vec<u8>>(4)
+        defer {
+            std.sync.Channel.close(jobs)
+            std.sync.Channel.release(move jobs)
+            std.sync.Channel.close(free)
+            std.sync.Channel.release(move free)
+        }
+        for _ in 0u64..4 { let _ = free.send([]) }
+        let failed = std.sync.Atomic.new(0u64)
+        let format = piece.video
+        let (done,produced) = scope {
+            let task = fork { run_vaapi_segment(format,gpu,jobs,free,failed) }
+            let status: Result<(),wire.Error> = try {
+                loop {
+                    if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+                    if failed.load(.Acquire) != 0 { break }
+                    let repeated = piece.repeated
+                    let pixels = if repeated { [] } else {
+                        let spare = free.recv() ?? []
+                        piece.take_pixels(move spare)
+                    }
+                    let job = VaapiJob { pixels:move pixels,pts:piece.pts,key:piece.index == 0,repeated }
+                    if jobs.send(move job).is_err() { break }
+                    let more = piece.advance(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+                        ?? { fail service_unavailable("Cannot decode this video track") }
+                    if !more { break }
+                }
+            }
+            std.sync.Channel.close(jobs)
+            (std.tasks.Task.join_ok(move task),move status)
+        }
+        if move done.error is .Some(e) { fail e }
+        let _ = produced?
+        return encode.Transport.finish(move done.mux) ?? { fail service_unavailable("Empty video piece") }
+    }
     let device: Option<DeviceEncoder> = .None
     defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
     let mux = encode.Transport.video()

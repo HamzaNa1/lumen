@@ -24,6 +24,7 @@ pub struct VideoSegment {
     video: Video
     pts: u64 = 0
     index: u64 = 0
+    repeated: bool = false
     priv src: Source
     priv scale: Scaler = Scaler {}
     priv end: u64
@@ -69,6 +70,10 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
 
 pub fn VideoSegment.pixels(part: VideoSegment) -> [u8] { part.scale.pixels() }
 
+pub fn VideoSegment.take_pixels(mut part: VideoSegment, move spare: Vec<u8>) -> Vec<u8> {
+    std.mem.replace(mut part.scale.output,move spare)
+}
+
 priv fn read_picture(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     -> bool needs { std.tasks.Tasks } fails { player.Error } {
     if part.stub { return false }
@@ -84,6 +89,7 @@ priv fn read_picture(mut part: VideoSegment, load: (u64,u64) -> std.bytes.Bytes,
         part.src.recycle(mut item.frame)
         part.index += 1
         part.pts = pts
+        part.repeated = false
         return true
     }
     false
@@ -96,6 +102,7 @@ priv fn repeat_picture(mut part: VideoSegment) -> bool {
     if next+90 >= part.end { return false }
     part.pts = next
     part.index += 1
+    part.repeated = true
     true
 }
 

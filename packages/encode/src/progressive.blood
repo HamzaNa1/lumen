@@ -12,10 +12,11 @@ pub struct Conversion {
     start: f64 = 0.0
     index: u64 = 0
     threads: u64 = 0
+    device_batch: bool = false
 }
 
 pub enum Output {
-    More, Device, Chunk { bytes: std.bytes.Bytes }, End
+    More, Device, DeviceBatch, Chunk { bytes: std.bytes.Bytes }, End
 }
 
 pub struct Progressive {
@@ -31,6 +32,8 @@ pub struct Progressive {
     priv scale: Scaler = Scaler {}
     priv encoder: PictureEncoder = .Empty
     priv pictures: Pictures = Pictures {}
+    priv batch_pts: Vec<u64> = []
+    priv batch_fragment: Option<Fragment> = .None
     priv frame: u64 = 0
     priv time: f64 = 0.0
     priv last_flush: f64 = 0.0
@@ -75,6 +78,37 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
 }
 
 pub fn Progressive.pixels(p: Progressive) -> [u8] { p.scale.pixels() }
+
+pub fn Progressive.take_device_batch(mut p: Progressive) -> Vec<Vec<u8>> {
+    let group = std.mem.replace(mut p.pictures.ready,[])
+    let out: Vec<Vec<u8>> = Vec.with_capacity(group.len())
+    p.batch_pts.clear()
+    for frame in move group {
+        p.batch_pts.push(frame.pts)
+        out.push(move frame.pixels)
+    }
+    p.batch_fragment = close_fragment(mut p,p.batch_pts.len())
+    out
+}
+
+pub fn Progressive.prepare_batch(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    if p.batch_pts.is_empty() || cancelled() { fail .Video }
+    read_progressive_group(mut p,p.batch_pts.len(),load,cancelled)?
+}
+
+pub fn Progressive.accept_device_batch(mut p: Progressive, packets: [std.bytes.Bytes], move pixels: Vec<Vec<u8>>)
+    -> Option<std.bytes.Bytes> fails { player.Error } {
+    let pts = std.mem.replace(mut p.batch_pts,[])
+    let closed = std.mem.replace(mut p.batch_fragment,.None)
+    for buf in move pixels { p.pictures.spare.push(move buf) }
+    if packets.len() != pts.len() || pts.is_empty() { fail .Video }
+    for i in 0u64..pts.len() { write_picture(mut p,packets[i].view_of(),pts[i])? }
+    if move closed is .Some(fragment) {
+        if flush_progressive(mut p,fragment)? is .Chunk { bytes } { return .Some(move bytes) }
+    }
+    .None
+}
 
 pub fn Progressive.prepare_next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     needs { std.tasks.Tasks } fails { player.Error } {
@@ -138,7 +172,14 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     let _ = p.scale.frame_from(mut p.src,mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
     p.src.recycle(mut item.frame)
     p.pts = pts
-    if p.settings.video == .Device { p.prepared = true; return }
+    if p.settings.video == .Device {
+        if p.frame > 0 && p.settings.device_batch {
+            stage_picture(mut p.pictures,mut p.scale.output,pts)
+        } else {
+            p.prepared = true
+        }
+        return
+    }
     if p.frame > 0 && pipeline(p.format,p.settings.threads) {
         stage_picture(mut p.pictures,mut p.scale.output,pts)
         return
@@ -228,10 +269,11 @@ priv fn read_progressive_group(mut p: Progressive, pending: u64, load: (u64,u64)
 
 pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
     -> Output needs { std.tasks.Tasks } fails { player.Error } {
-    if p.submitted is .Some(_) || cancelled() { fail .Limit }
+    if p.submitted is .Some(_) || !p.batch_pts.is_empty() || cancelled() { fail .Limit }
     if p.prepared { return submit_picture(mut p) }
     if p.sequence == 0 && (!p.src.video || p.frame > 0) { return initialization(mut p)? }
     if !p.pictures.ready.is_empty() {
+        if p.settings.video == .Device { return .DeviceBatch }
         let group = std.mem.replace(mut p.pictures.ready,[])
         let encoder = std.mem.replace(mut p.encoder,.Empty)
         let closed = close_fragment(mut p,group.len())

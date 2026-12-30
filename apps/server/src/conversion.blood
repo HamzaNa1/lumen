@@ -146,7 +146,27 @@ priv fn conversion_options(p: Conversion, settings: wire.Transcoding) -> encode.
     }
     let audio: encode.SoundCodec = match p.audio { "copy" => .Copy, "opus" => .Opus, _ => .Aac }
     encode.Conversion { video,audio,
-        index:p.index.to_u64(),start:p.start,threads:settings.threads.to_u64() }
+        index:p.index.to_u64(),start:p.start,threads:settings.threads.to_u64(),
+        device_batch:video == .Device && settings.encoder == "vaapi" }
+}
+
+priv fn send_chunk(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str,
+    mut work: MediaWork, mut res: net.Response, bytes: [u8])
+    needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs,std.sys.Net,std.sys.Poll } fails { wire.Error } {
+    let first = !res.sent
+    if first { work.next_grant = 0 }
+    if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+    if first {
+        check_revision(media)?
+        res.sent = true
+        res.prepared = std.sys.Clock.now()
+        if !res.start_chunks(r) { fail unavailable() }
+    }
+    if !net.chunk(r.conn,bytes) { fail unavailable() }
+    work.deadline = std.sys.Clock.now()+60000000000
+    if first && cfg.encoder_port != 0 {
+        pause_worker(cfg.encoder_port,|| interrupted(mut work,r,cfg,conn,media,grant))?
+    }
 }
 
 priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media: Media, grant: str, gpu: str,
@@ -176,21 +196,25 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
                 let packet = receive_device(mut device)?
                 mux.accept(packet.view_of()) ?? { fail service_unavailable("Invalid hardware encoder output") }
             }
+            .DeviceBatch => {
+                let format = mux.format
+                let frames = mux.take_device_batch()
+                let (packets,returned,_) = encode_vaapi_batch<()>(mut device,format,gpu,move frames,|| {
+                    try {
+                        mux.prepare_batch(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+                            if work.revoked { fail wire.missing() }
+                            fail service_unavailable("Cannot convert the selected media tracks")
+                        }
+                    }
+                })?
+                let flushed = mux.accept_device_batch(packets.view_of(),move returned)
+                    ?? { fail service_unavailable("Invalid hardware encoder output") }
+                if move flushed is .Some(bytes) {
+                    send_chunk(r,conn,cfg,media,grant,mut work,mut res,bytes.view_of())?
+                }
+            }
             .Chunk { bytes } => {
-                let first = !res.sent
-                if first { work.next_grant = 0 }
-                if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
-                if first {
-                    check_revision(media)?
-                    res.sent = true
-                    res.prepared = std.sys.Clock.now()
-                    if !res.start_chunks(r) { fail unavailable() }
-                }
-                if !net.chunk(r.conn,bytes.view_of()) { fail unavailable() }
-                work.deadline = std.sys.Clock.now()+60000000000
-                if first && cfg.encoder_port != 0 {
-                    pause_worker(cfg.encoder_port,|| interrupted(mut work,r,cfg,conn,media,grant))?
-                }
+                send_chunk(r,conn,cfg,media,grant,mut work,mut res,bytes.view_of())?
             }
             .End => {
                 check_revision(media)?

@@ -33,6 +33,18 @@ priv fn convert_fixture(data: [u8], settings: Conversion, ahead: bool = true) ->
                 assert (try mux.accept(packet.view_of())).is_err()
                 device = .Some(move encoder)
             }
+            .DeviceBatch => {
+                let encoder = std.mem.replace(mut device,.None) ?? H264.new(mux.format,settings.threads)?
+                let frames = mux.take_device_batch()
+                let packets: Vec<std.bytes.Bytes> = Vec.with_capacity(frames.len())
+                for frame in frames { packets.push(encoder.picture(frame.view_of(),|| false)?) }
+                mux.prepare_batch(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+                if mux.accept_device_batch(packets.view_of(),move frames)? is .Some(bytes) {
+                    out.push_bytes(bytes.view_of())
+                    chunks += 1
+                }
+                device = .Some(move encoder)
+            }
         }
     }
     assert chunks >= 2
@@ -94,7 +106,11 @@ test "progressive MP4 retains B-frame composition, audio time bases and independ
         for (video,audio) in [(PictureCodec.Avc,SoundCodec.Aac),(.Vp8,.Opus),(.Device,.Aac)] {
             let settings = Conversion { video,audio,start:17.5,threads:2 }
             let result = convert_fixture(input,settings)?
-            if video == .Device { assert result.view_of() == convert_fixture(input,settings,false)?.view_of() }
+            if video == .Device {
+                assert result.view_of() == convert_fixture(input,settings,false)?.view_of()
+                let batched = Conversion { video,audio,start:17.5,threads:2,device_batch:true }
+                assert result.view_of() == convert_fixture(input,batched)?.view_of()
+            }
             let film = player.index(result.view_of())?
             let .Some(lane) = film.track_index(.Video,1) else { fail player.Error.Malformed }
             let frames = film.tracks[lane].samples

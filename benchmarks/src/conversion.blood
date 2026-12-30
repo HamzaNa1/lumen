@@ -26,7 +26,7 @@ priv fn measure_conversion(clip: str, mode: str, threads: u64)
             }
             .End => break,
             .More => continue,
-            .Device => fail wire.internal("Expected CPU conversion"),
+            .Device | .DeviceBatch => fail wire.internal("Expected CPU conversion"),
         }
     }
     result.total_ns = std.sys.Clock.now()-started
