@@ -16,7 +16,7 @@ pub fn vp8_small(pixels: [u8], pos: VpPos, block: u64, mut predictions: [i16;160
     }
     let edges = vp_edges(pixels,start+by*stride+bx,stride,pos.x*16+bx,pos.y*16+by,right,[])
     let dc = 4i64
-    for i in 1u64..5 { dc += edges.top[i]+edges.left[i] }
+    for i in 1u64..5 { dc += edges.top[i].to_i64()+edges.left[i].to_i64() }
     for mode in 0u64..10 {
         for y in 0u64..4 {
             for x in 0u64..4 { predictions[16*mode+4*y+x] = vp_intra_sample(edges,mode,x,y,dc>>3).to_i16() }

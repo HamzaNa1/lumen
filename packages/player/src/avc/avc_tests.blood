@@ -176,9 +176,13 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                     let start = if plane == 0 { 0u64 } else { area+(plane-1)*(area>>(x+y)) }
                     for row in 0u64..(t.height>>y) {
                         for col in 0u64..(t.width>>x) {
-                            let sample = pic.yuv[start+row*(stride>>x)+col]
-                            if bytes == 1 { image[pos] = sample.to_u8() }
-                            else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            let idx = start+row*(stride>>x)+col
+                            if !pic.bytes.is_empty() { image[pos] = pic.bytes[idx] }
+                            else {
+                                let sample = pic.yuv[idx]
+                                if bytes == 1 { image[pos] = sample.to_u8() }
+                                else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            }
                             pos += bytes
                         }
                     }
@@ -192,9 +196,14 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                 let rgb = RgbBuffer {}
                 for j in 0u64..t.samples.len() {
                     let chunk = present(mut player,data)?
-                    let samples = chunk.frame.source.samples.view_of()
-                    assert samples.len() == size
-                    for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    if !chunk.frame.source.bytes.is_empty() {
+                        assert chunk.frame.source.bytes.len() == size
+                        for i in 0u64..size { assert chunk.frame.source.bytes[i] == image[j*size+i] }
+                    } else {
+                        let samples = chunk.frame.source.samples.view_of()
+                        assert samples.len() == size
+                        for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    }
                     let buffer = std.mem.replace(mut rgb,RgbBuffer {})
                     let spent = renderer.render_reusing(mut chunk.frame,0,0,move buffer)
                     player.recycle_samples(move spent)
@@ -271,7 +280,7 @@ test "AVC plane prediction matches the wide path for gradients, clipping and chr
             for i in 0u64..=16 {
                 e.top[i] = if (i <= w/2) == (mask&1 != 0) { 0 } else { 255 }
                 e.left[i] = if (i <= h/2) == (mask&2 != 0) { 255 } else { 0 }
-                if mask >= 4 { e.top[i] = ((i*137+mask*19)&255).to_i64(); e.left[i] = ((i*71+mask*59)&255).to_i64() }
+                if mask >= 4 { e.top[i] = ((i*137+mask*19)&255).to_i16(); e.left[i] = ((i*71+mask*59)&255).to_i16() }
             }
             let scalar = [0i16;256]
             let lanes = [0i16;256]

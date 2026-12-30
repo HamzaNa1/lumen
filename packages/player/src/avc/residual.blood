@@ -55,15 +55,18 @@ priv fn block_pattern(mut c: Entropy, intra: bool, a: Mb, b: Mb) -> u8 fails { E
     if !c.cabac { return cbp_vlc(mut c.b,intra,chroma)? }
     let left = if a.valid { a.cbp } else { 15u8 }
     let top = if b.valid { b.cbp } else { 15u8 }
+    let w = cabac_window(c)
     let cbp = 0u8
     for i in 0u8..4 {
         let l = if i&1 == 0 { (left>>(i+1))&1 } else { (cbp>>(i-1))&1 }
         let t = if i < 2 { (top>>(i+2))&1 } else { (cbp>>(i-2))&1 }
-        cbp |= bin(mut c,76-l.to_u64()-2*t.to_u64())?.to_u8()<<i
+        cbp |= cabac_read(mut w,mut c,76-l.to_u64()-2*t.to_u64()).to_u8()<<i
     }
-    if chroma && bin(mut c,77+yes(left>=16)+2*yes(top>=16))? != 0 {
-        cbp += if bin(mut c,81+yes(left>=32)+2*yes(top>=32))? == 0 { 16 } else { 32 }
+    if chroma && cabac_read(mut w,mut c,77+yes(left>=16)+2*yes(top>=16)) != 0 {
+        cbp += if cabac_read(mut w,mut c,81+yes(left>=32)+2*yes(top>=32)) == 0 { 16 } else { 32 }
     }
+    cabac_commit(mut c,w)
+    if c.truncated { fail .Truncated }
     cbp
 }
 

@@ -385,6 +385,12 @@ pub fn Playback.recycle_samples(mut p: Playback, move buffer: VideoBuffer) {
                 decoder.spare = move buffer.bytes
                 p.v = .Visual { decoder: move decoder }
             }
+            .H264 { decoder } => {
+                if decoder.byte_pool.len() < 4 {
+                    decoder.byte_pool.push(VideoBuffer { bytes: move buffer.bytes, stride: buffer.stride, versions: move buffer.versions })
+                }
+                p.v = .H264 { decoder: move decoder }
+            }
             other => p.v = move other
         }
         return
@@ -567,6 +573,23 @@ priv fn release_anchor(mut queue: Vec<QueuedFrame>, mut retired: Vec<u8>) {
     }
 }
 
+priv fn release_bytes(mut queue: Vec<QueuedFrame>, reference: u64, mut pixels: Vec<u8>) {
+    if reference == 0 { return }
+    let last = queue.len()
+    for i in 0u64..queue.len() {
+        if queue[i].frame.source.reference != reference { continue }
+        if last < queue.len() {
+            queue[last].frame.source.bytes = pixels.clone()
+            queue[last].frame.source.reference = 0
+        }
+        last = i
+    }
+    if last < queue.len() {
+        queue[last].frame.source.bytes = std.mem.replace(mut pixels,[])
+        queue[last].frame.source.reference = 0
+    }
+}
+
 // Show-existing packets may put the same physical picture on the presentation timeline twice.
 priv fn release_samples(mut queue: Vec<QueuedFrame>, reference: u64, mut pixels: Vec<i16>) {
     if reference == 0 { return }
@@ -627,6 +650,12 @@ priv fn anchor_pixels(v: VideoDecoder, age: u64) -> [u8] from { v } fails { Erro
             decoder.pictures[age-1].view_of()
         }
         .Visual { decoder } => if age == 2 { decoder.latest.yuv.view_of() } else { decoder.prior.yuv.view_of() }
+        .H264 { decoder } => {
+            for pic in decoder.refs {
+                if pic.display_id == age && !pic.bytes.is_empty() { return pic.bytes.view_of() }
+            }
+            fail .Video
+        }
         _ => fail .Video
     }
 }
@@ -709,12 +738,20 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
                 }
                 if p.v is .H264 { decoder: dec } && p.packets[0].plan is .Avc { work } && work.bytes.is_empty() && dec.config.sps.refs > 1 && workers > 1 {
                     let room = if p.queued.len() < 16 { 16-p.queued.len() } else { 1u64 }
-                    let limit = std.num.min(n,std.num.min(workers,room))
+                    let max_refs = if workers <= 2 { 1u64 } else { 2u64 }
+                    let limit = std.num.min(n,std.num.min(if workers <= 2 { workers } else { std.num.max(workers+1,4u64) },room))
                     let run = 0u64
+                    let refs_seen = 0u64
                     while run < limit {
                         if p.packets[run].plan is .Avc { work: w2 } && w2.bytes.is_empty() {
+                            if run > 0 && w2.header.idr { break }
+                            let is_ref = w2.header.reference || w2.header.idr || w2.header.clear || !w2.header.forget.is_empty()
+                            if refs_seen == 1 && !is_ref { break }
                             run += 1
-                            if w2.header.reference || w2.header.idr || w2.header.clear || !w2.header.forget.is_empty() { break }
+                            if is_ref {
+                                refs_seen += 1
+                                if refs_seen == max_refs { break }
+                            }
                         } else { break }
                     }
                     if run >= 2 {

@@ -164,6 +164,7 @@ priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 {
     let lps = (packed&255).to_i64()
     let threshold = x.range-lps
     let bound = threshold<<48
+    let lps_off = x.offset-bound
     let rare = x.offset >= bound
     let lshift = ((packed>>8)&255).to_i64()
     let under = threshold < 256
@@ -172,13 +173,11 @@ priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 {
     let lrange = (packed>>32).to_i64()
     let bits = if rare { lshift } else { mshift }
     x.range = if rare { lrange } else { mrange }
-    x.offset -= if rare { bound } else { 0i64 }
+    x.offset = (if rare { lps_off } else { x.offset })<<bits
+    x.avail -= bits
     let mps_next = (packed>>16)&255
     let lps_next = (packed>>24)&255
-    let next = (if rare { lps_next } else { mps_next }).to_u8()
-    x.offset <<= bits
-    x.avail -= bits
-    next
+    (if rare { lps_next } else { mps_next }).to_u8()
 }
 
 @inline(always)
@@ -278,55 +277,103 @@ priv fn intra_type(mut c: Entropy, ctx: u64, inc: u64) -> i64 fails { Error } {
     if terminate(mut c)? { return 25 }
     let base = ctx + if ctx == 3 { 3u64 } else { 1u64 }
     let step = if ctx == 3 { 1u64 } else { 0u64 }
-    let code = 1 + 12*bin(mut c,base)?
-    if bin(mut c,base+1)? == 1 { code += 4 + 4*bin(mut c,base+1+step)? }
-    code + 2*bin(mut c,base+2+step)? + bin(mut c,base+2+step*2)?
+    let w = cabac_window(c)
+    let code = 1 + 12*cabac_read(mut w,mut c,base)
+    if cabac_read(mut w,mut c,base+1) == 1 { code += 4 + 4*cabac_read(mut w,mut c,base+1+step) }
+    code += 2*cabac_read(mut w,mut c,base+2+step) + cabac_read(mut w,mut c,base+2+step*2)
+    cabac_commit(mut c,w)
+    if c.truncated { fail .Truncated }
+    code
 }
 
 priv fn mb_type(mut c: Entropy, kind: i64, inc: u64) -> i64 fails { Error } {
     if !c.cabac { return ue(mut c.b)? }
     if kind == 2 { return intra_type(mut c,3,inc)? }
+    let w = cabac_window(c)
     if kind == 0 {
-        if bin(mut c,14)? == 1 { return 5 + intra_type(mut c,17,0)? }
-        if bin(mut c,15)? == 0 { return 3*bin(mut c,16)? }
-        return 2-bin(mut c,17)?
+        if cabac_read(mut w,mut c,14) == 1 {
+            cabac_commit(mut c,w)
+            if c.truncated { fail .Truncated }
+            return 5 + intra_type(mut c,17,0)?
+        }
+        let res = if cabac_read(mut w,mut c,15) == 0 { 3*cabac_read(mut w,mut c,16) }
+            else { 2-cabac_read(mut w,mut c,17) }
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return res
     }
-    if bin(mut c,27+inc)? == 0 { return 0 }
-    if bin(mut c,30)? == 0 { return 1+bin(mut c,32)? }
-    let prefix = bin(mut c,31)?
-    for _ in 0..3 { prefix = prefix*2 + bin(mut c,32)? }
-    if prefix < 8 { return prefix+3 }
-    if prefix == 13 { return 23 + intra_type(mut c,32,0)? }
-    if prefix == 14 { return 11 }
-    if prefix == 15 { return 22 }
-    2*prefix-4 + bin(mut c,32)?
+    if cabac_read(mut w,mut c,27+inc) == 0 {
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return 0
+    }
+    if cabac_read(mut w,mut c,30) == 0 {
+        let res = 1+cabac_read(mut w,mut c,32)
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return res
+    }
+    let prefix = cabac_read(mut w,mut c,31)
+    for _ in 0..3 { prefix = prefix*2 + cabac_read(mut w,mut c,32) }
+    if prefix == 13 {
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return 23 + intra_type(mut c,32,0)?
+    }
+    let res = if prefix < 8 { prefix+3 }
+        else if prefix == 14 { 11 }
+        else if prefix == 15 { 22 }
+        else { 2*prefix-4 + cabac_read(mut w,mut c,32) }
+    cabac_commit(mut c,w)
+    if c.truncated { fail .Truncated }
+    res
 }
 
 priv fn sub_type(mut c: Entropy, kind: i64) -> i64 fails { Error } {
     if !c.cabac { return ue(mut c.b)? }
-    if kind == 0 {
-        if bin(mut c,21)? == 1 { return 0 }
-        if bin(mut c,22)? == 0 { return 1 }
-        return 3-bin(mut c,23)?
+    let w = cabac_window(c)
+    let res = if kind == 0 {
+        if cabac_read(mut w,mut c,21) == 1 { 0i64 }
+        else if cabac_read(mut w,mut c,22) == 0 { 1i64 }
+        else { 3-cabac_read(mut w,mut c,23) }
+    } else if cabac_read(mut w,mut c,36) == 0 { 0i64 }
+    else if cabac_read(mut w,mut c,37) == 0 { 1+cabac_read(mut w,mut c,39) }
+    else {
+        let base = 3i64
+        if cabac_read(mut w,mut c,38) == 1 {
+            if cabac_read(mut w,mut c,39) == 1 {
+                let r = 11+cabac_read(mut w,mut c,39)
+                cabac_commit(mut c,w)
+                if c.truncated { fail .Truncated }
+                return r
+            }
+            base = 7
+        }
+        base + 2*cabac_read(mut w,mut c,39) + cabac_read(mut w,mut c,39)
     }
-    if bin(mut c,36)? == 0 { return 0 }
-    if bin(mut c,37)? == 0 { return 1+bin(mut c,39)? }
-    let base = 3i64
-    if bin(mut c,38)? == 1 {
-        if bin(mut c,39)? == 1 { return 11+bin(mut c,39)? }
-        base = 7
-    }
-    base + 2*bin(mut c,39)? + bin(mut c,39)?
+    cabac_commit(mut c,w)
+    if c.truncated { fail .Truncated }
+    res
 }
 
 priv fn qp_delta(mut c: Entropy, previous: bool) -> i64 fails { Error } {
     if !c.cabac { return se(mut c.b)? }
-    if bin(mut c,if previous { 61 } else { 60 })? == 0 { return 0 }
-    let value = 1i64
-    while bin(mut c,if value == 1 { 62 } else { 63 })? == 1 {
-        value += 1
-        if value > 88 { fail .Video }
+    let w = cabac_window(c)
+    if cabac_read(mut w,mut c,if previous { 61 } else { 60 }) == 0 {
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return 0
     }
+    let value = 1i64
+    while cabac_read(mut w,mut c,if value == 1 { 62 } else { 63 }) == 1 {
+        value += 1
+        if value > 88 {
+            cabac_commit(mut c,w)
+            fail .Video
+        }
+    }
+    cabac_commit(mut c,w)
+    if c.truncated { fail .Truncated }
     if value&1 == 1 { (value+1)>>1 } else { -(value>>1) }
 }
 
@@ -357,11 +404,20 @@ pub const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,98
 priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
     if !c.cabac { return se(mut c.b)? }
     let offset = if sum < 3 { 0u64 } else if sum <= 32 { 1u64 } else { 2u64 }
-    if bin(mut c,base+offset)? == 0 { return 0 }
+    let w = cabac_window(c)
+    if cabac_read(mut w,mut c,base+offset) == 0 {
+        cabac_commit(mut c,w)
+        if c.truncated { fail .Truncated }
+        return 0
+    }
     let n = 1i64
-    while n < 9 && bin(mut c,base+std.num.min(n.to_u64()+2,6))? == 1 { n += 1 }
-    if n == 9 { n += extension(mut c,3)? }
-    if bypass(mut c)? == 0 { n } else { -n }
+    while n < 9 && cabac_read(mut w,mut c,base+std.num.min(n.to_u64()+2,6)) == 1 { n += 1 }
+    if n == 9 { n += cabac_extension(mut w,mut c,3) }
+    let neg = cabac_bypass(mut w,mut c)
+    cabac_commit(mut c,w)
+    if c.invalid { fail .Video }
+    if c.truncated { fail .Truncated }
+    if neg { -n } else { n }
 }
 
 @inline(always)
@@ -458,13 +514,15 @@ priv fn coeff_cabac_sparse_8x8(mut window: CabacWindow, mut c: Entropy, mut out:
         }
         i += 1
     }
-    out.reserve(n)
+    let tmp = [AvcCoeff { packed: 0 };64]
     let greater = 0u64
     for j in 0u64..n {
         let val = cabac_level(mut w,mut c,426,j,mut greater,4)
-        out.push(avc_coeff(ids[(n-1-j)&63].to_u64(),val))
+        tmp[j&63] = avc_coeff(ids[(n-1-j)&63].to_u64(),val)
     }
     window = w
+    out.reserve(n)
+    for j in 0u64..n { out.push(tmp[j&63]) }
     n.to_u8()
 }
 
@@ -472,33 +530,34 @@ priv fn coeff_cabac_sparse_8x8(mut window: CabacWindow, mut c: Entropy, mut out:
 priv fn coeff_cabac_sparse_body(mut window: CabacWindow, mut c: Entropy, cat: u64, len: u64, pos_off: u64, mut out: Vec<AvcCoeff>) -> u8 {
     let w = window
     let sig_base = AVC_SIG_FRAME[cat]
-    let last_base = AVC_LAST_FRAME[cat]
     let lvl_base = AVC_LEVEL_BASE[cat]
     let g_cap = if cat == 3 { 3u64 } else { 4u64 }
     let ids = [0u8;16]
     let n = 0u64
-    let last = len-1
-    let i = 0u64
+    let ctx = sig_base
+    let end = sig_base+len-1
     loop {
-        if i == last {
-            ids[n&15] = last.to_u8()
+        if ctx == end {
+            ids[n&15] = (ctx-sig_base).to_u8()
             n += 1
             break
         }
-        if cabac_read(mut w,mut c,sig_base+i) != 0 {
-            ids[n&15] = i.to_u8()
+        if cabac_read(mut w,mut c,ctx) != 0 {
+            ids[n&15] = (ctx-sig_base).to_u8()
             n += 1
-            if cabac_read(mut w,mut c,last_base+i) != 0 { break }
+            if cabac_read(mut w,mut c,ctx+61) != 0 { break }
         }
-        i += 1
+        ctx += 1
     }
-    out.reserve(n)
+    let tmp = [AvcCoeff { packed: 0 };16]
     let greater = 0u64
     for j in 0u64..n {
         let val = cabac_level(mut w,mut c,lvl_base,j,mut greater,g_cap)
-        out.push(avc_coeff(pos_off+ids[(n-1-j)&15].to_u64(),val))
+        tmp[j&15] = avc_coeff(pos_off+ids[(n-1-j)&15].to_u64(),val)
     }
     window = w
+    out.reserve(n)
+    for j in 0u64..n { out.push(tmp[j&15]) }
     n.to_u8()
 }
 

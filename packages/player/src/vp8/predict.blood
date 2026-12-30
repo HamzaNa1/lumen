@@ -20,17 +20,17 @@ priv fn vp_edges(pixels: [u8], at: u64, stride: u64, col: u64, row: u64, right: 
     let edge = if at < stride { above } else { pixels }
     let north = if at < stride { at } else { at-stride }
     let e = Edges { has_top: row > 0, has_left: col > 0, corner: row > 0 && col > 0 }
-    let corner = if row == 0 { 127i64 } else if col == 0 { 129i64 } else { edge[north-1].to_i64() }
+    let corner = if row == 0 { 127i16 } else if col == 0 { 129i16 } else { edge[north-1].to_i16() }
     e.top[0] = corner
     e.left[0] = corner
     for k in 0u64..4 {
-        e.left[k+1] = if col == 0 { 129i64 } else { pixels[at+k*stride-1].to_i64() }
-        e.top[k+1] = if row == 0 { 127i64 } else { edge[north+k].to_i64() }
+        e.left[k+1] = if col == 0 { 129i16 } else { pixels[at+k*stride-1].to_i16() }
+        e.top[k+1] = if row == 0 { 127i16 } else { edge[north+k].to_i16() }
     }
     for k in 0u64..4 {
         e.left[5+k] = e.left[4]
-        e.top[5+k] = if col%16 == 12 { right[k] } else if row == 0 { 127i64 }
-            else { edge[north+4+k].to_i64() }
+        e.top[5+k] = if col%16 == 12 { right[k].to_i16() } else if row == 0 { 127i16 }
+            else { edge[north+4+k].to_i16() }
     }
     e.top[9] = e.top[8]
     e
@@ -39,13 +39,13 @@ priv fn vp_edges(pixels: [u8], at: u64, stride: u64, col: u64, row: u64, right: 
 priv fn vp_intra_sample(e: Edges, mode: u64, x: u64, y: u64, dc: i64) -> i64 {
     match mode {
         0 => dc
-        1 => std.num.clamp(e.left[y+1]+e.top[x+1]-e.top[0],0,255)
-        2 => tap(e.top[x],e.top[x+1],e.top[x+2])
-        3 => tap(e.left[y],e.left[y+1],e.left[y+2])
-        4 => tap(e.top[x+y+1],e.top[x+y+2],e.top[x+y+3])
+        1 => std.num.clamp(e.left[y+1].to_i64()+e.top[x+1].to_i64()-e.top[0].to_i64(),0,255)
+        2 => tap(e.top[x].to_i64(),e.top[x+1].to_i64(),e.top[x+2].to_i64())
+        3 => tap(e.left[y].to_i64(),e.left[y+1].to_i64(),e.left[y+2].to_i64())
+        4 => tap(e.top[x+y+1].to_i64(),e.top[x+y+2].to_i64(),e.top[x+y+3].to_i64())
         5 => diagonal(e,x,y)
         6 => angled(e.top,e.left,x,y,false)
-        7 => if x == 3 && y >= 2 { tap(e.top[y+3],e.top[y+4],e.top[y+5]) } else { angled(e.top,e.left,x,y,true) }
+        7 => if x == 3 && y >= 2 { tap(e.top[y+3].to_i64(),e.top[y+4].to_i64(),e.top[y+5].to_i64()) } else { angled(e.top,e.left,x,y,true) }
         8 => angled(e.left,e.top,y,x,false)
         _ => angled(e.left,e.top,y,x,true)
     }
@@ -142,7 +142,7 @@ priv fn vp_intra_plane(mut pixels: [u8], pos: VpPos, m: VpMode, residual: [i16],
         let e = vp_edges(pixels,at,stride,col,row,right,above)
         let dc = 0i64
         if mode == 0 {
-            for k in 1u64..5 { dc += e.left[k]+e.top[k] }
+            for k in 1u64..5 { dc += e.left[k].to_i64()+e.top[k].to_i64() }
             dc = (dc+4)>>3
         }
         for y in 0u64..4 {

@@ -175,8 +175,21 @@ priv fn colocated(pic: Picture, future: Picture, pos: MbPos, block: u64) -> u64 
     base+yes(bottom)*16+(pos.addr&1)*8+block/8*4+(block&3)
 }
 
-priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists: RefLists, sh: Slice) fails { Error } {
-    let future = avc.refs[lists.frames[1][0]]
+@inline(always)
+priv fn avc_ref_poc_field(avc: Avc, extra: [Picture], idx: u64, field: bool, bottom: bool) -> i64 {
+    if idx < avc.refs.len() { avc_poc(avc.refs[idx],field,bottom) } else { avc_poc(extra[idx-avc.refs.len()],field,bottom) }
+}
+
+priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists: RefLists, sh: Slice, extra: [Picture] = []) fails { Error } {
+    let fidx = lists.frames[1][0]
+    if fidx < avc.refs.len() {
+        direct_vectors_with(mut pic,pos,zone,avc,lists,sh,extra,avc.refs[fidx])?
+    } else {
+        direct_vectors_with(mut pic,pos,zone,avc,lists,sh,extra,extra[fidx-avc.refs.len()])?
+    }
+}
+
+priv fn direct_vectors_with(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists: RefLists, sh: Slice, extra: [Picture], future: Picture) fails { Error } {
     let grid = avc_grid(pic.mv,pos.addr)
     let pair = [Motion { direct: true, ready: true };2]
     if sh.spatial {
@@ -198,7 +211,7 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                 if idx < 0 { continue }
                 if idx.to_i64()>>yes(pos.field).to_i64() >= sh.refs[list] { fail .Video }
                 pair[list].bottom = reference_field(pos,idx)
-                pair[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
+                pair[list].poc = avc_ref_poc(avc,extra,lists.frames[list][idx.to_u64()>>yes(pos.field)]).to_i32()
             }
             for list in 0u64..2 { set_zone(mut pic.mv,pos,zone,list,pair[list]) }
             return
@@ -218,17 +231,17 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                 let id = 0u64
                 if col.index >= 0 {
                     let poc = (future.single_poc ?? col.poc).to_i64()
-                    while id < sh.refs[0].to_u64() && avc.refs[lists.frames[0][id]].poc != poc { id += 1 }
+                    while id < sh.refs[0].to_u64() && avc_ref_poc(avc,extra,lists.frames[0][id]) != poc { id += 1 }
                     if id >= sh.refs[0].to_u64() { fail .Video }
                 }
-                let past = avc.refs[lists.frames[0][id]]
+                let pidx = lists.frames[0][id]
                 let other = pos.adaptive && future.fields[(pos.origin+pos.addr)/2]
                 if pos.field != other {
                     col.y = if pos.field { col.y/2 } else { to_mv(col.y.to_i64()*2) }
                 }
                 let bottom = pos.addr&1 == 1
                 let opposite = pos.field && other && col.index >= 0 && col.bottom != bottom
-                let factor = distance(avc_poc(pic,pos.field,bottom),avc_poc(past,pos.field,bottom!=opposite),
+                let factor = distance(avc_poc(pic,pos.field,bottom),avc_ref_poc_field(avc,extra,pidx,pos.field,bottom!=opposite),
                     avc_poc(future,pos.field,bottom))
                 result[0].index = ((id<<yes(pos.field))+yes(opposite)).to_i8()
                 result[1].index = 0
@@ -246,7 +259,7 @@ priv fn direct_vectors(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, lists
                     result[list].y = 0
                 }
                 result[list].bottom = reference_field(pos,idx)
-                result[list].poc = avc.refs[lists.frames[list][idx.to_u64()>>yes(pos.field)]].poc.to_i32()
+                result[list].poc = avc_ref_poc(avc,extra,lists.frames[list][idx.to_u64()>>yes(pos.field)]).to_i32()
             }
             let at = grid.cell(y*4+x)
             pic.mv.pairs[at] = result
@@ -364,11 +377,11 @@ priv fn avc_region(part: Part) -> u8 {
 
 // CABAC needs neighboring reference indices and coded differences. B-picture predictors
 // also need the co-located picture, which may still be decoding on a different worker.
-priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLists, sh: Slice) fails { Error } {
+priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLists, sh: Slice, extra: [Picture] = []) fails { Error } {
     if sh.kind == 0 {
         for i in 0u64..pic.mv.pairs.len() {
             let index = pic.mv.pairs[i][0].index
-            if index >= 0 { pic.mv.pairs[i][0].poc = avc.refs[lists.frames[0][index.to_u64()]].poc.to_i32() }
+            if index >= 0 { pic.mv.pairs[i][0].poc = avc_ref_poc(avc,extra,lists.frames[0][index.to_u64()]).to_i32() }
         }
         return
     }
@@ -380,7 +393,7 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
         let n = pending[start].to_u64()
         start += 1
         if n == 0 {
-            direct_vectors(mut pic,pos,Part {},avc,lists,sh)?
+            direct_vectors(mut pic,pos,Part {},avc,lists,sh,extra)?
             continue
         }
         for code in pending[start..start+n] {
@@ -388,7 +401,7 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
             let part = Part { x:(v>>4)&3,y:v>>6,w:1+((v>>2)&3),h:1+(v&3) }
             let pair = avc_motion(pic.mv,addr*16+(v>>4))
             if pair[0].direct {
-                direct_vectors(mut pic,pos,part,avc,lists,sh)?
+                direct_vectors(mut pic,pos,part,avc,lists,sh,extra)?
                 continue
             }
             for list in 0u64..2 {
@@ -397,7 +410,7 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
                     let pred = predictor(candidates(pic,pos,part,list),part,mv.index,false)
                     mv.x = to_mv(pred.x.to_i64()+mv.x.to_i64())
                     mv.y = to_mv(pred.y.to_i64()+mv.y.to_i64())
-                    mv.poc = avc.refs[lists.frames[list][mv.index.to_u64()]].poc.to_i32()
+                    mv.poc = avc_ref_poc(avc,extra,lists.frames[list][mv.index.to_u64()]).to_i32()
                 }
                 mv.ready = true
                 set_zone(mut pic.mv,pos,part,list,mv)

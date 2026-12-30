@@ -147,32 +147,45 @@ priv fn vertical_filter(mut line: [i16], src: player.Yuv, p: player.YuvPlane, fi
     }
     if src.wide.is_empty() {
         let bytes = src.bytes
-        while x+64 <= p.width {
-            let a = std.simd.i16x16.splat(0)
-            let b = a
-            let c = a
-            let d = a
-            for k in 0u64..filter.count {
-                let at = row+x+k*p.stride
-                let w = std.simd.i16x16.splat(f[k])
-                a += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at))*w
-                b += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+16))*w
-                c += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+32))*w
-                d += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+48))*w
+        if filter.count == 8 && f[0] == f[7] && f[1] == f[6] && f[2] == f[5] && f[3] == f[4] {
+            while x+16 <= p.width {
+                let sum = std.simd.i16x16.splat(0)
+                for k in 0u64..4 {
+                    let a = std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,row+x+k*p.stride))
+                    let b = std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,row+x+(7-k)*p.stride))
+                    sum += (a+b)*std.simd.i16x16.splat(f[k])
+                }
+                std.simd.i16x16.store_slice(sum,mut line,x)
+                x += 16
             }
-            std.simd.i16x16.store_slice(a,mut line,x)
-            std.simd.i16x16.store_slice(b,mut line,x+16)
-            std.simd.i16x16.store_slice(c,mut line,x+32)
-            std.simd.i16x16.store_slice(d,mut line,x+48)
-            x += 64
-        }
-        while x+16 <= p.width {
-            let v = std.simd.i16x16.splat(0)
-            for k in 0u64..filter.count {
-                v += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,row+x+k*p.stride))*std.simd.i16x16.splat(f[k])
+        } else {
+            while x+64 <= p.width {
+                let a = std.simd.i16x16.splat(0)
+                let b = a
+                let c = a
+                let d = a
+                for k in 0u64..filter.count {
+                    let at = row+x+k*p.stride
+                    let w = std.simd.i16x16.splat(f[k])
+                    a += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at))*w
+                    b += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+16))*w
+                    c += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+32))*w
+                    d += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,at+48))*w
+                }
+                std.simd.i16x16.store_slice(a,mut line,x)
+                std.simd.i16x16.store_slice(b,mut line,x+16)
+                std.simd.i16x16.store_slice(c,mut line,x+32)
+                std.simd.i16x16.store_slice(d,mut line,x+48)
+                x += 64
             }
-            std.simd.i16x16.store_slice(v,mut line,x)
-            x += 16
+            while x+16 <= p.width {
+                let v = std.simd.i16x16.splat(0)
+                for k in 0u64..filter.count {
+                    v += std.simd.i16x16.widen_u8(std.simd.u8x16.load(bytes,row+x+k*p.stride))*std.simd.i16x16.splat(f[k])
+                }
+                std.simd.i16x16.store_slice(v,mut line,x)
+                x += 16
+            }
         }
         while x < p.width {
             let v = 0i16
@@ -405,6 +418,18 @@ priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad:
     let p = src.planes[channel]
     if (p.width == w || (pad && p.width+1 == w)) && (p.height == h || (pad && p.height+1 == h)) {
         if !src.bytes.is_empty() && src.wide.is_empty() {
+            if w == p.width && p.stride == w && h == p.height {
+                if w*h >= 262144 && threads > 1 {
+                    let rows = (h+threads-1)/threads
+                    std.tasks.par_for_chunks_mut<u8>(mut dst,w*rows,|part,mut pixels| {
+                        let start = p.offset+part*rows*w
+                        let _ = std.slice.copy_from(mut pixels,src.bytes[start..start+pixels.len()])
+                    })
+                } else {
+                    let _ = std.slice.copy_from(mut dst,src.bytes[p.offset..p.offset+w*h])
+                }
+                return
+            }
             for y in 0u64..h {
                 let at = p.offset+std.num.min(y,p.height-1)*p.stride
                 let _ = std.slice.copy_from(mut dst[y*w..y*w+p.width],src.bytes[at..at+p.width])

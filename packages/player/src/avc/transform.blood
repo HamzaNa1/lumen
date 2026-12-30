@@ -481,6 +481,167 @@ priv fn inverse8_sparse_wide(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [
 
 @overflow(wrap)
 @inline(always)
+priv fn add_idct4_dc(dc_val: i16, peak: i16, mut dst: [i16], start: u64, stride: u64) {
+    let v = (dc_val+32)>>6
+    if v == 0 { return }
+    for r in 0u64..4 {
+        let row = start+r*stride
+        dst[row] = std.num.clamp(dst[row]+v,0i16,peak)
+        dst[row+1] = std.num.clamp(dst[row+1]+v,0i16,peak)
+        dst[row+2] = std.num.clamp(dst[row+2]+v,0i16,peak)
+        dst[row+3] = std.num.clamp(dst[row+3]+v,0i16,peak)
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn add_inverse4_sparse_wide(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc: bool, peak: i32, mut dst: [i16], start: u64, stride: u64) {
+    let tmp = [0i16;16]
+    inverse4_sparse_wide(coeffs,dc_val,qp,list,dc,mut tmp,0,4)
+    for r in 0u64..4 {
+        let row = start+r*stride
+        let o = r*4
+        for c in 0u64..4 {
+            dst[row+c] = std.num.clamp(dst[row+c].to_i32()+tmp[o+c].to_i32(),0i32,peak).to_i16()
+        }
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn add_inverse4_sparse(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc: bool, peak: i16, mut dst: [i16], start: u64, stride: u64) {
+    let m = [0i16;16]
+    let k = (qp%6).to_u64()
+    let shift = qp/6
+    let any_ac = false
+    let sum_abs = 0i64
+    if dc && dc_val != 0 {
+        sum_abs = if dc_val < 0 { -dc_val } else { dc_val }
+        m[0] = dc_val.to_i16()
+    }
+    for entry in coeffs {
+        let (i,v) = avc_unpack(entry)
+        let p = SCAN4[i].to_u64()
+        if p != 0 { any_ac = true }
+        let dq = if dc && i == 0 { v }
+            else { (((v*Q4_SCAN[k][i].to_i64()*list[i].to_i64())<<shift)+8)>>4 }
+        sum_abs += if dq < 0 { -dq } else { dq }
+        m[p] = dq.to_i16()
+    }
+    if sum_abs > 3000 {
+        add_inverse4_sparse_wide(coeffs,dc_val,qp,list,dc,peak.to_i32(),mut dst,start,stride)
+        return
+    }
+    if !any_ac {
+        add_idct4_dc(m[0],peak,mut dst,start,stride)
+        return
+    }
+    for i in 0u64..4 {
+        let o = i*4
+        let m0 = m[o]; let m1 = m[o+1]; let m2 = m[o+2]; let m3 = m[o+3]
+        if (m0|m1|m2|m3) == 0 { continue }
+        let a = m0+m2
+        let b = m0-m2
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        m[o] = a+d
+        m[o+1] = b+c
+        m[o+2] = b-c
+        m[o+3] = a-d
+    }
+    for i in 0u64..4 {
+        let m0 = m[i]; let m1 = m[i+4]; let m2 = m[i+8]; let m3 = m[i+12]
+        let a = m0+m2+32
+        let b = m0-m2+32
+        let c = (m1>>1)-m3
+        let d = m1+(m3>>1)
+        let p0 = start+i
+        dst[p0] = std.num.clamp(dst[p0]+((a+d)>>6),0i16,peak)
+        dst[p0+stride] = std.num.clamp(dst[p0+stride]+((b+c)>>6),0i16,peak)
+        dst[p0+2*stride] = std.num.clamp(dst[p0+2*stride]+((b-c)>>6),0i16,peak)
+        dst[p0+3*stride] = std.num.clamp(dst[p0+3*stride]+((a-d)>>6),0i16,peak)
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn add_inverse8_sparse_wide(coeffs: [AvcCoeff], qp: i64, list: [u8], peak: i16, mut dst: [i16], start: u64, stride: u64) {
+    let tmp = [0i16;128]
+    inverse8_sparse_wide(coeffs,qp,list,mut tmp,0)
+    let zero = std.simd.i16x8.splat(0)
+    let pv = std.simd.i16x8.splat(peak)
+    for r in 0u64..8 {
+        let row = start+r*stride
+        let v = std.simd.i16x8.load_slice(dst,row)+std.simd.i16x8.load_slice(tmp,r*16)
+        std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(pv,v)),mut dst,row)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
+priv fn add_inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], peak: i16, mut dst: [i16], start: u64, stride: u64) {
+    let k = (qp%6).to_u64()
+    let shift = qp/6
+    let zero = std.simd.i16x8.splat(0)
+    let pv = std.simd.i16x8.splat(peak)
+    if coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
+        let c = (coeffs[0].packed>>8).to_i64()
+        let dq = (((c*Q8_SCAN[k][0].to_i64()*list[0].to_i64())<<shift)+32)>>6
+        let add = (dq+32)>>6
+        if add == 0 { return }
+        let vv = std.simd.i16x8.splat(add.to_i16())
+        for r in 0u64..8 {
+            let row = start+r*stride
+            let v = std.simd.i16x8.load_slice(dst,row)+vv
+            std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(pv,v)),mut dst,row)
+        }
+        return
+    }
+    let m = [0i16;64]
+    let any_ac = false
+    let sum_abs = 0i64
+    for entry in coeffs {
+        let (i,c) = avc_unpack(entry)
+        let p = SCAN8[i].to_u64()
+        if p != 0 { any_ac = true }
+        let dq = (((c*Q8_SCAN[k][i].to_i64()*list[i].to_i64())<<shift)+32)>>6
+        sum_abs += if dq < 0 { -dq } else { dq }
+        m[p] = dq.to_i16()
+    }
+    if sum_abs > 2000 {
+        add_inverse8_sparse_wide(coeffs,qp,list,peak,mut dst,start,stride)
+        return
+    }
+    if !any_ac {
+        let add = (m[0]+32)>>6
+        if add == 0 { return }
+        let vv = std.simd.i16x8.splat(add)
+        for r in 0u64..8 {
+            let row = start+r*stride
+            let v = std.simd.i16x8.load_slice(dst,row)+vv
+            std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(pv,v)),mut dst,row)
+        }
+        return
+    }
+    let v = [
+        std.simd.i16x8.load_slice(m,0),std.simd.i16x8.load_slice(m,8),
+        std.simd.i16x8.load_slice(m,16),std.simd.i16x8.load_slice(m,24),
+        std.simd.i16x8.load_slice(m,32),std.simd.i16x8.load_slice(m,40),
+        std.simd.i16x8.load_slice(m,48),std.simd.i16x8.load_slice(m,56)]
+    transpose_samples(mut v)
+    avc_idct8_1d(mut v,std.simd.i16x8.splat(0))
+    transpose_samples(mut v)
+    avc_idct8_1d(mut v,std.simd.i16x8.splat(32))
+    let six = std.simd.i16x8.splat(6)
+    for r in 0u64..8 {
+        let row = start+r*stride
+        let sum = std.simd.i16x8.load_slice(dst,row)+(v[r]>>six)
+        std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(pv,sum)),mut dst,row)
+    }
+}
+
+@overflow(wrap)
+@inline(always)
 priv fn inverse8_sparse(coeffs: [AvcCoeff], qp: i64, list: [u8], mut out: [i16], start: u64) {
     let k = (qp%6).to_u64()
     let shift = qp/6

@@ -3,7 +3,8 @@ namespace player
 priv struct Picture {
     display_id: u64 = 0
     single_poc: Option<i32> = .None
-    yuv: Vec<i16>
+    yuv: Vec<i16> = []
+    bytes: Vec<u8> = []
     versions: Vec<u64> = []
     fields: Vec<bool> = []
     bottom_poc: i64 = 0
@@ -18,6 +19,7 @@ pub struct Avc {
     priv config: AvcConfig
     priv refs: Vec<Picture> = []
     priv pool: Vec<VideoBuffer> = []
+    priv byte_pool: Vec<VideoBuffer> = []
     priv last_poc: i64 = 0
     priv scratches: Vec<AvcScratch> = []
     priv mv_pool: Vec<AvcMotionField> = []
@@ -39,8 +41,14 @@ priv fn pcm(mut c: Entropy, mut pic: Picture, pos: MbPos, size: u64, p: Pps) fai
     else { while c.b.pos&7 != 0 { if flag(mut c.b)? { fail .Video } } }
     for plane in 0u64..p.color.planes {
         let a = avc_area(pos,p.color,plane,size)
-        for y in 0u64..a.h {
-            for x in 0u64..a.w { pic.yuv[a.base+y*a.stride+x] = bits(mut c.b,p.depth)?.to_i16() }
+        if !pic.bytes.is_empty() {
+            for y in 0u64..a.h {
+                for x in 0u64..a.w { pic.bytes[a.base+y*a.stride+x] = bits(mut c.b,p.depth)?.to_u8() }
+            }
+        } else {
+            for y in 0u64..a.h {
+                for x in 0u64..a.w { pic.yuv[a.base+y*a.stride+x] = bits(mut c.b,p.depth)?.to_i16() }
+            }
         }
     }
     if c.cabac {
@@ -267,10 +275,12 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
                 continue
             }
         }
+        let a_idx = if !pos.adaptive && x > 0 && addr > first { addr } else { 0u64 }
+        let b_idx = if pos.adaptive { adjacent_mb(pos,pic.fields,0,-1,16).index }
+            else if addr >= width+first { addr-width+1 } else { 0u64 }
         let a = if pos.adaptive { mixed_left(meta,pic.fields,pos,p.color) }
-            else { avc_mb(meta,if x > 0 && addr > first { addr } else { 0u64 }) }
-        let above = avc_mb(meta,if pos.adaptive { adjacent_mb(pos,pic.fields,0,-1,16).index }
-            else if addr >= width+first { addr-width+1 } else { 0u64 })
+            else { meta.items[meta.ids[a_idx]>>1] }
+        let above = meta.items[meta.ids[b_idx]>>1]
         let inc = if sh.kind == 2 { yes(a.large)+yes(above.large) }
             else { yes(a.valid && !a.direct)+yes(above.valid && !above.direct) }
         let code = if mb.skipped { 0i64 } else { mb_type(mut c,sh.kind,inc)? }
@@ -282,7 +292,7 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
         let mode = (std.num.max(0i64,code-bias-1)).to_u8()
         let neighbors = [false;4]
         if code == bias+25 {
-            if pic.yuv.is_empty() { fail .Unsupported }
+            if pic.yuv.is_empty() && pic.bytes.is_empty() { fail .Unsupported }
             pcm(mut c,mut pic,pos,size,p)?
             mb.pcm = true
             mb.cbp = 47
@@ -399,19 +409,24 @@ priv struct AvcWaveJob {
     failed: bool = false
 }
 
-priv fn avc_run_wave_job(mut job: AvcWaveJob, avc_ro: Avc, s: Sps, p: Pps, w: u64, h: u64, per_frame: u64) needs { std.tasks.Tasks } {
+priv fn avc_run_wave_job(mut job: AvcWaveJob, avc_ro: Avc, s: Sps, p: Pps, w: u64, h: u64, per_frame: u64, extra: [Picture] = []) needs { std.tasks.Tasks } {
     let .Some(work) = std.mem.replace(mut job.work,.None) else { return }
     let header = work.header
     if s.refs > 1 && header.kind != 2 {
-        if (try resolve_motion(mut work.pic,work.batch.jobs,avc_ro,job.lists,header)) is .Err(_) {
+        if (try resolve_motion(mut work.pic,work.batch.jobs,avc_ro,job.lists,header,extra)) is .Err(_) {
             job.work = .Some(move work)
             job.failed = true
             return
         }
     }
     if per_frame <= 1 {
-        if (try avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,
-            work.batch.coeffs,w,h,p,avc_ro,header,job.lists)) is .Err(_) {
+        if !work.pic.bytes.is_empty() {
+            if (try avc_reconstruct_frame_u8(mut work.pic,work.meta,work.batch.jobs,
+                work.batch.coeffs,w,h,p,avc_ro,header,job.lists,extra)) is .Err(_) {
+                job.failed = true
+            }
+        } else if (try avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,
+            work.batch.coeffs,w,h,p,avc_ro,header,job.lists,extra)) is .Err(_) {
             job.failed = true
         }
     } else {
@@ -425,8 +440,13 @@ priv fn avc_run_wave_job(mut job: AvcWaveJob, avc_ro: Avc, s: Sps, p: Pps, w: u6
             if work.batch.jobs[k].intra { work.active.intra[k>>5] |= bit }
             work.batch.jobs[k].edge = k.to_u16()
         }
-        if (try avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,
-            work.batch.jobs,work.batch.coeffs,w,h,p,avc_ro,header,job.lists,per_frame)) is .Err(_) {
+        if !work.pic.bytes.is_empty() {
+            if (try avc_wave_picture_u8(mut work.pic,work.active,work.edges,work.meta,
+                work.batch.jobs,work.batch.coeffs,w,h,p,avc_ro,header,job.lists,per_frame,extra)) is .Err(_) {
+                job.failed = true
+            }
+        } else if (try avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,
+            work.batch.jobs,work.batch.coeffs,w,h,p,avc_ro,header,job.lists,per_frame,extra)) is .Err(_) {
             job.failed = true
         }
     }
@@ -435,8 +455,19 @@ priv fn avc_run_wave_job(mut job: AvcWaveJob, avc_ro: Avc, s: Sps, p: Pps, w: u6
 
 priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: Vec<VideoPacket>,
     displays: [bool], ids: [u64]) -> Vec<Frame> needs { std.tasks.Tasks } fails { Error } {
+    let s = avc.config.sps
+    let p = avc.config.pps
+    let w = s.mbw.to_u64()
+    let h = s.mbh.to_u64()
     let jobs: Vec<AvcWaveJob> = Vec.with_capacity(items.len())
-    let active_count = 0u64
+    let ref1_idx = items.len()
+    let ref2_idx = items.len()
+    let active_refs: Vec<u64> = Vec.with_capacity(avc.refs.len()+1)
+    for r in 0u64..avc.refs.len() { active_refs.push(r) }
+    let sim_last_poc = avc.last_poc
+    let refs_byte_ok = for r in avc.refs { if r.bytes.is_empty() { break false } } else { true }
+    let use_u8 = avc_use_bytes(s,w*h) && refs_byte_ok
+    if !use_u8 { avc_ensure_wide(mut avc) }
     for i in 0u64..items.len() {
         let .Avc { work } = std.mem.replace(mut items[i].plan,.None) else { fail .Video }
         let is_ref = work.header.reference || work.header.idr || work.header.clear || !work.header.forget.is_empty()
@@ -446,40 +477,149 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
             jobs.push(AvcWaveJob { id: ids[i] })
             continue
         }
-        work.pic.poc = if work.header.idr { work.header.poc } else { picture_order(avc,work.header) }
-        let lists = if work.header.kind == 2 { RefLists {} } else { reference_lists(avc,work.header,work.pic.poc)? }
         let n = work.meta.ids.len()-1
-        work.pic.yuv = move take_wide(mut avc.pool,n*384).samples
-        active_count += 1
-        jobs.push(AvcWaveJob { work: .Some(move work), lists: move lists, display: displays[i], is_ref, id: ids[i] })
-    }
-    // Schedule reference frames first (LPT) so P-frames never trail idle workers on 2t and receive extra workers on 8t.
-    let ref_slot = 0u64
-    if jobs.len() > 1 {
-        for i in 1u64..jobs.len() {
-            if jobs[i].is_ref && !jobs[0].is_ref {
-                let tmp = std.mem.replace(mut jobs[0],AvcWaveJob {})
-                jobs[0] = std.mem.replace(mut jobs[i],move tmp)
-                ref_slot = i
-                break
+        if use_u8 { work.pic.bytes = move take_bytes(mut avc.byte_pool,n*384).bytes }
+        else { work.pic.yuv = move take_wide(mut avc.pool,n*384).samples }
+        let second_ref = ref1_idx < items.len()
+        if !second_ref {
+            work.pic.poc = if work.header.idr { work.header.poc } else { picture_order_from(s,sim_last_poc,work.header) }
+            let lists = if work.header.kind == 2 { RefLists {} } else { reference_lists(avc,work.header,work.pic.poc)? }
+            if is_ref {
+                ref1_idx = i
+                if work.header.idr || work.header.clear { active_refs.clear() }
+                else if !work.header.forget.is_empty() {
+                    let kept: Vec<u64> = []
+                    for r in active_refs { if !work.header.forget.contains(avc.refs[r].frame) { kept.push(r) } }
+                    active_refs = move kept
+                }
+                if work.header.idr { sim_last_poc = 0 }
+                if work.header.reference {
+                    sim_last_poc = work.pic.poc
+                    while active_refs.len() >= s.refs.to_u64() { let _ = try active_refs.remove(0) }
+                    active_refs.push(avc.refs.len())
+                }
             }
+            jobs.push(AvcWaveJob { work: .Some(move work), lists: move lists, display: displays[i], is_ref, id: ids[i] })
+        } else {
+            // Second reference frame depends on ref1; its RefLists are built once ref1 completes.
+            ref2_idx = i
+            work.pic.poc = if work.header.idr { work.header.poc } else { picture_order_from(s,sim_last_poc,work.header) }
+            jobs.push(AvcWaveJob { work: .Some(move work), display: displays[i], is_ref, id: ids[i] })
         }
     }
     let workers = avc_workers(avc)
-    let base_w = if active_count == 0 { 1u64 } else { std.num.max(1u64,workers/active_count) }
-    let extra_w = if active_count == 0 || workers < active_count { 0u64 } else { workers%active_count }
-    let s = avc.config.sps
-    let p = avc.config.pps
-    let w = s.mbw.to_u64()
-    let h = s.mbh.to_u64()
     let avc_ro = avc
-    std.tasks.par_for_chunks_mut<AvcWaveJob>(mut jobs,1,|idx, mut slot| {
-        let per_frame = base_w+if idx < extra_w { 1u64 } else { 0u64 }
-        avc_run_wave_job(mut slot[0],avc_ro,s,p,w,h,per_frame)
-    })
-    if ref_slot != 0 {
-        let tmp = std.mem.replace(mut jobs[0],AvcWaveJob {})
-        jobs[0] = std.mem.replace(mut jobs[ref_slot],move tmp)
+    if ref1_idx < jobs.len() {
+        let nonrefs: Vec<AvcWaveJob> = []
+        let nonref_pos: Vec<u64> = []
+        for i in 0u64..jobs.len() {
+            if i != ref1_idx && i != ref2_idx && jobs[i].work.is_some() {
+                nonrefs.push(std.mem.replace(mut jobs[i],AvcWaveJob {}))
+                nonref_pos.push(i)
+            }
+        }
+        let ref1 = std.mem.replace(mut jobs[ref1_idx],AvcWaveJob {})
+        let ref2 = if ref2_idx < jobs.len() { std.mem.replace(mut jobs[ref2_idx],AvcWaveJob {}) } else { AvcWaveJob {} }
+        let bg_count = nonrefs.len()
+        // Run non-ref B-frames on dedicated single-threaded workers without wave overhead while ref1->ref2 pipeline on remaining workers.
+        let pool_w = std.num.max(1u64,std.tasks.Tasks.width())
+        let bg_lanes = if bg_count == 0 { 0u64 } else if workers <= 2 || bg_count == 1 || pool_w <= 3 { 1u64 } else { 2u64 }
+        let bg_active = std.sync.Atomic.new<u64>(bg_lanes)
+        let bg_active_view = bg_active
+        let bg_done: Vec<AvcWaveJob> = []
+        if bg_lanes == 0 {
+            avc_run_wave_job(mut ref1,avc_ro,s,p,w,h,workers)
+            if ref2_idx < jobs.len() && !ref1.failed {
+                if std.mem.replace(mut ref1.work,.None) is .Some(w1) {
+                    let extra_vec: Vec<Picture> = [std.mem.replace(mut w1.pic,Picture { yuv: [] })]
+                    let list_ok = true
+                    if ref2.work is .Some(w2) && w2.header.kind != 2 {
+                        match try reference_lists_active(avc_ro,extra_vec.view_of(),active_refs.view_of(),w2.header,w2.pic.poc) {
+                            .Ok(l) => { ref2.lists = move l }
+                            .Err(_) => { ref2.failed = true; list_ok = false }
+                        }
+                    }
+                    if list_ok { avc_run_wave_job(mut ref2,avc_ro,s,p,w,h,workers,extra_vec.view_of()) }
+                    if (try extra_vec.pop()) is .Ok(pic1) { w1.pic = move pic1 }
+                    ref1.work = .Some(move w1)
+                }
+            }
+        } else {
+            let ref1_w = std.num.max(1u64,workers-bg_lanes)
+            let active_view = active_refs.view_of()
+            let split = if bg_lanes == 1 { bg_count } else { (bg_count+1)/2 }
+            let part0: Vec<AvcWaveJob> = Vec.with_capacity(split)
+            let part1: Vec<AvcWaveJob> = Vec.with_capacity(bg_count-split)
+            let k_idx = 0u64
+            for item in move nonrefs {
+                if k_idx < split { part0.push(move item) } else { part1.push(move item) }
+                k_idx += 1
+            }
+            let bg_in0 = std.sync.Channel.new<Vec<AvcWaveJob>>(1)
+            let _ = bg_in0.send(move part0)
+            let bg_in1 = std.sync.Channel.new<Vec<AvcWaveJob>>(1)
+            let _ = bg_in1.send(move part1)
+            let done0: Vec<AvcWaveJob> = []
+            let done1: Vec<AvcWaveJob> = []
+            scope {
+                let bg0 = fork {
+                    let list = bg_in0.recv() ?? []
+                    for k in 0u64..list.len() { avc_run_wave_job(mut list[k],avc_ro,s,p,w,h,1) }
+                    let _ = bg_active_view.fetch_sub(1,.Release)
+                    list
+                }
+                let bg1 = fork {
+                    let list = bg_in1.recv() ?? []
+                    if !list.is_empty() {
+                        for k in 0u64..list.len() { avc_run_wave_job(mut list[k],avc_ro,s,p,w,h,1) }
+                        let _ = bg_active_view.fetch_sub(1,.Release)
+                    }
+                    list
+                }
+                avc_run_wave_job(mut ref1,avc_ro,s,p,w,h,ref1_w)
+                if ref2_idx < jobs.len() && !ref1.failed {
+                    if std.mem.replace(mut ref1.work,.None) is .Some(w1) {
+                        let extra_vec: Vec<Picture> = [std.mem.replace(mut w1.pic,Picture { yuv: [] })]
+                        let list_ok = true
+                        if ref2.work is .Some(w2) && w2.header.kind != 2 {
+                            match try reference_lists_active(avc_ro,extra_vec.view_of(),active_view,w2.header,w2.pic.poc) {
+                                .Ok(l) => { ref2.lists = move l }
+                                .Err(_) => { ref2.failed = true; list_ok = false }
+                            }
+                        }
+                        if list_ok {
+                            let busy = bg_active_view.load(.Acquire)
+                            let cap2 = if busy < workers { workers-busy } else { 1u64 }
+                            avc_run_wave_job(mut ref2,avc_ro,s,p,w,h,cap2,extra_vec.view_of())
+                        }
+                        if (try extra_vec.pop()) is .Ok(pic1) { w1.pic = move pic1 }
+                        ref1.work = .Some(move w1)
+                    }
+                }
+                done0 = std.tasks.Task.join_ok(move bg0)
+                done1 = std.tasks.Task.join_ok(move bg1)
+            }
+            std.sync.Channel.release(move bg_in0)
+            std.sync.Channel.release(move bg_in1)
+            for d in move done0 { bg_done.push(move d) }
+            for d in move done1 { bg_done.push(move d) }
+        }
+        jobs[ref1_idx] = move ref1
+        if ref2_idx < jobs.len() { jobs[ref2_idx] = move ref2 }
+        let idx = 0u64
+        for done_job in move bg_done {
+            jobs[nonref_pos[idx]] = move done_job
+            idx += 1
+        }
+    } else {
+        let active_count = 0u64
+        for j in jobs { if j.work.is_some() { active_count += 1 } }
+        let base_w = if active_count == 0 { 1u64 } else { std.num.max(1u64,workers/active_count) }
+        let extra_w = if active_count == 0 || workers < active_count { 0u64 } else { workers%active_count }
+        std.tasks.par_for_chunks_mut<AvcWaveJob>(mut jobs,1,|idx, mut slot| {
+            let per_frame = base_w+if idx < extra_w { 1u64 } else { 0u64 }
+            avc_run_wave_job(mut slot[0],avc_ro,s,p,w,h,per_frame)
+        })
     }
     let frames: Vec<Frame> = Vec.with_capacity(jobs.len())
     for job in move jobs {
@@ -509,8 +649,11 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         let n = work.meta.ids.len()-1
         work.pic.poc = picture_order(avc,header)
         let lists = reference_lists(avc,header,work.pic.poc)?
-        let buffer = take_wide(mut avc.pool,n*384)
-        work.pic.yuv = move buffer.samples
+        let refs_byte_ok = for r in avc.refs { if r.bytes.is_empty() { break false } } else { true }
+        let use_u8 = avc_use_bytes(avc.config.sps,n) && refs_byte_ok
+        if !use_u8 { avc_ensure_wide(mut avc) }
+        let buffer = if use_u8 { take_bytes(mut avc.byte_pool,n*384) } else { take_wide(mut avc.pool,n*384) }
+        if use_u8 { work.pic.bytes = move buffer.bytes } else { work.pic.yuv = move buffer.samples }
         let w = avc.config.sps.mbw.to_u64()
         let h = avc.config.sps.mbh.to_u64()
         let workers = avc_workers(avc)
@@ -532,7 +675,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
                 }
                 work.pic.versions = move versions
             }
-            avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,work.batch.coeffs,w,h,avc.config.pps,avc,header,lists)?
+            if use_u8 { avc_reconstruct_frame_u8(mut work.pic,work.meta,work.batch.jobs,work.batch.coeffs,w,h,avc.config.pps,avc,header,lists)? }
+            else { avc_reconstruct_frame(mut work.pic,work.meta,work.batch.jobs,work.batch.coeffs,w,h,avc.config.pps,avc,header,lists)? }
             avc_mark(mut avc,mut queued,header)
             save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
             return move work.pic
@@ -565,7 +709,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         }
         work.batch.lists = move lists
         let b = work.batch
-        avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,w,h,avc.config.pps,avc,header,b.lists,workers)?
+        if use_u8 { avc_wave_picture_u8(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,w,h,avc.config.pps,avc,header,b.lists,workers)? }
+        else { avc_wave_picture(mut work.pic,work.active,work.edges,work.meta,b.jobs,b.coeffs,w,h,avc.config.pps,avc,header,b.lists,workers)? }
         avc_mark(mut avc,mut queued,header)
         save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
@@ -609,9 +754,24 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         let w = s.mbw.to_u64()
         let h = s.mbh.to_u64()
         let scratch = take_scratch(mut avc)
-        let pool = std.mem.replace(mut avc.pool,[])
-        let pic = avc_picture_pooled(avc,mut pool,sh,count,false)
-        avc.pool = move pool
+        let refs_byte_ok = for r in avc.refs { if r.bytes.is_empty() { break false } } else { true }
+        let use_u8 = avc_use_bytes(s,count) && refs_byte_ok
+        if !use_u8 { avc_ensure_wide(mut avc) }
+        let pic = if use_u8 {
+            let bpool = std.mem.replace(mut avc.byte_pool,[])
+            let bytes = take_bytes(mut bpool,count*384).bytes
+            avc.byte_pool = move bpool
+            Picture {
+                bytes: move bytes,
+                mv: AvcMotionField { offsets: Vec.with_capacity<u32>(count), pairs: Vec.with_capacity<[Motion;2]>(count*3) },
+                bottom_poc: sh.bottom_poc, frame: sh.frame, poc: picture_order(avc,sh), reference: sh.reference
+            }
+        } else {
+            let pool = std.mem.replace(mut avc.pool,[])
+            let wide = avc_picture_pooled(avc,mut pool,sh,count,false)
+            avc.pool = move pool
+            move wide
+        }
         let meta = move scratch.meta
         meta.ids.truncate(1)
         meta.items.truncate(1)
@@ -625,7 +785,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         let parsed = avc_parse_slice(mut pic,mut meta,avc,sh,b,0,count,true,mut cursor,move batch,1)?
         if meta.ids.len()-1 != count { fail .Truncated }
         if workers <= 1 {
-            avc_reconstruct_frame(mut pic,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists)?
+            if use_u8 { avc_reconstruct_frame_u8(mut pic,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists)? }
+            else { avc_reconstruct_frame(mut pic,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists)? }
             if sh.reference && s.refs == 1 {
                 pic.versions = Vec.filled(count,std.sync.next_unique_id())
             }
@@ -651,7 +812,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
             if mb.intra && !mb.pcm { active.intra[i>>5] |= bit }
             parsed.jobs[i].edge = i.to_u16()
         }
-        avc_wave_picture(mut pic,active,edges,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists,workers)?
+        if use_u8 { avc_wave_picture_u8(mut pic,active,edges,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists,workers)? }
+        else { avc_wave_picture(mut pic,active,edges,meta,parsed.jobs,parsed.coeffs,w,h,avc.config.pps,avc,sh,parsed.lists,workers)? }
         if sh.reference && s.refs == 1 {
             pic.versions = Vec.filled(count,std.sync.next_unique_id())
         }
@@ -659,6 +821,7 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         save_scratch(mut avc,AvcScratch { meta: move meta, edges: move edges, batch: move parsed, active: move active })
         return move pic
     }
+    avc_ensure_wide(mut avc)
     let pool = std.mem.replace(mut avc.pool,[])
     let decoded_res = try avc_slices(avc,mut pool,slices)
     avc.pool = move pool

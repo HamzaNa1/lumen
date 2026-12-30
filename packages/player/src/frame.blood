@@ -206,6 +206,19 @@ priv fn take_wide(mut pool: Vec<VideoBuffer>, len: u64) -> VideoBuffer {
     VideoBuffer { samples: Vec.filled(len,0i16) }
 }
 
+priv fn recycle_bytes(mut pool: Vec<VideoBuffer>, move bytes: Vec<u8>) {
+    if bytes.is_empty() || pool.len() >= 4 { return }
+    pool.push(VideoBuffer { bytes: move bytes })
+}
+
+priv fn take_bytes(mut pool: Vec<VideoBuffer>, len: u64) -> VideoBuffer {
+    while !pool.is_empty() {
+        let buf = pool.pop() ?? { break }
+        if buf.bytes.len() == len { return move buf }
+    }
+    VideoBuffer { bytes: Vec.filled(len,0u8) }
+}
+
 priv fn video_buffer(move s: PlanarSource) -> VideoBuffer {
     VideoBuffer { samples: move s.samples, bytes: move s.bytes, versions: move s.versions, flat: move s.flat, blocks: move s.blocks, stride: s.stride, alternating: s.alternating }
 }
@@ -422,19 +435,30 @@ priv fn avc_wrap_picture(mut decoder: Avc, move pic: Picture, display: bool, mut
         let top = s.top.to_u64()
         let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
         chroma_site(mut signal,s.location)
-        if decoder.colors.deferred && s.chroma < 2 && !pic.yuv.is_empty() {
+        if decoder.colors.deferred && s.chroma < 2 && (!pic.yuv.is_empty() || !pic.bytes.is_empty()) {
             let source = PlanarSource { signal, stride, rows, left, top, versions: pic.versions.clone() }
-            if pic.reference && s.refs != 0 && id != 0 {
-                pic.display_id = id
-                source.reference = id
-                source.pending_samples = pic.yuv.len()
-            } else if pic.reference && s.refs != 0 { source.samples = pic.yuv.clone() }
-            else { source.samples = std.mem.replace(mut pic.yuv,[]) }
+            if !pic.bytes.is_empty() {
+                if pic.reference && s.refs != 0 && id != 0 {
+                    pic.display_id = id
+                    source.reference = id
+                } else if pic.reference && s.refs != 0 { source.bytes = pic.bytes.clone() }
+                else { source.bytes = std.mem.replace(mut pic.bytes,[]) }
+            } else {
+                if pic.reference && s.refs != 0 && id != 0 {
+                    pic.display_id = id
+                    source.reference = id
+                    source.pending_samples = pic.yuv.len()
+                } else if pic.reference && s.refs != 0 { source.samples = pic.yuv.clone() }
+                else { source.samples = std.mem.replace(mut pic.yuv,[]) }
+            }
             frame = Frame {
                 width, height, depth: s.depth, pixel_aspect: s.aspect,
                 chroma: if s.chroma == 0 { 400i64 } else { 420i64 },
                 source: move source
             }
+        } else if !pic.bytes.is_empty() {
+            frame = output420(mut decoder.colors,signal,pic.bytes,[],8,stride,rows,left,top,width,height)
+            frame.pixel_aspect = s.aspect
         } else {
             frame = cropped_frame(mut decoder.colors,signal,pic.yuv,s.depth,s.chroma,
                 stride,rows,left,top,width,height,s.aspect)

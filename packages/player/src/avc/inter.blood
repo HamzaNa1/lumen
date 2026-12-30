@@ -245,7 +245,7 @@ priv fn same_prediction(a: [Motion;2], b: [Motion;2]) -> bool {
 
 @overflow(wrap)
 priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current: i64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists,
-    part: Part, motion: [Motion;2], r: [i16], empty: bool, mut left: [i16], mut right: [i16]) {
+    part: Part, motion: [Motion;2], r: [i16], empty: bool, mut left: [i16], mut right: [i16], extra: [Picture] = []) {
     let depth = avc.config.sps.depth
     let n = area.w/4
     let m = area.h/4
@@ -264,7 +264,7 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
         let mv = motion[single]
         let w0 = sh.weights[single][mv.index.to_u64()]
         if w0.gain[plane] == (1i64<<sh.denom[plane]) && w0.add[plane] == 0 {
-            let src_pic = avc.refs[lists.frames[single][mv.index.to_u64()]].yuv
+            let src_pic = avc_ref_yuv(avc,extra,lists.frames[single][mv.index.to_u64()])
             let l = avc_sample_block(src_pic,mv,block,depth,sx!=0,mut left)
             let src = if l == 0 { left[..] } else { src_pic[l-1..] }
             let pitch = if l == 0 { block.w } else { block.stride }
@@ -301,8 +301,8 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
     }
     let ref0 = if motion[0].index < 0 { 0u64 } else { lists.frames[0][motion[0].index.to_u64()] }
     let ref1 = if motion[1].index < 0 { 0u64 } else { lists.frames[1][motion[1].index.to_u64()] }
-    let a = avc.refs[ref0].yuv
-    let b = avc.refs[ref1].yuv
+    let a = avc_ref_yuv(avc,extra,ref0)
+    let b = avc_ref_yuv(avc,extra,ref1)
     let l = avc_sample_block(a,motion[0],block,depth,sx!=0,mut left)
     let z = avc_sample_block(b,motion[1],block,depth,sx!=0,mut right)
     let blend = prediction_weights(motion,sh,plane,current,avc.config.pps.bipred)
@@ -416,9 +416,9 @@ priv fn avc_regions(field: AvcMotionField, addr: u64, whole: bool, emit: (Part,[
 }
 
 @inline(always)
-priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool, mut left: [i16], mut right: [i16]) {
+priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool, mut left: [i16], mut right: [i16], extra: [Picture] = []) {
     avc_regions(field,addr,whole,|part,mv| {
-        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty,mut left,mut right)
+        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty,mut left,mut right,extra)
     })
 }
 

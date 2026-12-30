@@ -27,6 +27,71 @@ priv struct AvcJob {
 }
 
 @overflow(wrap)
+priv fn avc_add_plane_tx(plane: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff], mut dst: [i16], base: u64, stride: u64) {
+    let bias = 6*(p.depth-8)
+    let qp = mb.qp.to_i64()+bias
+    let peak = ((1i64<<p.depth)-1).to_i16()
+    let list = 3*yes(!mb.intra)
+    let at = mb.coeff_start.to_u64()
+    if plane == 0 {
+        if mb.luma_count == 0 { return }
+        if mb.transform8 {
+            for g in 0u64..4 {
+                let n = mb.nz[BLOCK_ORDER[g*4]].to_u64()
+                if !p.cabac {
+                    for j in 1u64..4 { n += mb.nz[BLOCK_ORDER[g*4+j]].to_u64() }
+                }
+                if n == 0 { continue }
+                let start = base+(g&1)*8+(g>>1)*8*stride
+                add_inverse8_sparse(coeffs[at..at+n],qp,p.scaling.lists[6+yes(!mb.intra)],peak,mut dst,start,stride)
+                at += n
+            }
+        } else {
+            let dc = [0i64;16]
+            let scales = p.scaling.lists[list]
+            if mb.large {
+                for entry in coeffs[at..at+mb.dc[0].to_u64()] {
+                    let (i,value) = avc_unpack(entry)
+                    dc[i] = value
+                }
+                at += mb.dc[0].to_u64()
+                dc_luma(mut dc,qp,scales[0],false)
+            }
+            for j in 0u64..16 {
+                let i = BLOCK_ORDER[j].to_u64()
+                let n = mb.nz[i].to_u64()
+                if n == 0 && dc[i] == 0 { continue }
+                add_inverse4_sparse(coeffs[at..at+n],dc[i],qp,scales,mb.large,peak,mut dst,base+(i&3)*4+(i>>2)*4*stride,stride)
+                at += n
+            }
+        }
+        return
+    }
+    let count = mb.dc[plane].to_u64()
+    if count == 0 && mb.ac_count[plane-1] == 0 { return }
+    let dc = [0i64;8]
+    let q = std.num.max(0i64,chroma_qp(mb.qp.to_i64()+p.chroma[plane-1])+bias)
+    let scales = p.scaling.lists[list+plane]
+    at += mb.luma_count.to_u64()
+    if count != 0 {
+        let start = at+if plane == 1 { 0u64 } else { mb.dc[1].to_u64() }
+        for entry in coeffs[start..start+count] {
+            let (i,v) = avc_unpack(entry)
+            dc[i] = v
+        }
+        dc_chroma(mut dc,q,scales[0],false)
+    }
+    at += mb.dc[1].to_u64()+mb.dc[2].to_u64()
+    if plane == 2 { at += mb.ac_count[0].to_u64() }
+    for i in 0u64..4 {
+        let n = mb.nz[plane*16+i].to_u64()
+        if n == 0 && dc[i] == 0 { continue }
+        add_inverse4_sparse(coeffs[at..at+n],dc[i],q,scales,true,peak,mut dst,base+(i&1)*4+(i>>1)*4*stride,stride)
+        at += n
+    }
+}
+
+@overflow(wrap)
 @inline(always)
 priv fn avc_eval_plane_tx(plane: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff], mut out: [i16]) -> bool {
     let bias = 6*(p.depth-8)
@@ -125,7 +190,6 @@ priv fn avc_reconstruct(mut pic: Picture, meta: AvcMetadata, avc: Avc, sh: Slice
     }
     std.tasks.par_for_chunks_mut<i16>(mut pic.yuv,step,|group, mut strip| {
         let from = group*step
-        let r_buf = [0i16;256]
         let mc_left = [0i16;256]
         let mc_right = [0i16;256]
         let origin = from
@@ -156,13 +220,14 @@ priv fn avc_reconstruct(mut pic: Picture, meta: AvcMetadata, avc: Avc, sh: Slice
                     continue
                 }
                 mx += 1
-                let mb = avc_mb(meta,addr+1)
+                let mb = meta.items[meta.ids[addr+1]>>1]
                 if mb.intra { continue }
                 let area = AvcArea { x: (mx-1)*n, y: my*n, offset: start, w: n, h: n,
                     stride, height: height*n, base: from+base+(mx-1)*n }
-                let has = mb.cbp != 0 && avc_eval_plane_tx(plane,mb,p,tx_coeffs,mut r_buf)
-                if has { inter_picture_plane(mut strip,from,plane,mv,current,addr,area,avc,sh,lists,r_buf,false,mb.uniform,mut mc_left,mut mc_right) }
-                else { inter_picture_plane(mut strip,from,plane,mv,current,addr,area,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right) }
+                inter_picture_plane(mut strip,from,plane,mv,current,addr,area,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right)
+                if (plane == 0 && mb.cbp&15 != 0) || (plane != 0 && mb.cbp >= 16) {
+                    avc_add_plane_tx(plane,mb,p,tx_coeffs,mut strip,base+(mx-1)*n,stride)
+                }
             }
         }
     })
