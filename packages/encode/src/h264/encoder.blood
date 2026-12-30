@@ -111,7 +111,9 @@ priv fn encode_bands(mut bands: [AvcBand], src: AvcInput, tables: Cavlc, frame: 
     cancelled: () -> bool, stop: FrameStop) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
     let max_rows = 0u64
     for s in mut bands {
-        s.writer = Writer {}
+        s.writer.data.clear()
+        s.writer.word = 0
+        s.writer.used = 0
         s.row = 0
         s.run = 0
         s.qp = std.num.min(51i64,qp)
