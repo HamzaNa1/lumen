@@ -11,6 +11,7 @@ priv struct Quantizer {
     inverse: [i32;3]
     shift: i32
     bias: i32
+    max_level: i16
 }
 
 priv fn quantizer(qp: i64, is_intra: bool, attenuation: i64 = 0) -> Quantizer {
@@ -25,8 +26,9 @@ priv fn quantizer(qp: i64, is_intra: bool, attenuation: i64 = 0) -> Quantizer {
         let weight = [256i32,228,203,181,161,144]
         for i in 0u64..3 { scale[i] = (scale[i]*weight[(attenuation%6).to_u64()]+128)/256 }
     }
+    let max_level = if inv[2] > 0 && inv[2] <= 1800 { (1800/inv[2]).to_i16() } else { -1i16 }
     Quantizer { factors:scale,inverse:inv,shift:bits,
-        bias:(1i32<<bits)/(if is_intra {3i32} else {6i32}) }
+        bias:(1i32<<bits)/(if is_intra {3i32} else {6i32}),max_level }
 }
 
 @inline(always)
@@ -306,14 +308,14 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
             if counts[1] != 0 { restore4(mut pred,at+4,stride,q,ac[1],false,0,counts[1]) }
             return
         }
-        let safe = q.inverse[2] <= 1800
+        let safe = q.max_level >= 0
         if safe {
             let a0 = std.simd.i16x8.max(rows[0],zero-rows[0])
             let a1 = std.simd.i16x8.max(rows[1],zero-rows[1])
             let a2 = std.simd.i16x8.max(rows[2],zero-rows[2])
             let a3 = std.simd.i16x8.max(rows[3],zero-rows[3])
             let hi = std.simd.i16x8.max(std.simd.i16x8.max(a0,a1),std.simd.i16x8.max(a2,a3))
-            safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16())) == 0
+            safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat(q.max_level)) == 0
         }
         if safe {
             let i0 = q.inverse[0].to_i16()
@@ -560,6 +562,7 @@ priv fn residual_zero(original: [i16], pred: [i16], q: Quantizer, luma: bool, se
     true
 }
 
+@inline(always)
 @overflow(wrap)
 priv fn forward_blocks_rows(original: [i16], pred: [i16], at: u64, stride: u64, q: Quantizer, separate: bool,
     mut ac: [[i16;16]], mut dc: [i32], mut counts: [u8]) -> ([simd<i16,8>;4],bool) {
@@ -597,14 +600,14 @@ priv fn restore_quant_pair(mut pred: [i16], at: u64, stride: u64, q: Quantizer,
         return
     }
     let zero = std.simd.i16x8.splat(0)
-    let safe = q.inverse[2] <= 1800
+    let safe = q.max_level >= 0
     if safe {
         let a0 = std.simd.i16x8.max(rows[0],zero-rows[0])
         let a1 = std.simd.i16x8.max(rows[1],zero-rows[1])
         let a2 = std.simd.i16x8.max(rows[2],zero-rows[2])
         let a3 = std.simd.i16x8.max(rows[3],zero-rows[3])
         let hi = std.simd.i16x8.max(std.simd.i16x8.max(a0,a1),std.simd.i16x8.max(a2,a3))
-        safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16())) == 0
+        safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat(q.max_level)) == 0
     }
     if safe {
         let i0 = q.inverse[0].to_i16()
@@ -698,47 +701,63 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
     if residual_zero(original,pred,q,y,separate) { return }
     let dc = [0i32;16]
     if decimate && y && !separate {
-        let saved = [[std.simd.i16x8.splat(0);4];8]
-        let active = [false;8]
-        for pair in 0u64..8 {
-            let i = pair*2
-            let at = (i&3)*4+(i>>2)*64
-            let (rows,ok) = forward_blocks_rows(original,pred,at,16,q,false,mut r.ac[i..],mut dc[i..],mut mb.counts[i..])
-            saved[pair] = rows
-            active[pair] = ok
-        }
+        // At most one surviving quadrant can ever be deferred (score == 4 before mb_score reaches 5).
+        let zero8 = std.simd.i16x8.splat(0)
+        let def_r0 = [zero8;4]
+        let def_r1 = [zero8;4]
+        let def_ok0 = false
+        let def_ok1 = false
+        let def_q = 4u64
         let mb_score = 0u64
         for q_idx in 0u64..4 {
             let qx = (q_idx&1)*2
             let qy = (q_idx>>1)*8
-            let idxs = [qy+qx,qy+qx+1,qy+qx+4,qy+qx+5]
+            let i0 = qy+qx
+            let i1 = i0+4
+            let at0 = (i0&3)*4+(i0>>2)*64
+            let at1 = (i1&3)*4+(i1>>2)*64
+            let (rows0,ok0) = forward_blocks_rows(original,pred,at0,16,q,false,mut r.ac[i0..],mut dc[i0..],mut mb.counts[i0..])
+            let (rows1,ok1) = forward_blocks_rows(original,pred,at1,16,q,false,mut r.ac[i1..],mut dc[i1..],mut mb.counts[i1..])
+            if !ok0 && !ok1 { continue }
             let q_score = 0u64
-            for k in idxs {
-                if mb.counts[k] != 0 {
-                    q_score += decimate_score(r.ac[k],0)
-                    if q_score >= 4 && mb_score+q_score >= 5 { break }
+            if ok0 {
+                if mb.counts[i0] != 0 { q_score += decimate_score(r.ac[i0],0) }
+                if mb.counts[i0+1] != 0 && !(q_score >= 4 && mb_score+q_score >= 5) {
+                    q_score += decimate_score(r.ac[i0+1],0)
+                }
+            }
+            if ok1 && !(q_score >= 4 && mb_score+q_score >= 5) {
+                if mb.counts[i1] != 0 { q_score += decimate_score(r.ac[i1],0) }
+                if mb.counts[i1+1] != 0 && !(q_score >= 4 && mb_score+q_score >= 5) {
+                    q_score += decimate_score(r.ac[i1+1],0)
                 }
             }
             if q_score < 4 {
-                for k in idxs { mb.counts[k] = 0 }
-                active[(qy+qx)>>1] = false
-                active[(qy+qx+4)>>1] = false
-            } else {
-                mb_score += q_score
+                mb.counts[i0] = 0; mb.counts[i0+1] = 0; mb.counts[i1] = 0; mb.counts[i1+1] = 0
+                continue
             }
+            mb_score += q_score
+            if mb_score < 5 {
+                def_r0 = rows0; def_ok0 = ok0
+                def_r1 = rows1; def_ok1 = ok1
+                def_q = q_idx
+                continue
+            }
+            if def_q < 4 {
+                let d0 = (def_q>>1)*8+(def_q&1)*2
+                let d1 = d0+4
+                if def_ok0 { restore_quant_pair(mut pred,(d0&3)*4+(d0>>2)*64,16,q,def_r0,r.ac[d0],r.ac[d0+1],mb.counts[d0],mb.counts[d0+1]) }
+                if def_ok1 { restore_quant_pair(mut pred,(d1&3)*4+(d1>>2)*64,16,q,def_r1,r.ac[d1],r.ac[d1+1],mb.counts[d1],mb.counts[d1+1]) }
+                mb.pattern |= 1u8<<def_q.to_u8()
+                def_q = 4
+            }
+            if ok0 { restore_quant_pair(mut pred,at0,16,q,rows0,r.ac[i0],r.ac[i0+1],mb.counts[i0],mb.counts[i0+1]) }
+            if ok1 { restore_quant_pair(mut pred,at1,16,q,rows1,r.ac[i1],r.ac[i1+1],mb.counts[i1],mb.counts[i1+1]) }
+            mb.pattern |= 1u8<<q_idx.to_u8()
         }
-        if mb_score < 5 {
-            for k in 0u64..16 { mb.counts[k] = 0 }
-            return
-        }
-        for pair in 0u64..8 {
-            if !active[pair] { continue }
-            let i = pair*2
-            let at = (i&3)*4+(i>>2)*64
-            restore_quant_pair(mut pred,at,16,q,saved[pair],r.ac[i],r.ac[i+1],mb.counts[i],mb.counts[i+1])
-        }
-        for i in 0u64..16 {
-            if mb.counts[i] != 0 { mb.pattern |= 1u8<<(((i&3)>>1)+(i>>3)*2).to_u8() }
+        if mb_score < 5 && def_q < 4 {
+            let d0 = (def_q>>1)*8+(def_q&1)*2
+            mb.counts[d0] = 0; mb.counts[d0+1] = 0; mb.counts[d0+4] = 0; mb.counts[d0+5] = 0
         }
         return
     }
