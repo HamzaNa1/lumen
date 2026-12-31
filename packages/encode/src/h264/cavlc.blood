@@ -160,6 +160,7 @@ priv fn vlc_context(mb: Coded, left: Coded, top: Coded, i: u64) -> u64 {
 @overflow(wrap)
 priv fn vlc_residual(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded, r: Residual) {
     let codes = c.codes.view_of()
+    b.data.reserve(192)
     let reg = WriterReg { word:b.word,used:b.used }
     if reg.used >= 32 { reg_flush_bytes(mut b.data,mut reg) }
     let first = if mb.kind == INTRA16 { 1u64 } else { 0u64 }

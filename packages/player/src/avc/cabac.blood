@@ -467,24 +467,44 @@ pub const AVC_LAST_FRAME: [u64;14] = [166,181,195,210,213,417,572,587,601,690,61
 priv const AVC_LAST_FIELD: [u64;14] = [338,353,367,382,385,451,864,879,893,699,908,923,937,757]
 pub const AVC_LEVEL_BASE: [u64;14] = [227,237,247,257,266,426,952,962,972,708,982,992,1002,766]
 
+@inline(always)
 @overflow(wrap)
-priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
-    if !c.cabac { return se(mut c.b)? }
+priv fn mv_diff_w(mut w: CabacWindow, mut c: Entropy, base: u64, sum: i64) -> i64 {
     let offset = if sum < 3 { 0u64 } else if sum <= 32 { 1u64 } else { 2u64 }
-    let w = cabac_window(c)
-    if cabac_read(mut w,mut c,base+offset) == 0 {
-        cabac_commit(mut c,w)
-        if c.truncated { fail .Truncated }
-        return 0
-    }
+    cabac_ensure(mut w,mut c,8)
+    if cabac_read_fast(mut w,mut c,base+offset) == 0 { return 0 }
     let n = 1i64
-    while n < 9 && cabac_read(mut w,mut c,base+std.num.min(n.to_u64()+2,6)) == 1 { n += 1 }
+    while n < 9 {
+        cabac_ensure(mut w,mut c,8)
+        if cabac_read_fast(mut w,mut c,base+std.num.min(n.to_u64()+2,6)) == 0 { break }
+        n += 1
+    }
     if n == 9 { n += cabac_extension(mut w,mut c,3) }
     let neg = cabac_bypass(mut w,mut c)
+    if neg { -n } else { n }
+}
+
+@overflow(wrap)
+priv fn mv_diff_pair(mut c: Entropy, dx_sum: i64, dy_sum: i64) -> (i64,i64) fails { Error } {
+    if !c.cabac { return (se(mut c.b)?,se(mut c.b)?) }
+    let w = cabac_window(c)
+    let dx = mv_diff_w(mut w,mut c,40,dx_sum)
+    let dy = mv_diff_w(mut w,mut c,47,dy_sum)
     cabac_commit(mut c,w)
     if c.invalid { fail .Video }
     if c.truncated { fail .Truncated }
-    if neg { -n } else { n }
+    (dx,dy)
+}
+
+@overflow(wrap)
+priv fn mv_diff(mut c: Entropy, base: u64, sum: i64) -> i64 fails { Error } {
+    if !c.cabac { return se(mut c.b)? }
+    let w = cabac_window(c)
+    let v = mv_diff_w(mut w,mut c,base,sum)
+    cabac_commit(mut c,w)
+    if c.invalid { fail .Video }
+    if c.truncated { fail .Truncated }
+    v
 }
 
 @inline(always)

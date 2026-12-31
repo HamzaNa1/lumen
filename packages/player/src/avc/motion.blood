@@ -296,8 +296,7 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
             else { Motion {} }
         if !cc.ready && mx > 0 && pos.addr > pos.width+pos.first { cc = avc_motion(pic.mv,(pos.addr-pos.width-1)*16+15)[0] }
         let pred = predictor([a,b,cc],Part {},idx,skipped)
-        let dx = if skipped { 0i64 } else { mv_diff(mut c,40,a.dx.to_i64()+b.dx.to_i64())? }
-        let dy = if skipped { 0i64 } else { mv_diff(mut c,47,a.dy.to_i64()+b.dy.to_i64())? }
+        let (dx,dy) = if skipped { (0i64,0i64) } else { mv_diff_pair(mut c,a.dx.to_i64()+b.dx.to_i64(),a.dy.to_i64()+b.dy.to_i64())? }
         let mv = Motion {
             x: to_mv(pred.x.to_i64()+dx), y: to_mv(pred.y.to_i64()+dy),
             dx: std.num.min(33i64,dx.abs()).to_u8(), dy: std.num.min(66i64,dy.abs()).to_u8(),
@@ -356,15 +355,20 @@ priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, s
             }
             let group = if part.sub { part.y/2*2+part.x/2 } else { i }
             let index = selections[group][list]
-            let n = candidates(pic,pos,part,list)
-            let pred = if late { Motion {} } else { predictor(n,part,index,skipped) }
-            let dx = if skipped { 0i64 } else { mv_diff(mut c,40,n[0].dx.to_i64()+n[1].dx.to_i64())? }
-            let dy = if skipped { 0i64 } else { mv_diff(mut c,47,n[0].dy.to_i64()+n[1].dy.to_i64())? }
+            let (pred,dx_sum,dy_sum) = if late {
+                let na = neighbor(pic,pos,part.x.to_i64()-1,part.y.to_i64(),list,false)
+                let nb = neighbor(pic,pos,part.x.to_i64(),part.y.to_i64()-1,list,false)
+                (Motion {},na.dx.to_i64()+nb.dx.to_i64(),na.dy.to_i64()+nb.dy.to_i64())
+            } else {
+                let n = candidates(pic,pos,part,list)
+                (predictor(n,part,index,skipped),n[0].dx.to_i64()+n[1].dx.to_i64(),n[0].dy.to_i64()+n[1].dy.to_i64())
+            }
+            let (dx,dy) = if skipped { (0i64,0i64) } else { mv_diff_pair(mut c,dx_sum,dy_sum)? }
             let mv = Motion {
                 x: to_mv(pred.x.to_i64()+dx), y: to_mv(pred.y.to_i64()+dy),
                 dx: std.num.min(33i64,dx.abs()).to_u8(), dy: std.num.min(66i64,dy.abs()).to_u8(),
                 index, ready: !late, bottom: reference_field(pos,index),
-                poc: avc.refs[lists.frames[list][index.to_u64()>>yes(pos.field)]].poc.to_i32()
+                poc: if late { 0i32 } else { avc.refs[lists.frames[list][index.to_u64()>>yes(pos.field)]].poc.to_i32() }
             }
             set_zone(mut pic.mv,pos,part,list,mv)
         }

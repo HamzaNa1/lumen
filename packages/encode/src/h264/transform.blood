@@ -714,7 +714,10 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
             let idxs = [qy+qx,qy+qx+1,qy+qx+4,qy+qx+5]
             let q_score = 0u64
             for k in idxs {
-                if mb.counts[k] != 0 { q_score += decimate_score(r.ac[k],0) }
+                if mb.counts[k] != 0 {
+                    q_score += decimate_score(r.ac[k],0)
+                    if q_score >= 4 && mb_score+q_score >= 5 { break }
+                }
             }
             if q_score < 4 {
                 for k in idxs { mb.counts[k] = 0 }

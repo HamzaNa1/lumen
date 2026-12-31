@@ -2023,6 +2023,19 @@ pub fn avc_loop_v_chroma_u8(mut pixels: [u8], x: u64, y: u64, stride: u64, stren
     avc_filter_edge_u8(mut pixels,at,1,stride,2,AvcLimit { alpha:i,beta:BETA[i] },strength,true)
 }
 
+pub fn avc_loop_v_chroma_mb_u8(mut pixels: [u8], x: u64, y: u64, stride: u64, active: u64, qp0: i64, qp_int: i64, strengths: [u8;16]) {
+    if active == 0 || stride < 8 || x+8 > stride || (y+8)*stride > pixels.len() { return }
+    let lim0 = if active&1 != 0 && qp0 >= 16 && qp0 <= 51 {
+        let i = (qp0-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    let internal = if active&4 != 0 && qp_int >= 16 && qp_int <= 51 {
+        let i = (qp_int-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    avc_filter_v_chroma_mb_u8(mut pixels,y*stride,x,stride,active,lim0,internal,strengths)
+}
+
 pub fn avc_loop_v_mb_u8(mut pixels: [u8], x: u64, y: u64, stride: u64, active: u64, qp0: i64, qp_int: i64, strengths: [u8;16]) {
     if active == 0 || stride < 16 || x+16 > stride || (y+16)*stride > pixels.len() { return }
     let lim0 = if active&1 != 0 && qp0 >= 16 && qp0 <= 51 {

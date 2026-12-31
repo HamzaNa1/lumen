@@ -152,13 +152,13 @@ priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: 
     let sum = 0u64
     if height == 16 && pitch == 16 && limit < 16*16*255 {
         let sa = a[..256]
-        for i in 0u64..8 {
-            sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
-        }
+        for i in 0u64..4 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
         if sum >= limit { return limit }
-        for i in 8u64..16 {
-            sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
-        }
+        for i in 4u64..8 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        if sum >= limit { return limit }
+        for i in 8u64..12 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        if sum >= limit { return limit }
+        for i in 12u64..16 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
         return sum
     }
     let sa = a[..(height-1)*pitch+16]
@@ -194,13 +194,23 @@ priv fn widen8_u8_enc(src: [u8], at: u64) -> simd<i16,8> {
 
 @inline
 @overflow(wrap)
-priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64) -> u64 {
+priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64, limit: u64 = std.u64.MAX) -> u64 {
     if height > 0 && height <= 16 && pitch <= 65536 && stride <= 65536 &&
         (height-1)*pitch+16 <= a.len() && start+(height-1)*stride+16 <= b.len() {
         let mask = std.simd.u8x16.from_array([255u8,255,255,255,255,255,255,255,0,0,0,0,0,0,0,0])
         let sa = a[..(height-1)*pitch+16]
         let sb = b[start..start+(height-1)*stride+16]
         let sum = 0u64
+        if height == 16 && limit < 8*16*255 {
+            for i in 0u64..8 {
+                sum += row_psad16_u8(std.simd.u8x16.load(sa,i*pitch)&mask,std.simd.u8x16.load(sb,i*stride)&mask)
+            }
+            if sum >= limit { return limit }
+            for i in 8u64..16 {
+                sum += row_psad16_u8(std.simd.u8x16.load(sa,i*pitch)&mask,std.simd.u8x16.load(sb,i*stride)&mask)
+            }
+            return sum
+        }
         for i in 0u64..height {
             sum += row_psad16_u8(std.simd.u8x16.load(sa,i*pitch)&mask,std.simd.u8x16.load(sb,i*stride)&mask)
         }
@@ -217,7 +227,7 @@ priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u
 
 @inline(always)
 priv fn block_sad_u8(a: [u8], b: [u8], from: u64, pitch: u64, w: u64, h: u64, limit: u64 = std.u64.MAX) -> u64 {
-    if w == 16 { sad16_u8(a,16,b,from,pitch,h,limit) } else { sad8_u8(a,16,b,from,pitch,h) }
+    if w == 16 { sad16_u8(a,16,b,from,pitch,h,limit) } else { sad8_u8(a,16,b,from,pitch,h,limit) }
 }
 
 @inline(always)
@@ -257,7 +267,7 @@ priv fn border_sad(s: Search, v: Vector, limit: u64) -> u64 {
 @inline
 @overflow(wrap)
 priv fn try_vector(mut s: Search, dx: i64, dy: i64) {
-    if dx < -1024 || dx > 1023 || dy < -512 || dy > 511 { return }
+    if dx < -1024 || dx > 1023 || dy < -256 || dy > 255 { return }
     let x = s.x.to_i64()+(dx>>2)
     let y = s.y.to_i64()+(dy>>2)
     if x < 0 || y < 0 || x+s.w.to_i64() > s.ref.width.to_i64() || y+s.h.to_i64() > s.ref.height.to_i64() { return }
@@ -347,7 +357,7 @@ priv fn hexagon_dir(mut s: Search, prev: Vector) {
 @inline
 @overflow(wrap)
 priv fn try_vector_coarse(mut s: Search, dx: i64, dy: i64) {
-    if dx < -1024 || dx > 1023 || dy < -512 || dy > 511 { return }
+    if dx < -1024 || dx > 1023 || dy < -256 || dy > 255 { return }
     let x = s.x.to_i64()+(dx>>2)
     let y = s.y.to_i64()+(dy>>2)
     if x < 0 || y < 0 || x+16 > s.ref.width.to_i64() || y+16 > s.ref.height.to_i64() { return }
@@ -608,6 +618,63 @@ priv fn compensate_plane(ref: Reference, x: u64, y: u64, mb: Coded, plane_start:
                 }
                 continue
             }
+            if plane != 0 && cols == 8 {
+                let cw = ref.width/2
+                let ch = ref.height/2
+                let cx = ((x+px)/2).to_i64()+(v.x.to_i64()>>3)
+                let cy = ((y+py)/2).to_i64()+(v.y.to_i64()>>3)
+                let fx = v.x&7
+                let fy = v.y&7
+                let bx = if fx == 0 { 8i64 } else { 9i64 }
+                let by = if fy == 0 { rows.to_i64() } else { rows.to_i64()+1 }
+                if cx >= 0 && cy >= 0 && cx+bx <= cw.to_i64() && cy+by <= ch.to_i64() {
+                    let base = origin+cy.to_u64()*cw+cx.to_u64()
+                    if (fx|fy) == 0 {
+                        for j in 0u64..rows {
+                            std.simd.i16x8.store_slice(widen8_u8_enc(ref.data,base+j*cw),mut prediction,pos+j*8)
+                        }
+                    } else if fy == 0 {
+                        let w0 = std.simd.i16x8.splat(8-fx)
+                        let w1 = std.simd.i16x8.splat(fx)
+                        let r4 = std.simd.i16x8.splat(4)
+                        let sh3 = std.simd.i16x8.splat(3)
+                        for j in 0u64..rows {
+                            let at = base+j*cw
+                            let v = (w0*widen8_u8_enc(ref.data,at)+w1*widen8_u8_enc(ref.data,at+1)+r4)>>sh3
+                            std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
+                        }
+                    } else if fx == 0 {
+                        let w0 = std.simd.i16x8.splat(8-fy)
+                        let w1 = std.simd.i16x8.splat(fy)
+                        let r4 = std.simd.i16x8.splat(4)
+                        let sh3 = std.simd.i16x8.splat(3)
+                        let top = widen8_u8_enc(ref.data,base)
+                        for j in 0u64..rows {
+                            let bot = widen8_u8_enc(ref.data,base+(j+1)*cw)
+                            std.simd.i16x8.store_slice((w0*top+w1*bot+r4)>>sh3,mut prediction,pos+j*8)
+                            top = bot
+                        }
+                    } else {
+                        let w00 = std.simd.i16x8.splat((8-fx)*(8-fy))
+                        let w01 = std.simd.i16x8.splat(fx*(8-fy))
+                        let w10 = std.simd.i16x8.splat((8-fx)*fy)
+                        let w11 = std.simd.i16x8.splat(fx*fy)
+                        let r32 = std.simd.i16x8.splat(32)
+                        let sh6 = std.simd.i16x8.splat(6)
+                        let t0 = widen8_u8_enc(ref.data,base)
+                        let t1 = widen8_u8_enc(ref.data,base+1)
+                        for j in 0u64..rows {
+                            let at = base+(j+1)*cw
+                            let b0 = widen8_u8_enc(ref.data,at)
+                            let b1 = widen8_u8_enc(ref.data,at+1)
+                            let v = (w00*t0+w01*t1+w10*b0+w11*b1+r32)>>sh6
+                            std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
+                            t0 = b0; t1 = b1
+                        }
+                    }
+                    continue
+                }
+            }
             if cols == pitch {
                 player.avc_inter_block_u8(ref.data[origin..],ref.width/factor,ref.height/factor,
                     (x+px)/factor,(y+py)/factor,cols,rows,v.x,v.y,plane != 0,mut prediction[pos..pos+pitch*rows])
@@ -637,16 +704,26 @@ priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start:
         let sum = 0u64
         if h == 16 {
             let s0 = src[..256]
-            for y in 0u64..8 {
+            for y in 0u64..4 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            if sum >= limit { return limit }
+            for y in 4u64..8 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            if sum >= limit { return limit }
+            for y in 8u64..12 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            if sum >= limit { return limit }
+            for y in 12u64..16 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            return sum
+        }
+        let s0 = src[..(h-1)*16+16]
+        if h == 8 {
+            for y in 0u64..4 {
                 sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
             }
             if sum >= limit { return limit }
-            for y in 8u64..16 {
+            for y in 4u64..8 {
                 sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
             }
             return sum
         }
-        let s0 = src[..(h-1)*16+16]
         for y in 0u64..h {
             sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
         }
@@ -658,6 +735,18 @@ priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start:
         let sb = b[start..start+(h-1)*stride+16]
         let s0 = src[..(h-1)*16+16]
         let sum = 0u64
+        if h == 16 {
+            for y in 0u64..8 {
+                let prediction = avg_u8x16(std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
+                sum += row_psad16_u8(std.simd.u8x16.load(s0,y*16)&mask,prediction&mask)
+            }
+            if sum >= limit { return limit }
+            for y in 8u64..16 {
+                let prediction = avg_u8x16(std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
+                sum += row_psad16_u8(std.simd.u8x16.load(s0,y*16)&mask,prediction&mask)
+            }
+            return sum
+        }
         for y in 0u64..h {
             let prediction = avg_u8x16(std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
             sum += row_psad16_u8(std.simd.u8x16.load(s0,y*16)&mask,prediction&mask)

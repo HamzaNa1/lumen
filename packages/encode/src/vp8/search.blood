@@ -105,7 +105,32 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
     let sum = std.simd.i16x16.splat(0)
     if fx == 0 || fy == 0 {
         let step = if fy == 0 { 1u64 } else { stride }
-        let weight = std.simd.i16x16.splat((fx+fy).to_i16())
+        let w = fx+fy
+        if w == 2 || w == 6 {
+            let zero = std.simd.i16x16.splat(0)
+            let two = std.simd.i16x16.splat(2)
+            let one = std.simd.i16x16.splat(1)
+            let heavy_a = w == 2
+            for i in 0u64..8 {
+                let from = i*stride
+                let a = vp_samples(sb,from)
+                let b = vp_samples(sb,from+step)
+                let pred = if heavy_a { ((a<<one)+a+b+two)>>two } else { (a+(b<<one)+b+two)>>two }
+                let diff = std.simd.i16x16.load_slice(o16,i*16)-pred
+                sum = std.simd.i16x16.wrapping_add(sum,i16x16_max(diff,zero-diff))
+            }
+            if sad_reduce16(sum) >= limit { return limit }
+            for i in 8u64..16 {
+                let from = i*stride
+                let a = vp_samples(sb,from)
+                let b = vp_samples(sb,from+step)
+                let pred = if heavy_a { ((a<<one)+a+b+two)>>two } else { (a+(b<<one)+b+two)>>two }
+                let diff = std.simd.i16x16.load_slice(o16,i*16)-pred
+                sum = std.simd.i16x16.wrapping_add(sum,i16x16_max(diff,zero-diff))
+            }
+            return sad_reduce16(sum)
+        }
+        let weight = std.simd.i16x16.splat(w.to_i16())
         for i in 0u64..8 {
             let from = i*stride
             sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))
