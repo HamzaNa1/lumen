@@ -490,6 +490,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
   let lastHeaderKey = ''
   let lastStatusKey = ''
   let lastPanelsKey = ''
+  const qualityValue = el('span', { className: 'media-player-quality-value' })
 
   function update(s) {
     latest = s
@@ -602,11 +603,12 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
       updateReport(p.infoSections)
     }
 
+    if (qualityValue.textContent !== p.qualityLabel) qualityValue.textContent = p.qualityLabel
     const panelsKey = JSON.stringify({
-      inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning, tn: p.trackNotice, su: p.subtitlesUnavailable,
       aid: p.audioId, subid: p.subtitleId, menu: s.menu,
-      label: p.qualityLabel, audio: p.audioOptions, subtitles: p.subtitleOptions,
+      audio: p.audioOptions, subtitles: p.subtitleOptions,
       choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
       w: watchPanelKey(s),
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
@@ -645,7 +647,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
             onClick: () => dispatch({ kind: 'action', name: 'player-quality-open' }),
           }, [
             el('span', { text: 'Quality' }),
-            el('span', { className: 'media-player-quality-value', text: p.qualityLabel }),
+            qualityValue,
           ]))
           const warning = p.trackWarning || p.trackNotice
           if (warning) panel.appendChild(el('div', { role: p.trackWarning ? 'alert' : 'note', text: warning }))

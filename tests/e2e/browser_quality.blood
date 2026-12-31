@@ -121,7 +121,8 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,"internal:role=menuitemradio[name=/^720p/]","May buffer")?
     d.activate(p,"Back to settings")?
-    d.activate(p,"Playback settings")?
+    d.hover(p,QUALITY_CHOICE)?
+    d.mouse_down(p)?
     probe_browser(mut d,p,"stalls")?
     media_rate(mut d,session,lab.origin,-1)?
     let end = pw.deadline(ADAPTIVE_DURATION*1000)
@@ -129,11 +130,11 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
         check(video_property(mut d,p,"ended")? != "true","The connection recovered but playback never stepped back up.")?
         pending(end,"the first 720p frame")?
     }
-    show_options(mut d,p)?
     d.text_is(p,QUALITY_DISPLAY,"Auto (720p)")?
     check(d.times(p,"request","GET","p/1.ts") == 1,"Auto replaced the second video segment during recovery.")?
     check(d.evaluate(p,pw.global().get("__lumenStalls"))? == "0","Playback stalled during adaptive recovery.")?
-    d.click(p,QUALITY_CHOICE)?
+    d.mouse_up(p)?
+    d.visible(p,pw.role("menu","Quality"))?
     d.exact_count(p,ORIGINAL_QUALITY,0)?
     d.routes(p,[saving()])?
     d.click(p,"internal:role=menuitemradio[name=/^480p/]")?
