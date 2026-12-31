@@ -135,17 +135,16 @@ priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgRe
 }
 
 priv fn dispatch_local(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, cmd: app.HostCmd)
-    needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
+    needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
     let r = handle_local_request(mut rt.profile, mut rt.conn, cmd.method, cmd.path, cmd.body)
     local_result(mut rt, mut scene, mut a, cmd.id, cmd.method != "GET", move r)
 }
 
 priv fn local_result(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, id: u32, changed: bool, move r: LocalReply)
-    needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
+    needs { std.sys.Clock } {
     if changed && r.status >= 200 && r.status < 300 {
         schedule_routes(mut rt.conn)
-        let saved = handle_local_request(mut rt.profile, mut rt.conn, "GET", "/local/accounts", "")
-        deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved.body })
+        deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved_accounts(rt.profile) })
     }
     deliver(mut scene, mut a, app.HostEvent { kind: "local", id, status: r.status, body: r.body })
 }
@@ -362,7 +361,7 @@ priv fn drain_bg_results(
                 if rt.profile.save_accounts(saved) {
                     rt.conn = move conn
                     schedule_routes(mut rt.conn)
-                    deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: rt.profile.registry.summary(false) })
+                    deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved_accounts(rt.profile) })
                 }
             }
             .Watch { generation, socket } => attach_watch(mut rt, mut scene, mut a, generation, move socket)

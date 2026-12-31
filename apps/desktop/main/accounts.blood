@@ -249,27 +249,27 @@ priv fn remove_account(mut p: Profile, id: str) -> LocalReply needs { db.Native,
     LocalReply { status: 200, body }
 }
 
+priv fn saved_accounts(p: Profile) -> str {
+    let summary = p.registry.summary(false)
+    if p.registry.activeConnectionId is .Some(aid) {
+        let has_dl = wire.elements(wire.field(p.downloads_json, "downloads")).any(|d| wire.text(d, "connectionId") == aid)
+        if has_dl { return wire.extend(summary, "\"offlineConnectionId\":${wire.quote(aid)}") }
+    }
+    summary
+}
+
 pub fn handle_local_request(
     mut p: Profile,
     mut conn: ActiveConnection,
     method: str,
     path: str,
     body: str,
-) -> LocalReply needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
+) -> LocalReply needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.Unsafe } {
     if connection_job(p, conn, method, path, body) is .Some(job) {
         return accept_connection(mut p, mut conn, connect_server(move job))
     }
     match "$method $path" {
-        "GET /local/accounts" => {
-            let summary = p.registry.summary(false)
-            if p.registry.activeConnectionId is .Some(aid) {
-                let has_dl = wire.elements(wire.field(p.downloads_json, "downloads")).any(|d| wire.text(d, "connectionId") == aid)
-                if has_dl {
-                    return LocalReply { status: 200, body: wire.extend(summary, "\"offlineConnectionId\":${wire.quote(aid)}") }
-                }
-            }
-            LocalReply { status: 200, body: summary }
-        }
+        "GET /local/accounts" => LocalReply { status: 200, body: saved_accounts(p) },
         "GET /local/discover-lan" => LocalReply { status: 200, body: discover_lan_servers(discovery_options()) },
         "POST /local/open-downloads" => {
             let cid = wire.text(body, "connectionId")

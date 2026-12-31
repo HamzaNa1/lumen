@@ -12,17 +12,6 @@ priv struct Advertisement {
     seen: Vec<str> = []
 }
 
-priv fn tunnel(info: net.Interface) -> bool {
-    if info.tunnel { return true }
-    let name = std.text.ascii_lower_str(info.name)
-    for prefix in ["tailscale","wg","zt","feth","utun","tun","tap","ipsec","nebula"] {
-        if name.starts_with(prefix) { return true }
-    }
-    if name.starts_with("wt") && name.len() > 2 && wire.digit(name.byte(2)) { return true }
-    for text in ["wireguard","zerotier","openvpn","netbird","vpn"] { if name.contains(text) { return true } }
-    false
-}
-
 priv fn advertise(mut result: Advertisement, addr: wire.Origin, vpn: bool) {
     let origin = addr.text()
     if result.seen.contains(origin) { return }
@@ -42,7 +31,7 @@ priv fn detected_routes(cfg: Config, interfaces: Vec<net.Interface>, port: i32, 
     let wild = cfg.host == "0.0.0.0" || cfg.host == "::" || cfg.host == "[::]"
     let host = if wild || cfg.host == "localhost" { "127.0.0.1" } else { cfg.host.clone() }
     let vpn = false
-    for v in interfaces { if v.address == host && tunnel(v) { vpn = true } }
+    for v in interfaces { if v.address == host && v.is_tunnel() { vpn = true } }
     if wire.host_scope(host) != "remote" { advertise(mut result,wire.Origin { host,port: port.to_i64(),secure },vpn) }
     if !wild { return result }
     if cfg.host != "0.0.0.0" { advertise(mut result,wire.Origin { host:"::1",port:port.to_i64(),secure },false) }
@@ -53,7 +42,7 @@ priv fn detected_routes(cfg: Config, interfaces: Vec<net.Interface>, port: i32, 
         if v6 && cfg.host == "0.0.0.0" { continue }
         let scope = wire.host_scope(ip)
         if scope != "lan" && scope != "vpn" { continue }
-        let is_vpn = scope == "vpn" || tunnel(info)
+        let is_vpn = scope == "vpn" || info.is_tunnel()
         let rank = if ip.starts_with("192.168.") { 0i64 }
             else if ip.starts_with("10.") { 1 } else if ip.starts_with("172.") { 2 }
             else if v6 && (ip.starts_with("fc") || ip.starts_with("fd")) { 3 }

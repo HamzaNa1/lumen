@@ -24,7 +24,7 @@ priv fn discovery_reply(peer: std.sys.SocketAddr, body: str) -> Option<Nearby> {
     .Some(Nearby { origin: wire.Origin { secure: false, host, port }.text(), server })
 }
 
-priv fn discover_udp(opts: DiscoveryOptions, mut candidates: Vec<Nearby>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn discover_udp(opts: DiscoveryOptions, mut candidates: Vec<Nearby>) needs { net.Http, std.Unsafe, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let custom = !opts.port.is_empty()
     if !custom && !opts.local.is_empty() { return }
     let port = if custom { std.num.parse_i64(opts.port) ?? { return } } else { wire.DISCOVERY_PORT }
@@ -37,7 +37,20 @@ priv fn discover_udp(opts: DiscoveryOptions, mut candidates: Vec<Nearby>) needs 
     std.sys.Poll.register_fd(mut poller,fd.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable)) ?? { return }
     let target = if custom { std.sys.SocketAddr.localhost(port.to_u16()) }
         else { std.sys.SocketAddr.parse_ip(wire.MULTICAST,port.to_u16()) ?? { return } }
-    let _ = std.sys.Net.send_to(fd,target,wire.DISCOVERY) ?? { return }
+    let sent = (try std.sys.Net.send_to(fd,target,wire.DISCOVERY)) is .Ok(_)
+    // The default multicast route may point into a VPN instead of the LAN.
+    if !custom && (try std.sys.Net.set_broadcast(fd,true)) is .Ok(_) {
+        let networks: Vec<u32> = []
+        for nic in net.interfaces() {
+            if networks.len() == 16 { break }
+            let ip = nic.broadcast() ?? { continue }
+            if networks.contains(ip.bits()) { continue }
+            networks.push(ip.bits())
+            let address = std.sys.SocketAddr.v4(ip,target.port())
+            if (try std.sys.Net.send_to(fd,address,wire.DISCOVERY)) is .Ok(_) { sent = true }
+        }
+    }
+    if !sent { return }
     let events: Vec<std.sys.PollEvent> = []
     let until = std.sys.Clock.now()+450000000
     for _ in 0..64 {
@@ -54,7 +67,7 @@ priv fn discover_udp(opts: DiscoveryOptions, mut candidates: Vec<Nearby>) needs 
     }
 }
 
-priv fn discover_lan_servers(opts: DiscoveryOptions) -> str needs { net.Http, std.sys.Net, std.sys.Clock } {
+priv fn discover_lan_servers(opts: DiscoveryOptions) -> str needs { net.Http, std.Unsafe, std.sys.Net, std.sys.Clock } {
     let candidates: Vec<Nearby> = []
     if opts.local.is_empty() {
         candidates.push(Nearby { origin: "http://127.0.0.1:3210" })
