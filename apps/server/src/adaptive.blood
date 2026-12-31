@@ -82,7 +82,7 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
     }
     let threads = settings.threads.to_u64()
     let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
-        threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r))
+        threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r),settings.encoder != "cpu")
         ?? { fail service_unavailable("Cannot read this video track") }
     if settings.encoder == "vaapi" {
         let depth = 10u64

@@ -32,18 +32,20 @@ pub struct VideoSegment {
     priv terminal: bool
     priv exhausted: bool = false
     priv threads: u64
+    priv enc_threads: u64
     priv cpu: PictureEncoder = .Empty
     priv pictures: Pictures = Pictures {}
 }
 
 pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, bitrate: u64, threads: u64,
-    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool, hardware: bool = false)
     -> VideoSegment needs { std.tasks.Tasks } fails { player.Error } {
     if height < 2 || total_ms > 604800000 || start_ms >= total_ms { fail .Limit }
     let terminal = total_ms-start_ms <= 4000
     let stub = terminal && total_ms-start_ms <= 100
+    let (dec_threads,enc_threads) = if !hardware && height >= 360 { pipeline_threads(height,threads) } else { (threads,threads) }
     let target = player.Selection { seconds:start_ms.to_f64()/1000.0,audio:0 }
-    let src = Source.open(size,target,load,cancelled,(start_ms+4000).to_f64()/1000.0,if terminal { 1.0 } else { 0.0 },true,threads)?
+    let src = Source.open(size,target,load,cancelled,(start_ms+4000).to_f64()/1000.0,if terminal { 1.0 } else { 0.0 },true,dec_threads)?
     let start = start_ms*90
     let end = std.num.min(start_ms+4000,total_ms)*90
     let last = player.Frame.empty()
@@ -63,9 +65,9 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
     if last.width == 0 { fail .Video }
     let video = video_format(last,src.fps,height,bitrate)?
     let scale = Scaler {}
-    let _ = scale.frame_from(mut src,mut last,video,threads,cancelled)?
+    let _ = scale.frame_from(mut src,mut last,video,dec_threads,cancelled)?
     src.recycle(mut last)
-    VideoSegment { video,src,scale,pts,end,terminal,stub,threads,exhausted }
+    VideoSegment { video,src,scale,pts,end,terminal,stub,threads:dec_threads,enc_threads,exhausted }
 }
 
 pub fn VideoSegment.pixels(part: VideoSegment) -> [u8] { part.scale.pixels() }
@@ -129,7 +131,7 @@ pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
     if cancelled() { fail .Limit }
     let encoder = std.mem.replace(mut part.cpu,.Empty)
-    if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.threads)? } }
+    if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.enc_threads)? } }
     if part.pictures.ready.is_empty() && (part.stub || part.exhausted || !pipeline(part.video,part.threads)) {
         let (cpu,packet) = encode_frame(move encoder,part.pixels(),cancelled)?
         mux.write(packet.view_of(),part.pts,part.index == 0)?

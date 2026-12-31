@@ -66,6 +66,18 @@ priv fn pipeline(v: Video, threads: u64) -> bool needs { std.tasks.Tasks } {
     threads != 1 && std.tasks.Tasks.width() >= 3 && v.height >= 360
 }
 
+// Split concurrent decode+encode workers so overlapping stages stay within the thread budget
+// instead of spawning 2*threads SIMD workers and hitting SMT contention on physical cores.
+priv fn pipeline_threads(height: u64, threads: u64) -> (u64,u64) needs { std.tasks.Tasks } {
+    let w = parallelism(threads)
+    if w <= 3 || std.tasks.Tasks.width() < 3 { return (w,w) }
+    let dec = if height > 0 && height <= 480 { std.num.max(2u64,(w*3+2)/4) }
+        else if height > 0 && height <= 720 { std.num.max(2u64,(w*5+4)/8) }
+        else { std.num.max(2u64,w/2) }
+    let enc = std.num.max(1u64,w-dec)
+    (dec,enc)
+}
+
 // AVC often reconstructs a reference picture and three dependent pictures together.
 // Keep both sides of the pipeline bounded to four pictures and 12 MiB each at 1080p.
 priv fn group_size(v: Video) -> u64 {

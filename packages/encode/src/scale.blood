@@ -431,15 +431,7 @@ priv fn plane(mut t: Planes, src: player.Yuv, channel: u64, w: u64, h: u64, pad:
     if (p.width == w || (pad && p.width+1 == w)) && (p.height == h || (pad && p.height+1 == h)) {
         if !src.bytes.is_empty() && src.wide.is_empty() {
             if w == p.width && p.stride == w && h == p.height {
-                if w*h >= 262144 && threads > 1 {
-                    let rows = (h+threads-1)/threads
-                    std.tasks.par_for_chunks_mut<u8>(mut dst,w*rows,|part,mut pixels| {
-                        let start = p.offset+part*rows*w
-                        let _ = std.slice.copy_from(mut pixels,src.bytes[start..start+pixels.len()])
-                    })
-                } else {
-                    let _ = std.slice.copy_from(mut dst,src.bytes[p.offset..p.offset+w*h])
-                }
+                let _ = std.slice.copy_from(mut dst,src.bytes[p.offset..p.offset+w*h])
                 return
             }
             for y in 0u64..h {
@@ -499,6 +491,18 @@ pub fn parallelism(threads: u64) -> u64 needs { std.tasks.Tasks } {
 priv fn scale_yuv(mut s: Scaler, src: player.Yuv, w: u64, h: u64, pad: bool, workers: u64, cancelled: () -> bool, bt601: bool)
     needs { std.tasks.Tasks } fails { player.Error } {
     let len = w*h
+    let p0 = src.planes[0]
+    let p1 = src.planes[1]
+    let p2 = src.planes[2]
+    if !src.bytes.is_empty() && src.wide.is_empty() &&
+        p0.width == w && p0.height == h && p0.stride == w && p0.offset == 0 &&
+        p1.width == w/2 && p1.height == h/2 && p1.stride == w/2 && p1.offset == len &&
+        p2.width == w/2 && p2.height == h/2 && p2.stride == w/2 && p2.offset == len+len/4 &&
+        src.bytes.len() >= len+len/2 {
+        let _ = std.slice.copy_from(mut s.output,src.bytes[..len+len/2])
+        matrix420_parallel(mut s.output,mut s.uv_copy,w,h,src.matrix,src.full,bt601,workers)
+        return
+    }
     plane(mut s.luma,src,0,w,h,pad,workers,mut s.output.slice_mut(0,len))
     if cancelled() { fail .Limit }
     plane(mut s.chroma,src,1,w/2,h/2,pad,workers,mut s.output.slice_mut(len,len+len/4))

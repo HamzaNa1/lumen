@@ -73,7 +73,11 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
         }
     }
     if !select.video && !pass_video.active && !pass_audio.active && select.audio == 0 { fail .Unsupported }
-    let src = indexed_source(move reader,move movie,select,true,settings.threads)?
+    let decode_threads = if settings.video == .Avc || settings.video == .Vp8 {
+        let (dec,_) = pipeline_threads(1080,settings.threads)
+        dec
+    } else { settings.threads }
+    let src = indexed_source(move reader,move movie,select,true,decode_threads)?
     Progressive { src,settings,pass_video,pass_audio,image,sound,voice }
 }
 
@@ -158,23 +162,28 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
         return
     }
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
+    let (dec_t,enc_t) = if p.settings.video == .Avc || p.settings.video == .Vp8 {
+        pipeline_threads(p.format.height,p.settings.threads)
+    } else { (p.settings.threads,p.settings.threads) }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
-        if p.settings.video == .Vp8 { p.encoder = .Vp8 { state:Vp8.new(p.format,p.settings.threads)? } }
+        let (_,e_t) = pipeline_threads(p.format.height,p.settings.threads)
+        enc_t = e_t
+        if p.settings.video == .Vp8 { p.encoder = .Vp8 { state:Vp8.new(p.format,enc_t)? } }
         else {
             let density = p.format.width*p.format.height*p.format.rate/p.format.divisor
             p.format.bitrate = std.num.clamp(if p.settings.video == .Device { density/6 } else { density },
                 500000u64,50000000u64)
         }
         if p.settings.video == .Avc {
-            let h264 = H264.new(p.format,p.settings.threads,.Some(23),true)?
+            let h264 = H264.new(p.format,enc_t,.Some(23),true)?
             let config = h264.avc_config()?
             p.image = stream.Mp4Track { width:p.format.width,height:p.format.height,config:move config }
             p.encoder = .Avc { state:move h264 }
         }
     }
     // VP8 decoders can enforce the bitstream's BT.601 matrix even when WebM says otherwise.
-    let _ = p.scale.frame_from(mut p.src,mut item.frame,p.format,p.settings.threads,cancelled,p.settings.video == .Vp8)?
+    let _ = p.scale.frame_from(mut p.src,mut item.frame,p.format,dec_t,cancelled,p.settings.video == .Vp8)?
     p.src.recycle(mut item.frame)
     p.pts = pts
     if p.settings.video == .Device {
