@@ -60,19 +60,31 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
     let sb = src[at..at+16*stride+17]
     let o8 = original_u8[..256]
     let o16 = original[..256]
-    if (fx == 0 && fy == 4) || (fy == 0 && fx == 4) {
-        let step = if fy == 0 { 1u64 } else { stride }
-        let sum = std.simd.i16x16.splat(0)
+    if fy == 0 && fx == 4 {
+        let sum = 0u64
         for i in 0u64..8 {
             let from = i*stride
-            sum = avg_sad_add_row(sum,std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+step))
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+1))
         }
-        if sad_reduce16(sum) >= limit { return limit }
+        if sum >= limit { return limit }
         for i in 8u64..16 {
             let from = i*stride
-            sum = avg_sad_add_row(sum,std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+step))
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+1))
         }
-        return sad_reduce16(sum)
+        return sum
+    }
+    if fx == 0 && fy == 4 {
+        let sum = 0u64
+        for i in 0u64..8 {
+            let from = i*stride
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+stride))
+        }
+        if sum >= limit { return limit }
+        for i in 8u64..16 {
+            let from = i*stride
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,i*16),std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+stride))
+        }
+        return sum
     }
     if fx == 4 && fy == 4 {
         let sum = std.simd.i16x16.splat(0)

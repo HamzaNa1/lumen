@@ -112,14 +112,17 @@ priv fn sad8(a: [i16], pitch: u64, b: [i16], start: u64, stride: u64, height: u6
 
 @inline(always)
 @overflow(wrap)
-priv fn abs_diff_u8x16(x: simd<u8,16>, y: simd<u8,16>) -> simd<i16,16> {
-    std.simd.i16x16.widen_u8(std.simd.u8x16.sat_sub(x,y)|std.simd.u8x16.sat_sub(y,x))
+priv fn row_psad16_u8(x: simd<u8,16>, y: simd<u8,16>) -> u64 {
+    let z = std.simd.i16x16.splat(0)
+    let d = std.simd.i16x16.widen_u8(x)-std.simd.i16x16.widen_u8(y)
+    let ad = std.simd.i16x16.select(d < z,z-d,d)
+    (std.simd.i16x16.reduce_add(ad).to_i64()&65535).to_u64()
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn row_sad16_u8(x: simd<u8,16>, y: simd<u8,16>) -> u64 {
-    (std.simd.i16x16.reduce_add(abs_diff_u8x16(x,y)).to_i64()&65535).to_u64()
+priv fn row_avg_psad16_u8(s: simd<u8,16>, p: simd<u8,16>, q: simd<u8,16>) -> u64 {
+    row_psad16_u8(s,avg_u8x16(p,q))
 }
 
 @inline(always)
@@ -135,33 +138,27 @@ priv fn sad_reduce16(sum: simd<i16,16>) -> u64 {
 }
 
 @inline(always)
-@overflow(wrap)
-priv fn sad_add_row(sum: simd<i16,16>, x: simd<u8,16>, y: simd<u8,16>) -> simd<i16,16> {
-    sum+abs_diff_u8x16(x,y)
-}
-
-@inline(always)
 priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64, limit: u64 = std.u64.MAX) -> u64 {
     if height == 0 || height > 16 || pitch > 65536 || stride > 65536 ||
         (height-1)*pitch+16 > a.len() || start+(height-1)*stride+16 > b.len() { return limit }
     let sb = b[start..start+(height-1)*stride+16]
-    let sum = std.simd.i16x16.splat(0)
+    let sum = 0u64
     if height == 16 && pitch == 16 && limit < 16*16*255 {
         let sa = a[..256]
         for i in 0u64..8 {
-            sum = sad_add_row(sum,std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
+            sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
         }
-        if sad_reduce16(sum) >= limit { return limit }
+        if sum >= limit { return limit }
         for i in 8u64..16 {
-            sum = sad_add_row(sum,std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
+            sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride))
         }
-        return sad_reduce16(sum)
+        return sum
     }
     let sa = a[..(height-1)*pitch+16]
     for i in 0u64..height {
-        sum = sad_add_row(sum,std.simd.u8x16.load(sa,i*pitch),std.simd.u8x16.load(sb,i*stride))
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,i*pitch),std.simd.u8x16.load(sb,i*stride))
     }
-    sad_reduce16(sum)
+    sum
 }
 
 // 8-row decimated 16x16 SAD (even rows, scaled 2x) for coarse integer-pel motion search.
@@ -170,12 +167,12 @@ priv fn sad16_u8_coarse(a: [u8], b: [u8], start: u64, stride: u64, limit: u64 = 
     if stride > 65536 || a.len() < 256 || start+14*stride+16 > b.len() { return limit }
     let sa = a[..256]
     let sb = b[start..start+14*stride+16]
-    let sum = std.simd.i16x16.splat(0)
+    let sum = 0u64
     let step = stride*2
     for i in 0u64..8 {
-        sum = sad_add_row(sum,std.simd.u8x16.load(sa,i*32),std.simd.u8x16.load(sb,i*step))
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,i*32),std.simd.u8x16.load(sb,i*step))
     }
-    sad_reduce16(sum)<<1
+    sum<<1
 }
 
 @inline(always)
@@ -188,27 +185,23 @@ priv fn widen8_u8_enc(src: [u8], at: u64) -> simd<i16,8> {
 }
 
 @inline
-@overflow(wrap)
 priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64) -> u64 {
     if height > 0 && height <= 16 && pitch <= 65536 && stride <= 65536 &&
         (height-1)*pitch+16 <= a.len() && start+(height-1)*stride+16 <= b.len() {
         let mask = std.simd.u8x16.from_array([255u8,255,255,255,255,255,255,255,0,0,0,0,0,0,0,0])
         let sa = a[..(height-1)*pitch+16]
         let sb = b[start..start+(height-1)*stride+16]
-        let sum = std.simd.i16x16.splat(0)
+        let sum = 0u64
         for i in 0u64..height {
-            let x = std.simd.u8x16.load(sa,i*pitch)
-            let y = std.simd.u8x16.load(sb,i*stride)
-            let diff = (std.simd.u8x16.sat_sub(x,y)|std.simd.u8x16.sat_sub(y,x))&mask
-            sum += std.simd.i16x16.widen_u8(diff)
+            sum += row_psad16_u8(std.simd.u8x16.load(sa,i*pitch)&mask,std.simd.u8x16.load(sb,i*stride)&mask)
         }
-        return sad_reduce16(sum)
+        return sum
     }
     let zero = std.simd.i16x8.splat(0)
     let sum = zero
     for i in 0u64..height {
         let v = widen8_u8_enc(a,i*pitch)-widen8_u8_enc(b,start+i*stride)
-        sum += std.simd.i16x8.max(v,zero-v)
+        sum = std.simd.i16x8.wrapping_add(sum,std.simd.i16x8.max(v,std.simd.i16x8.wrapping_sub(zero,v)))
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
@@ -625,49 +618,41 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
     compensate_plane(ref,x,y,mb,0,3,mut prediction)
 }
 
-@inline(always)
-@overflow(wrap)
-priv fn avg_sad_add_row(sum: simd<i16,16>, s: simd<u8,16>, p: simd<u8,16>, q: simd<u8,16>) -> simd<i16,16> {
-    sum+abs_diff_u8x16(s,avg_u8x16(p,q))
-}
-
 priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start: u64, stride: u64, w: u64, h: u64, limit: u64) -> u64 {
     if h == 0 || h > 16 || pitch > 65536 || stride > 65536 ||
         (h-1)*16+w > src.len() || at+(h-1)*pitch+w > a.len() || start+(h-1)*stride+w > b.len() { return limit }
     if w == 16 {
         let sa = a[at..at+(h-1)*pitch+16]
         let sb = b[start..start+(h-1)*stride+16]
-        let sum = std.simd.i16x16.splat(0)
+        let sum = 0u64
         if h == 16 {
             let s0 = src[..256]
             for y in 0u64..8 {
-                sum = avg_sad_add_row(sum,std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
+                sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
             }
-            if sad_reduce16(sum) >= limit { return limit }
+            if sum >= limit { return limit }
             for y in 8u64..16 {
-                sum = avg_sad_add_row(sum,std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
+                sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
             }
-            return sad_reduce16(sum)
+            return sum
         }
         let s0 = src[..(h-1)*16+16]
         for y in 0u64..h {
-            sum = avg_sad_add_row(sum,std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
         }
-        return sad_reduce16(sum)
+        return sum
     }
     if (h-1)*16+16 <= src.len() && at+(h-1)*pitch+16 <= a.len() && start+(h-1)*stride+16 <= b.len() {
         let mask = std.simd.u8x16.from_array([255u8,255,255,255,255,255,255,255,0,0,0,0,0,0,0,0])
         let sa = a[at..at+(h-1)*pitch+16]
         let sb = b[start..start+(h-1)*stride+16]
         let s0 = src[..(h-1)*16+16]
-        let sum = std.simd.i16x16.splat(0)
+        let sum = 0u64
         for y in 0u64..h {
             let prediction = avg_u8x16(std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
-            let x = std.simd.u8x16.load(s0,y*16)
-            let diff = (std.simd.u8x16.sat_sub(x,prediction)|std.simd.u8x16.sat_sub(prediction,x))&mask
-            sum = std.simd.i16x16.wrapping_add(sum,std.simd.i16x16.widen_u8(diff))
+            sum += row_psad16_u8(std.simd.u8x16.load(s0,y*16)&mask,prediction&mask)
         }
-        return sad_reduce16(sum)
+        return sum
     }
     let zero = std.simd.i16x8.splat(0)
     let one = std.simd.i16x8.splat(1)
@@ -675,7 +660,7 @@ priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start:
     for y in 0u64..h {
         let prediction = (widen8_u8_enc(a,at+y*pitch)+widen8_u8_enc(b,start+y*stride)+one)>>one
         let diff = widen8_u8_enc(src,y*16)-prediction
-        sum = std.simd.i16x8.wrapping_add(sum,std.simd.i16x8.max(diff,zero-diff))
+        sum = std.simd.i16x8.wrapping_add(sum,std.simd.i16x8.max(diff,std.simd.i16x8.wrapping_sub(zero,diff)))
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }

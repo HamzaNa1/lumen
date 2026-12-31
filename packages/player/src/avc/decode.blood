@@ -950,7 +950,7 @@ priv fn avc_slice_offset(data: [u8], length: u64) -> u64 fails { Error } {
     }
 }
 
-priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false) needs { std.tasks.Tasks } {
+priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = false, cap_workers: u64 = 0) needs { std.tasks.Tasks } {
     let length = avc.config.length_size
     let starts = Vec.with_capacity<u64>(packets.len())
     for item in packets {
@@ -966,7 +966,10 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     let workers = avc_workers(avc)
     let _ = initial
     let pool_w = std.num.max(1u64,std.tasks.Tasks.width())
-    let parse_w = if workers <= 1 { 1u64 } else if workers >= 4 { workers } else { std.num.min(4u64,pool_w) }
+    let parse_w = if cap_workers > 0 { std.num.min(cap_workers,pool_w) }
+        else if workers <= 1 { 1u64 }
+        else if workers >= 4 { workers }
+        else { std.num.min(4u64,pool_w) }
     if n == 1 || parse_w <= 1 {
         for i in 0u64..n { avc_parse_packet_slot(avc,mut packets[i],starts[i]) }
         return

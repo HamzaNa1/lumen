@@ -734,7 +734,8 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
             if p.v is .H264 { decoder } {
                 let workers = avc_workers(decoder)
                 if p.packets[0].plan is .None {
-                    plan_video(mut p.v,mut p.packets)
+                    let initial_n = if workers >= 4 && decoder.config.sps.refs > 1 && n > 6 { 6u64 } else { n }
+                    plan_video(mut p.v,mut p.packets[..initial_n])
                 }
                 if p.v is .H264 { decoder: dec } && p.packets[0].plan is .Avc { work } && work.bytes.is_empty() && dec.config.sps.refs > 1 && workers > 1 {
                     let room = if p.queued.len() < 16 { 16-p.queued.len() } else { 1u64 }
@@ -884,12 +885,43 @@ priv fn submit_avc_wave(mut p: Playback, run: u64) needs { std.tasks.Tasks } fai
         }
         k += 1
     }
-    p.packets = move rest
     p.starting = false
     let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
-    let res = try avc_decode_wave(mut decoder,mut p.queued,move items,displays.view_of(),ids.view_of())
-    p.v = .H264 { decoder: move decoder }
-    let frames = res?
+    let workers = avc_workers(decoder)
+    let unparsed = 0u64
+    for r in rest { if !(r.plan is .Avc { .. }) { unparsed += 1 } }
+    let frames: Vec<Frame> = []
+    if unparsed > 0 && workers >= 4 {
+        let parse_n = std.num.min(rest.len(),6u64)
+        let parse_cap = std.num.max(1u64,workers/3)
+        let orig_max = decoder.max_workers
+        decoder.max_workers = std.num.max(2u64,workers-parse_cap)
+        let cfg = decoder.config
+        avc_attach_scratches(mut decoder,mut rest[..parse_n])
+        let pending = std.sync.Channel.new<Vec<VideoPacket>>(1)
+        let _ = pending.send(move rest)
+        let wave_res: Result<Vec<Frame>,Error> = Result.Err(.Video)
+        scope {
+            let parser = fork {
+                let tail = pending.recv() ?? []
+                let lim = std.num.min(tail.len(),parse_n)
+                let avc_ro = Avc { config: cfg, max_workers: parse_cap, refs: [Picture { yuv: [] }] }
+                avc_fill_work(avc_ro,mut tail[..lim],false,parse_cap)
+                tail
+            }
+            wave_res = try avc_decode_wave(mut decoder,mut p.queued,move items,displays.view_of(),ids.view_of())
+            p.packets = std.tasks.Task.join_ok(move parser)
+        }
+        std.sync.Channel.release(move pending)
+        decoder.max_workers = orig_max
+        p.v = .H264 { decoder: move decoder }
+        frames = wave_res?
+    } else {
+        p.packets = move rest
+        let res = try avc_decode_wave(mut decoder,mut p.queued,move items,displays.view_of(),ids.view_of())
+        p.v = .H264 { decoder: move decoder }
+        frames = res?
+    }
     let idx = 0u64
     for frame in move frames {
         accept_video(mut p,move frame,displays[idx])?
