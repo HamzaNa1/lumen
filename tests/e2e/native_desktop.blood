@@ -562,8 +562,21 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     let _ = native_video(mut app, "auto")?
     buffered_video(mut app,5.0,false)?
     app.action("player-back", "")?
+    // Start near the end of a piece. A full minute then needs sixteen pieces, including the partial one.
+    ffmpeg(["-f","lavfi","-i","testsrc2=size=640x360:rate=2","-t","72","-c:v","libx264","-preset","ultrafast","-g","8"],
+        std.path.join(movies.path,"Short GOP.mkv"))?
     let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
     let _ = scan(mut d,lab,token,movies)?
+    let short = item_id(mut d,lab,token,movies,"Short GOP")?
+    watch(mut d,lab,token,short,7,false)?
+    let _ = app.nav("/item/$short")?
+    app.action("play-item",short)?
+    app.action("player-play-pause","")?
+    app.action("player-quality","360p")?
+    let paused = native_video(mut app,"360p")?
+    check((client.real(paused,"positionSeconds")-7.0).abs() < 0.25,"Adaptive playback did not resume inside a segment.")?
+    buffered_video(mut app,60.0,true)?
+    app.action("player-back","")?
     let tracks = item_id(mut d,lab,token,movies,"Tracks")?
     verify_player_tracks(mut app,tracks)?
 }

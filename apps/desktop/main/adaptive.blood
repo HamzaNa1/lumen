@@ -85,7 +85,28 @@ priv fn piece_step(part: AdaptivePiece, seconds: f64, mut steps: i64, direction:
     (0i64,track.samples[track.decode_index(bounded)].pts)
 }
 
-priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.sync.Channel<PieceEvent>, started: std.sync.Channel<bool>)
+// A seek can start in the last frame of the first segment.
+priv fn piece_capacity() -> u64 {
+    wire.piece_count(client.media_clock(BUFFER_SECONDS)).to_u64()+1
+}
+
+priv const PIECE_BUFFER_BYTES: u64 = 128*1048576
+
+priv struct PieceWindow {
+    count: u64 = 0
+    bytes: u64 = 0
+}
+
+priv fn wait_for_room(mut window: PieceWindow, consumed: std.sync.Channel<u64>, incoming: u64) -> bool {
+    while window.count >= piece_capacity() || window.bytes+incoming > PIECE_BUFFER_BYTES {
+        let released = consumed.recv() ?? { return false }
+        window.count -= 1
+        window.bytes -= released
+    }
+    true
+}
+
+priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.sync.Channel<PieceEvent>, consumed: std.sync.Channel<u64>)
     needs { net.Http, PlayerTransfer, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let lane = adaptive_lane(mut cache,r)?
     let variants = cache.lanes[lane].variants
@@ -105,11 +126,11 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
     let steps = std.num.clamp(r.select.step,-1000,1000)
     let direction = 0i64
     let first = true
-    let running = false
+    let window = PieceWindow {}
     let captions = r.select.subtitle
     let throughput = client.Throughput {}
     while i < schedule.count {
-        if pieces.is_closed() { return }
+        if !wait_for_room(mut window,consumed,0) || pieces.is_closed() { return }
         let before = std.sys.Clock.now()
         let (part,cached) = adaptive_piece(mut cache,r,lane,i,height)?
         let now = std.sys.Clock.now()
@@ -123,10 +144,9 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
                 if toward != 0 { direction = toward; i += toward; continue }
                 part.start = time
             } else { part.start = std.num.max(part.start,r.select.seconds) }
-            first = false
         }
         if captions != 0 {
-            match try caption_piece(mut cache.input,mut cache.index,captions,!running,mut part) {
+            match try caption_piece(mut cache.input,mut cache.index,captions,first,mut part) {
                 .Ok(_) => {}
                 .Err(_) => {
                     captions = 0
@@ -134,13 +154,15 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
                 }
             }
         }
-        report_buffer(r.transfer,part.movie.duration)
+        first = false
+        let size = part.bytes.len()
+        if size > PIECE_BUFFER_BYTES { fail wire.bad("Adaptive segment exceeds the playback buffer.") }
+        if !wait_for_room(mut window,consumed,size) { return }
+        let end = part.movie.duration
         if (pieces.send(.Ready { piece: move part })) is .Err(_) { return }
-        // Wait for consumption of the first piece before converting more during a paused seek.
-        if !running {
-            let _ = started.recv() ?? { return }
-            running = true
-        }
+        window.bytes += size
+        window.count += 1
+        report_buffer(r.transfer,end)
         if !cached && selected == "auto" {
             let ahead = pieces.len().to_i64()*wire.PIECE_MS
             height = client.adaptive_decision(levels,height,throughput,ahead,ms).height
@@ -149,11 +171,10 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
     }
 }
 
-priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, started: std.sync.Channel<bool>, commands: std.sync.Channel<DecodeRequest>,
+priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, consumed: std.sync.Channel<u64>, commands: std.sync.Channel<DecodeRequest>,
     output: std.sync.Channel<Decoded>) needs { std.tasks.Tasks } fails { wire.Error } {
     let generation = r.generation
     let first = true
-    let running = false
     loop {
         if commands.is_closed() || commands.len() > 0 { return }
         let event = pieces.recv() ?? { break }
@@ -183,49 +204,43 @@ priv fn play_pieces(r: DecodeRequest, pieces: std.sync.Channel<PieceEvent>, star
                     p.supply(part.bytes[sample.offset..end]) catch { e => fail playback_error(e) }
                 }
                 .Present { chunk } => {
-                    if !running && chunk.start >= part.start+0.4 {
-                        let _ = started.send(true)
-                        running = true
-                    }
                     if !send_chunk(r,move chunk,part.network,output) { return }
                 }
                 .Index { .. } => fail wire.bad("Incomplete adaptive index.")
-                .End => {
-                    if !running { let _ = started.send(true); running = true }
-                    break
-                }
+                .End => break
             }
         }
+        if consumed.send(part.bytes.len()) is .Err(_) { return }
     }
     let _ = output.send(Decoded { generation, event: .End })
 }
 
 priv fn adaptive_source(r: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>)
     needs { net.Http, PlayerTransfer, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
-    let pieces = std.sync.Channel.new<PieceEvent>(2)
-    let started = std.sync.Channel.new<bool>(1)
+    let pieces = std.sync.Channel.new<PieceEvent>(piece_capacity())
+    let consumed = std.sync.Channel.new<u64>(piece_capacity())
     let failure: Option<wire.Error> = .None
     let slot = std.sync.Channel.new<PlaybackCache>(1)
     let _ = slot.send(std.mem.replace(mut cache,PlaybackCache {}))
     scope {
         let fetcher = fork {
             let local = slot.recv() ?? PlaybackCache {}
-            match try fetch_pieces(r,mut local,pieces,started) {
+            match try fetch_pieces(r,mut local,pieces,consumed) {
                 .Ok(_) => {}
                 .Err(e) => { let _ = pieces.send(.Failed { error: move e }) }
             }
             std.sync.Channel.close(pieces)
             local
         }
-        match try play_pieces(r,pieces,started,commands,output) {
+        match try play_pieces(r,pieces,consumed,commands,output) {
             .Ok(_) => {}
             .Err(e) => failure = .Some(move e)
         }
-        std.sync.Channel.close(started)
+        std.sync.Channel.close(consumed)
         std.sync.Channel.close(pieces)
         cache = std.tasks.Task.join_ok(move fetcher)
     }
-    std.sync.Channel.release(move started)
+    std.sync.Channel.release(move consumed)
     std.sync.Channel.release(move slot)
     std.sync.Channel.release(move pieces)
     if failure is .Some(e) { fail e }
