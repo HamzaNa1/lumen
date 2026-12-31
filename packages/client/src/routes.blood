@@ -85,11 +85,11 @@ pub fn Account.certificate_for(a:Account, origin:str) -> str {
 }
 
 // Rank new addresses with the saved ones, but only persist them after verification.
-pub fn Account.route_choices(a:Account, set:RouteList) -> Vec<SavedRoute> {
+pub fn Account.route_choices(a:Account, set:RouteList, on_link:Vec<str> = []) -> Vec<SavedRoute> {
     let choices = a.clone()
     for origin in set.advertised { let _ = choices.offer(origin,false) }
     choices.reconcile_routes(set)
-    choices.sorted(true)
+    choices.sorted(true,on_link)
 }
 
 pub fn Account.dismiss(mut a:Account, origin:str) -> bool {

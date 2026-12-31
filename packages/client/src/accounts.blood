@@ -91,13 +91,15 @@ pub fn Account.priority(a: Account, r: SavedRoute) -> i64 {
     2*tier+(if r.origin == a.origin { 0 } else { 1 })
 }
 
-pub fn Account.sorted(a: Account, permitted: bool) -> Vec<SavedRoute> {
+pub fn Account.sorted(a: Account, permitted: bool, on_link: Vec<str> = []) -> Vec<SavedRoute> {
     let routes: Vec<SavedRoute> = []
     for r in a.routes {
         if wire.may_send_token(r.origin,a.credentialOrigin) != permitted { continue }
         routes.push(r.clone())
     }
-    routes.sort_by(|x: SavedRoute,y: SavedRoute| -> std.Ordering { a.priority(x).cmp(a.priority(y)) })
+    routes.sort_by_key(|r: SavedRoute| -> i64 {
+        2*a.priority(r)+if r.scope == "lan" && on_link.contains(r.origin) { 0 } else { 1 }
+    })
     routes
 }
 

@@ -28,13 +28,23 @@ pub fn Interface.is_tunnel(info: Interface) -> bool {
     false
 }
 
-pub fn Interface.broadcast(info: Interface) -> Option<std.sys.Ipv4Addr> {
+priv fn lan_network(info: Interface) -> Option<(u32,u32)> {
     if info.is_tunnel() || wire.host_scope(info.address) != "lan" { return .None }
     let ip = std.sys.Ipv4Addr.parse(info.address) ?? { return .None }
     let mask = std.sys.Ipv4Addr.parse(info.mask) ?? { return .None }
     let hosts = std.u32.MAX-mask.bits()
     if hosts < 3 || hosts > 0xffffff || (hosts & (hosts+1)) != 0 { return .None }
-    let target = std.sys.Ipv4Addr.from_bits(ip.bits() | hosts)
+    .Some((ip.bits(),hosts))
+}
+
+pub fn Interface.on_link(info: Interface, address: std.sys.Ipv4Addr) -> bool {
+    let (ip,hosts) = lan_network(info) ?? { return false }
+    (ip | hosts) == (address.bits() | hosts)
+}
+
+pub fn Interface.broadcast(info: Interface) -> Option<std.sys.Ipv4Addr> {
+    let (ip,hosts) = lan_network(info) ?? { return .None }
+    let target = std.sys.Ipv4Addr.from_bits(ip | hosts)
     if wire.host_scope(target.text()) != "lan" { return .None }
     .Some(target)
 }

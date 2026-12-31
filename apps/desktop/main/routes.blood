@@ -57,8 +57,18 @@ priv fn schedule_routes(mut conn: ActiveConnection) needs { std.sys.Clock } {
     if wire.one_of(wire.host_scope(url.host),["remote","vpn"]) { conn.route_check = std.sys.Clock.now()+60000000000 }
 }
 
+priv fn on_link_routes(origins: [str], interfaces: [net.Interface]) -> Vec<str> {
+    let matches: Vec<str> = []
+    for origin in origins {
+        let url = wire.parse_origin(origin) ?? { continue }
+        let address = std.sys.Ipv4Addr.parse(url.host) ?? { continue }
+        if interfaces.any(|nic| nic.on_link(address)) { matches.push(origin.clone()) }
+    }
+    matches
+}
+
 priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection)
-    needs { net.Http, db.Native, std.sys.Clock } {
+    needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
     if !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
     let list = api_fetch_pinned(conn.origin,"GET","/server/routes","",conn.token,pin_for(conn.certificate),1600,262144)
     let set = client.route_list(account,if list.status == 200 { list.body } else { "" })
@@ -68,8 +78,9 @@ priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection)
             .Some(client.Pinned { certificate: set.certificate.clone(), origins: set.encrypted.clone() })
         }
     }
+    let direct = on_link_routes(set.advertised,net.interfaces())
     let until = std.sys.Clock.now()+1400000000
-    for route in account.route_choices(set) {
+    for route in account.route_choices(set,direct) {
         if route.origin == conn.origin || std.sys.Clock.now() >= until { break }
         let deadline = std.num.min(until,std.sys.Clock.now()+500000000)
         let .Ok(candidate) = connect_route(account,route.origin,conn.token,deadline) else { continue }
@@ -83,10 +94,11 @@ priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection)
 }
 
 priv fn reconnect(mut account: client.Account, token: str) -> Result<ActiveConnection,LocalReply>
-    needs { net.Http, db.Native, std.sys.Clock } {
+    needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
     let failure = route_error()
+    let direct = on_link_routes(account.routes.map(|r| r.origin.clone()),net.interfaces())
     let until = std.sys.Clock.now()+1800000000
-    for route in account.sorted(true) {
+    for route in account.sorted(true,direct) {
         let enrolled = route.origin == account.credentialOrigin
         let now = std.sys.Clock.now()
         let deadline = if enrolled { now+8000000000 } else { std.num.min(until,now+1200000000) }
@@ -99,4 +111,21 @@ priv fn reconnect(mut account: client.Account, token: str) -> Result<ActiveConne
         }
     }
     .Err(failure)
+}
+
+test "unrelated server interfaces cannot exhaust the LAN probe budget before an on-link address" {
+    let remote = "https://media.example.org"
+    let account = client.Account { connectionId: "id", userId: "user", username: "test", serverId: "server",
+        origin: remote.clone(), credentialOrigin: remote.clone() }
+    assert account.offer(remote,true)
+    let interfaces = [net.Interface { name: "en0", address: "10.1.5.12", mask: "255.255.252.0", tunnel: false },
+        net.Interface { name: "wg0", address: "192.168.10.8", mask: "255.255.255.0", tunnel: true }]
+    let local = "https://127.0.0.1:3211"
+    let on_link = "https://10.1.7.9:3211"
+    let set = client.RouteList { complete: true, advertised: [local.clone(),"https://192.168.10.5:3211",
+        "https://10.0.1.9:3211","https://10.1.8.9:3211",on_link.clone()] }
+    let choices = account.route_choices(set,on_link_routes(set.advertised,interfaces))
+    assert choices[0].origin == local
+    assert choices[1].origin == on_link
+    assert choices[5].origin == remote
 }

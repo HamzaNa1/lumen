@@ -152,7 +152,7 @@ priv fn save_failed() -> LocalReply {
     LocalReply { status: 507, body: r#"{"message":"Lumen could not save the connection."}"# }
 }
 
-priv fn connect_server(move job: ConnectionJob) -> ConnectionResult needs { net.Http, db.Native, std.sys.Clock } {
+priv fn connect_server(move job: ConnectionJob) -> ConnectionResult needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
     match move job {
         .Invalid(reply) => .Failed(reply)
         .Discover { value, nearby } => {
