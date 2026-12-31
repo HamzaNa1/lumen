@@ -311,28 +311,7 @@ priv fn cabac_lps_u8_table() -> [u8;640] {
     t
 }
 
-priv fn cabac_lps_shift_table() -> [u8;256] {
-    let t = [0u8;256]
-    for v in 1u64..256 {
-        let r = v
-        let sh = 0u8
-        while r < 256 { r <<= 1; sh += 1 }
-        t[v] = sh
-    }
-    t
-}
-
-priv fn cabac_lps_next_table() -> [u8;256] {
-    let t = [0u8;256]
-    for s in 0u64..256 {
-        t[s] = ((CABAC_LPS_INFO[s&127]>>8)&255).to_u8()
-    }
-    t
-}
-
 priv const CABAC_LPS_U8: [u8;640] = cabac_lps_u8_table()
-priv const CABAC_LPS_SHIFT: [u8;256] = cabac_lps_shift_table()
-priv const CABAC_LPS_NEXT: [u8;256] = cabac_lps_next_table()
 
 priv const CABAC_LPS_INFO: [u32;512] = [
     0x80010180,0x80010080,0x80010080,0x80010180,0x80010280,0x80010380,0xf602047b,0xf602057b,

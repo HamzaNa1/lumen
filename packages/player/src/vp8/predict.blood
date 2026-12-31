@@ -528,6 +528,46 @@ priv fn vp_mc_block_slow(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8],
 }
 
 @overflow(wrap)
+priv fn vp_extend_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_offset: u64,
+    src_stride: u64, src_h: i64, sx: i64, sy: i64, fx: u64, fy: u64, bw: u64, bh: u64) {
+    let tx = VP8_TAPS[fx]
+    let ty = VP8_TAPS[fy]
+    let pad_x = if fx != 0 { 2i64 } else { 0i64 }
+    let pad_y = if fy != 0 { 2i64 } else { 0i64 }
+    let ext_w = bw+(if fx != 0 { 5u64 } else { 0u64 })
+    let ext_h = bh+(if fy != 0 { 5u64 } else { 0u64 })
+    let ext = [0u8;512]
+    let max_x = src_stride.to_i64()-1
+    let max_y = src_h-1
+    let x0 = sx-pad_x
+    let y0 = sy-pad_y
+    let inside_x = x0 >= 0 && x0+ext_w.to_i64() <= src_stride.to_i64()
+    for r in 0u64..ext_h {
+        let cy = std.num.clamp(y0+r.to_i64(),0,max_y).to_u64()
+        let srow = src_offset+cy*src_stride
+        let drow = r*ext_w
+        if inside_x {
+            let src_at = srow+x0.to_u64()
+            let _ = std.slice.copy_from(mut ext[drow..drow+ext_w],src[src_at..src_at+ext_w])
+        } else {
+            for c in 0u64..ext_w {
+                let cx = std.num.clamp(x0+c.to_i64(),0,max_x).to_u64()
+                ext[drow+c] = src[srow+cx]
+            }
+        }
+    }
+    let at = pad_y.to_u64()*ext_w+pad_x.to_u64()
+    if fy == 0 { vp_taps_rows(mut dst,dst_at,dst_stride,ext,at-2,ext_w,bw,bh,1,tx) }
+    else if fx == 0 { vp_taps_rows(mut dst,dst_at,dst_stride,ext,at-2*ext_w,ext_w,bw,bh,ext_w,ty) }
+    else {
+        let temp = [0u8;336]
+        let gap = if ty[0] == 0 { 1u64 } else { 0u64 }
+        vp_taps_rows(mut temp,gap*bw,bw,ext,at-(2-gap)*ext_w-2,ext_w,bw,bh+5-2*gap,1,tx)
+        vp_taps_rows(mut dst,dst_at,dst_stride,temp,0,bw,bw,bh,bw,ty)
+    }
+}
+
+@overflow(wrap)
 priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_offset: u64,
     src_stride: u64, src_h: i64, bx: i64, by: i64, bw: u64, bh: u64, mv: VpMotion, linear: bool) {
     let sx = bx+(mv.x>>3).to_i64()
@@ -629,6 +669,10 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
             vp_taps_rows(mut temp,gap*bw,bw,src,at-(2-gap)*src_stride-2,src_stride,bw,bh+5-2*gap,1,tx)
             vp_taps_rows(mut dst,dst_at,dst_stride,temp,0,bw,bw,bh,bw,ty)
         }
+        return
+    }
+    if bw >= 8 && bh <= 16 {
+        vp_extend_block(mut dst,dst_at,dst_stride,src,src_offset,src_stride,src_h,sx,sy,fx,fy,bw,bh)
         return
     }
     vp_mc_block_slow(mut dst,dst_at,dst_stride,src,src_offset,src_stride,src_h,sx,sy,fx,fy,bw,bh,false)

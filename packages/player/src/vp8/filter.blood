@@ -148,14 +148,14 @@ priv fn vp_filter16_h(mut pix: [u8], at: u64, stride: u64, limit: i32, inner: i3
         let e = (std.simd.i16x16.splat(9)*strong+bias)>>shift
         let o1 = start+stride
         let o6 = start+6*stride
-        vp_store16(mut pix[o1..o1+16],p2+e)
-        vp_store16(mut pix[o6..o6+16],q2-e)
+        vp_store16_at(mut pix,o1,p2+e)
+        vp_store16_at(mut pix,o6,q2-e)
     } else { c = std.simd.i16x16.select(high,zero,(a+one)>>one) }
     let o2 = start+2*stride; let o3 = start+3*stride; let o4 = start+4*stride; let o5 = start+5*stride
-    vp_store16(mut pix[o2..o2+16],p1+c)
-    vp_store16(mut pix[o3..o3+16],p0+b)
-    vp_store16(mut pix[o4..o4+16],q0-a)
-    vp_store16(mut pix[o5..o5+16],q1-c)
+    vp_store16_at(mut pix,o2,p1+c)
+    vp_store16_at(mut pix,o3,p0+b)
+    vp_store16_at(mut pix,o4,q0-a)
+    vp_store16_at(mut pix,o5,q1-c)
 }
 
 @inline(always)
