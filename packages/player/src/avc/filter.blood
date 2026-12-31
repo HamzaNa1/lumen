@@ -328,20 +328,44 @@ priv fn avc_tc(bs: u8, alpha: u64, depth: i64) -> i16 {
 
 @inline(always)
 @overflow(wrap)
+priv fn i16x16_min(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.select(a < b,a,b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn i16x16_max(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.select(a > b,a,b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn i16x8_min(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.select(a < b,a,b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn i16x8_max(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.select(a > b,a,b)
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn avc_clip8(v: simd<i16,8>, bound: simd<i16,8>) -> simd<i16,8> {
-    std.simd.i16x8.max(std.simd.i16x8.splat(0)-bound,std.simd.i16x8.min(bound,v))
+    i16x8_max(std.simd.i16x8.splat(0)-bound,i16x8_min(bound,v))
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn avc_clip16(v: simd<i16,16>, bound: simd<i16,16>) -> simd<i16,16> {
-    std.simd.i16x16.max(std.simd.i16x16.splat(0)-bound,std.simd.i16x16.min(bound,v))
+    i16x16_max(std.simd.i16x16.splat(0)-bound,i16x16_min(bound,v))
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn vp_diff16(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
-    std.simd.i16x16.max(a,b)-std.simd.i16x16.min(a,b)
+    i16x16_max(a,b)-i16x16_min(a,b)
 }
 
 @inline
@@ -352,12 +376,12 @@ priv fn avc_filter16_h(mut pix: [i16], at: u64, d: u64, limit: AvcLimit, bs: [u8
     let q0 = std.simd.i16x16.load_slice(pix,at)
     let diff = vp_diff16(p0,q0)
     let near = diff < std.simd.i16x16.splat(alpha)
-    if !std.simd.boolx16.any(near) { return false }
+    if std.simd.boolx16.bitmask(near) == 0 { return false }
     let p1 = std.simd.i16x16.load_slice(pix,at-2*d)
     let q1 = std.simd.i16x16.load_slice(pix,at+d)
     let beta = std.simd.i16x16.splat(limit.beta.to_i16())
-    let active = near & (std.simd.i16x16.max(vp_diff16(p1,p0),vp_diff16(q1,q0)) < beta)
-    if !std.simd.boolx16.any(active) { return false }
+    let active = near & (i16x16_max(vp_diff16(p1,p0),vp_diff16(q1,q0)) < beta)
+    if std.simd.boolx16.bitmask(active) == 0 { return false }
     let zero = std.simd.i16x16.splat(0)
     let one = std.simd.i16x16.splat(1)
     let two = std.simd.i16x16.splat(2)

@@ -289,8 +289,8 @@ priv fn vp_plane_clear(original: [i16], pred: [i16], luma: bool, steps: VpSteps)
     let sum = zero
     for row in 0u64..original.len()/16 {
         let diff = std.simd.i16x16.load_slice(original,row*16)-std.simd.i16x16.load_slice(pred,row*16)
-        let mag = std.simd.i16x16.max(diff,zero-diff)
-        if std.simd.boolx16.any(mag > bound) { return false }
+        let mag = i16x16_max(diff,zero-diff)
+        if std.simd.boolx16.bitmask(mag > bound) != 0 { return false }
         if luma { sum += mag }
     }
     if !luma { return true }

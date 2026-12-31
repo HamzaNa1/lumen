@@ -83,7 +83,7 @@ priv fn avc_taps_raw16(data: [i16], at: u64) -> simd<i16,16> {
 @overflow(wrap)
 priv fn avc_half8_16(v: simd<i16,16>) -> simd<i16,16> {
     let val = (v+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)
-    std.simd.i16x16.max(std.simd.i16x16.splat(0),std.simd.i16x16.min(val,std.simd.i16x16.splat(255)))
+    i16x16_max(std.simd.i16x16.splat(0),i16x16_min(val,std.simd.i16x16.splat(255)))
 }
 
 @inline(always)

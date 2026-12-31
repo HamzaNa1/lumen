@@ -91,13 +91,15 @@ priv fn vp_diff8(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn vp_signed8(v: simd<i16,8>) -> simd<i16,8> {
-    std.simd.i16x8.min(std.simd.i16x8.splat(127),std.simd.i16x8.max(std.simd.i16x8.splat(-128),v))
+    i16x8_min(std.simd.i16x8.splat(127),i16x8_max(std.simd.i16x8.splat(-128),v))
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn vp_signed16(v: simd<i16,16>) -> simd<i16,16> {
-    std.simd.i16x16.min(std.simd.i16x16.splat(127),std.simd.i16x16.max(std.simd.i16x16.splat(-128),v))
+    i16x16_min(std.simd.i16x16.splat(127),i16x16_max(std.simd.i16x16.splat(-128),v))
 }
 
 @inline(always)
@@ -108,29 +110,29 @@ priv fn vp_filter16_h(mut pix: [u8], at: u64, stride: u64, limit: i32, inner: i3
     let p0 = vp_load16(pix,start+3*stride)
     let q0 = vp_load16(pix,start+4*stride)
     let q1 = vp_load16(pix,start+5*stride)
-    if !std.simd.boolx16.any((p0 != q0)|(p1 != q1)) { return }
+    if std.simd.boolx16.bitmask((p0 != q0)|(p1 != q1)) == 0 { return }
     let one = std.simd.i16x16.splat(1)
     let two = std.simd.i16x16.splat(2)
     let three = std.simd.i16x16.splat(3)
     let zero = std.simd.i16x16.splat(0)
     let allowed = two*vp_diff16(p0,q0)+(vp_diff16(p1,q1)>>one) <= std.simd.i16x16.splat(limit.to_i16())
-    if !std.simd.boolx16.any(allowed) { return }
-    let var = std.simd.i16x16.max(vp_diff16(p1,p0),vp_diff16(q0,q1))
+    if std.simd.boolx16.bitmask(allowed) == 0 { return }
+    let var = i16x16_max(vp_diff16(p1,p0),vp_diff16(q0,q1))
     let high = var > std.simd.i16x16.splat(threshold.to_i16())
     let side = vp_signed16(p1-q1)
     let extra = if mb { side } else { std.simd.i16x16.select(high,side,zero) }
     let delta = vp_signed16(extra+three*(q0-p0))
     let changes = vp_diff16(delta,zero) > (if mb { two } else { three })
     let permit = allowed & (var <= std.simd.i16x16.splat(inner.to_i16())) & changes
-    if !std.simd.boolx16.any(permit) { return }
+    if std.simd.boolx16.bitmask(permit) == 0 { return }
     let p3 = vp_load16(pix,start)
     let p2 = vp_load16(pix,start+stride)
     let q2 = vp_load16(pix,start+6*stride)
     let q3 = vp_load16(pix,start+7*stride)
-    let outer = std.simd.i16x16.max(std.simd.i16x16.max(vp_diff16(p2,p1),vp_diff16(q2,q1)),
-        std.simd.i16x16.max(vp_diff16(p3,p2),vp_diff16(q3,q2)))
+    let outer = i16x16_max(i16x16_max(vp_diff16(p2,p1),vp_diff16(q2,q1)),
+        i16x16_max(vp_diff16(p3,p2),vp_diff16(q3,q2)))
     let pass = permit & (outer <= std.simd.i16x16.splat(inner.to_i16()))
-    if !std.simd.boolx16.any(pass) { return }
+    if std.simd.boolx16.bitmask(pass) == 0 { return }
     delta = std.simd.i16x16.select(pass,delta,zero)
     let a = vp_signed16(delta+std.simd.i16x16.splat(4))>>three
     let b = vp_signed16(delta+three)>>three

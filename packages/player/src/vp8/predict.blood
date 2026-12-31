@@ -166,7 +166,7 @@ priv fn vp_clamp_u8(v: i32) -> u8 {
 }
 
 @inline(always)
-@overflow(trap)
+@overflow(wrap)
 priv fn vp_load8(src: [u8], at: u64) -> simd<i16,8> {
     let a = src[at..at+8]
     std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
@@ -183,8 +183,9 @@ priv fn vp_store4(mut dst: [u8], samples: [i16;8], i: u64) {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn vp_clip8(v: simd<i16,8>) -> simd<i16,8> {
-    std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(255),v))
+    i16x8_max(std.simd.i16x8.splat(0),i16x8_min(std.simd.i16x8.splat(255),v))
 }
 
 @inline(always)
@@ -198,7 +199,7 @@ priv fn vp_store8(mut dst: [u8], at: u64, v: simd<i16,8>, step: u64 = 4) {
 @inline(always)
 @overflow(wrap)
 priv fn vp_store16(mut dst: [u8], v: simd<i16,16>) {
-    let clamped = std.simd.i16x16.min(std.simd.i16x16.splat(255),std.simd.i16x16.max(std.simd.i16x16.splat(0),v))
+    let clamped = i16x16_min(std.simd.i16x16.splat(255),i16x16_max(std.simd.i16x16.splat(0),v))
     let a = std.simd.i16x16.to_array(clamped)
     std.simd.u8x16.store(std.simd.u8x16.from_array([
         a[0].to_u8(),a[1].to_u8(),a[2].to_u8(),a[3].to_u8(),a[4].to_u8(),a[5].to_u8(),a[6].to_u8(),a[7].to_u8(),

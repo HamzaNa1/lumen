@@ -546,7 +546,7 @@ priv fn residual_zero(original: [i16], pred: [i16], q: Quantizer, luma: bool, se
     let n = if luma { 16u64 } else { 4u64 }
     for i in 0u64..n {
         let diff = std.simd.i16x16.load_slice(original,i*16)-std.simd.i16x16.load_slice(pred,i*16)
-        if std.simd.boolx16.any(std.simd.i16x16.max(diff,zero-diff) > limit) { return false }
+        if std.simd.boolx16.bitmask(i16x16_max(diff,zero-diff) > limit) != 0 { return false }
     }
     true
 }

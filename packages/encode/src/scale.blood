@@ -81,13 +81,25 @@ priv fn sample8(src: player.Yuv, i: u64) -> i16 {
 }
 
 @inline(always)
+@overflow(wrap)
+priv fn i16x16_min(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.select(a < b,a,b)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn i16x16_max(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    std.simd.i16x16.select(a > b,a,b)
+}
+
+@inline(always)
 priv fn vertical16(src: player.Yuv, at: u64) -> simd<i16,16> {
     if src.wide.is_empty() { return std.simd.i16x16.widen_u8(std.simd.u8x16.load(src.bytes,at)) }
     let raw = std.simd.i16x16.load_slice(src.wide,at)
     if src.depth == 8 { return raw }
     let round = std.simd.i16x16.splat((1i64<<(src.depth-9)).to_i16())
     let value = std.simd.i16x16.sat_add(raw,round)>>std.simd.i16x16.splat((src.depth-8).to_i16())
-    std.simd.i16x16.min(std.simd.i16x16.splat(255),std.simd.i16x16.max(std.simd.i16x16.splat(0),value))
+    i16x16_min(std.simd.i16x16.splat(255),i16x16_max(std.simd.i16x16.splat(0),value))
 }
 
 @overflow(wrap)
@@ -378,7 +390,7 @@ priv fn scale_rows(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, m
 
 @inline(always)
 priv fn narrow16(v: simd<i16,16>, low: i16 = 0, high: i16 = 255) -> simd<u8,16> {
-    let b = std.simd.i16x16.to_array(std.simd.i16x16.min(std.simd.i16x16.max(v,
+    let b = std.simd.i16x16.to_array(i16x16_min(i16x16_max(v,
         std.simd.i16x16.splat(low)),std.simd.i16x16.splat(high)))
     std.simd.u8x16.from_array([
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8(),

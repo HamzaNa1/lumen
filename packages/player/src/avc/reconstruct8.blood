@@ -15,7 +15,7 @@ priv fn avc_ref_bytes(avc: Avc, extra: [Picture], idx: u64) -> [u8] from { avc, 
 @inline(always)
 @overflow(wrap)
 priv fn narrow16_u8(v: simd<i16,16>) -> simd<u8,16> {
-    let b = std.simd.i16x16.to_array(std.simd.i16x16.min(std.simd.i16x16.max(v,std.simd.i16x16.splat(0)),std.simd.i16x16.splat(255)))
+    let b = std.simd.i16x16.to_array(i16x16_min(i16x16_max(v,std.simd.i16x16.splat(0)),std.simd.i16x16.splat(255)))
     std.simd.u8x16.from_array([
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8(),
         b[8].to_u8(),b[9].to_u8(),b[10].to_u8(),b[11].to_u8(),b[12].to_u8(),b[13].to_u8(),b[14].to_u8(),b[15].to_u8()])
@@ -24,18 +24,19 @@ priv fn narrow16_u8(v: simd<i16,16>) -> simd<u8,16> {
 @inline(always)
 @overflow(wrap)
 priv fn store8_u8(v: simd<i16,8>, mut dst: [u8], at: u64) {
-    let a = std.simd.i16x8.to_array(v)
-    let w16 = std.simd.i16x16.from_array([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7],0,0,0,0,0,0,0,0])
-    let p = std.simd.u8x16.to_array(narrow16_u8(w16))
+    let b = std.simd.i16x8.to_array(i16x8_min(i16x8_max(v,std.simd.i16x8.splat(0)),std.simd.i16x8.splat(255)))
+    let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+        b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8(),
+        0,0,0,0,0,0,0,0]))
     std.bytes.store_u64_le_slice(mut dst,at,std.bytes.load_u64_le(p,0))
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn store4_u8(v: simd<i16,8>, mut dst: [u8], at: u64) {
-    let a = std.simd.i16x8.to_array(v)
-    let w16 = std.simd.i16x16.from_array([a[0],a[1],a[2],a[3],0,0,0,0,0,0,0,0,0,0,0,0])
-    let p = std.simd.u8x16.to_array(narrow16_u8(w16))
+    let b = std.simd.i16x8.to_array(i16x8_min(i16x8_max(v,std.simd.i16x8.splat(0)),std.simd.i16x8.splat(255)))
+    let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+        b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),0,0,0,0,0,0,0,0,0,0,0,0]))
     std.bytes.store_u32_le_slice(mut dst,at,std.bytes.load_u32_le(p,0))
 }
 
@@ -45,7 +46,7 @@ priv fn store_n_u8(v: simd<i16,8>, mut dst: [u8], at: u64, n: u64) {
     if n == 8 { store8_u8(v,mut dst,at) }
     else if n == 4 { store4_u8(v,mut dst,at) }
     else {
-        let b = std.simd.i16x8.to_array(std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(std.simd.i16x8.splat(255),v)))
+        let b = std.simd.i16x8.to_array(i16x8_max(std.simd.i16x8.splat(0),i16x8_min(std.simd.i16x8.splat(255),v)))
         for i in 0u64..n { dst[at+i] = b[i].to_u8() }
     }
 }
@@ -139,9 +140,9 @@ priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_
             let r5 = avc_taps_u8_16(src,(j+5)*s+2)-bias
             let h5 = r5>>six; let l5 = r5&mask
             let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
-            let val = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+            let val = i16x16_max(zero,i16x16_min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
             let raw = if bottom { r3 } else { r2 }
-            let half_h = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((raw+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)),peak))
+            let half_h = i16x16_max(zero,i16x16_min(mid+((raw+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)),peak))
             std.simd.u8x16.store(narrow16_u8(avc_average16(val,half_h)),mut out,out_at+j*out_stride)
             r2 = r3; r3 = r4; r4 = r5
             h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
@@ -160,7 +161,7 @@ priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_
         let r5 = avc_taps_u8_16(src,row_at+2)-bias
         let h5 = r5>>six; let l5 = r5&mask
         let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
-        let val = std.simd.i16x16.max(zero,std.simd.i16x16.min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+        let val = i16x16_max(zero,i16x16_min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
         let v5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,row_at+dx))
         let vert = avc_half8_16(avc_six16(v0,v1,v2,v3,v4,v5))
         std.simd.u8x16.store(narrow16_u8(avc_average16(val,vert)),mut out,out_at+j*out_stride)
@@ -962,12 +963,12 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     let q0_b = std.simd.u8x16.load(pix,at)
     let diff_b = u8_absdiff16(p0_b,q0_b)
     let near = diff_b < std.simd.u8x16.splat(alpha_u8)
-    if !std.simd.boolx16.any(near) { return false }
+    if std.simd.boolx16.bitmask(near) == 0 { return false }
     let p1_b = std.simd.u8x16.load(pix,at-2*d)
     let q1_b = std.simd.u8x16.load(pix,at+d)
     let beta_u8 = std.simd.u8x16.splat(limit.beta.to_u8())
     let active = near & (std.simd.u8x16.max(u8_absdiff16(p1_b,p0_b),u8_absdiff16(q1_b,q0_b)) < beta_u8)
-    if !std.simd.boolx16.any(active) { return false }
+    if std.simd.boolx16.bitmask(active) == 0 { return false }
     let p2_b = std.simd.u8x16.load(pix,at-3*d)
     let q2_b = std.simd.u8x16.load(pix,at+2*d)
     let lp = u8_absdiff16(p2_b,p0_b) < beta_u8
@@ -1013,7 +1014,7 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     std.simd.u8x16.store(narrow16_u8(p0+delta),mut pix,at-d)
     std.simd.u8x16.store(narrow16_u8(q0-delta),mut pix,at)
     let mid = (p0+q0+one)>>one
-    let t = std.simd.i16x16.select(active,std.simd.i16x16.max(zero,tc0),zero)
+    let t = std.simd.i16x16.select(active,i16x16_max(zero,tc0),zero)
     std.simd.u8x16.store(narrow16_u8(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero))),mut pix,at-2*d)
     std.simd.u8x16.store(narrow16_u8(q1+avc_clip16((q2+mid-two*q1)>>one,std.simd.i16x16.select(lq,t,zero))),mut pix,at+d)
     true
