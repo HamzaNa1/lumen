@@ -998,7 +998,9 @@ function renderWorkspacePage(s, dispatch, focusAfter) {
       const isAvail = it.availability !== 'unavailable' && (srcs.length === 0 || srcs.some(x => x.available))
       const ch = s.children?.items || []
       let playLabel = 'Play'
-      let playAction = () => dispatch({ kind: 'action', name: 'play-item', id: it.id })
+      let playAction = ['movie', 'episode', 'track'].includes(it.kind)
+        ? () => dispatch({ kind: 'action', name: 'play-item', id: it.id })
+        : null
       if (it.kind === 'episode') {
         const pos = Number(it.resumePositionSeconds ?? it.watchState?.positionSeconds ?? 0)
         const sn = Number(it.seasonNumber || 0)
@@ -1025,7 +1027,7 @@ function renderWorkspacePage(s, dispatch, focusAfter) {
       }
       const actions = el('div', { className: 'details-actions' }, [
         isAvail
-          ? btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
+          ? playAction && btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
           : btn('Check again', () => dispatch({ kind: 'action', name: 'refresh-item', id: it.id }), { 'data-a11y-key': 'detail-play' }),
         (s.admin && (it.kind === 'movie' || it.kind === 'show')) || it.watchState?.hiddenFromContinueWatching
           ? popupButton(`More options for ${it.title}`, () => dispatch({ kind: 'menu', name: 'item-more', id: it.id }), {

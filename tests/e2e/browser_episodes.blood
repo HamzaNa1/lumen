@@ -201,7 +201,12 @@ priv fn season_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Rando
     d.hover(p,pw.has(pw.role("article",""),hide))?
     d.click(p,hide)?
     d.visible(p,pw.button("Undo"))?
+    d.routes(p,[pw.Rule {exact:"/api/v1/items/$show/next-up",count:1}])?
     web_route(mut d,lab,p,"/show/$show")?
+    let next = d.hold_request(p,"")?
+    d.visible(p,pw.role("heading","Serial"))?
+    check(!d.shown(p,play)?,"The show offered playback before its next episode arrived.")?
+    d.release(next)?
     d.click(p,resume)?
     playing(mut d,p)?
     d.pointer(p,300,300)?
@@ -211,9 +216,12 @@ priv fn season_resume(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Rando
     web_route(mut d,lab,p,"/season/$second")?
     d.visible(p,play)?
     watch(mut d,lab,token,first,0,true)?
+    d.routes(p,[pw.Rule {exact:path,count:1}])?
     web_route(mut d,lab,p,"/season/$first")?
+    let children_page = d.hold_request(p,"")?
     d.visible(p,pw.link("Serial"))?
-    d.visible(p,play)?
+    check(!d.shown(p,play)?,"The season offered playback before its episodes arrived.")?
+    d.release(children_page)?
     d.click(p,play)?
     d.wait_for(p,HEADER_TITLE,"visible",pw.NATIVE_TIMEOUT)?
     d.text_is(p,HEADER_TITLE,"Opening")?
