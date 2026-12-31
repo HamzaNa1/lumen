@@ -105,6 +105,7 @@ priv fn scratch() -> str needs { std.sys.Random,std.sys.Fs,std.sys.Env } fails {
 
 priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys.Process,std.sys.Fs,std.sys.Stdio,Hash,std.sys.Random } fails { wire.Error } {
     let groups:Vec<str> = ["build","selection","signal","pw","wire","client","player","app","metrics","decoders"]
+    if product_name != "server" { groups.push("desktop") }
     if product_name != "desktop" { groups.append_move(["net","db","server","ctl","stream","encode","bench"]) }
     if args.len() == 4 && args[3] == "--list" { host.output(std.text.join(groups,"\n")); return }
     let tests:Vec<str> = ["blood","test"]
@@ -117,7 +118,7 @@ priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys
         }
     }
     if tests.contains("server.*") || tests.contains("bench.*") { video_headers()? }
-    if (tests.contains("net.*") || tests.contains("server.*") || tests.contains("bench.*")) && !http_ready() { http_library()? }
+    if (tests.contains("net.*") || tests.contains("server.*") || tests.contains("bench.*") || tests.contains("desktop.*")) && !http_ready() { http_library()? }
     host.run(tests)?
     if tests.contains("build.*") {
         let builder = std.sys.Process.self_path() ?? { fail wire.internal("Cannot find the build tool.") }
