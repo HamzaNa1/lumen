@@ -133,30 +133,27 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
     if fx == 0 || fy == 0 {
         let step = if fy == 0 { 1u64 } else { stride }
         let weight = std.simd.i16x16.splat((fx+fy).to_i16())
-        for i in 0u64..8 {
-            let from = i*stride
-            sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))
-        }
-        if sad_reduce16(sum) >= limit { return limit }
-        for i in 8u64..16 {
-            let from = i*stride
-            sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))
+        for chunk in 0u64..4 {
+            let r0 = chunk*4
+            for i in r0..r0+4 {
+                let from = i*stride
+                sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))
+            }
+            if chunk < 3 && sad_reduce16(sum) >= limit { return limit }
         }
         return sad_reduce16(sum)
     }
     let x = std.simd.i16x16.splat(fx.to_i16())
     let y = std.simd.i16x16.splat(fy.to_i16())
     let a = vp_mix_row(sb,0,x)
-    for i in 0u64..8 {
-        let b = vp_mix_row(sb,(i+1)*stride,x)
-        sum = std.simd.i16x16.wrapping_add(sum,vp_bilerp_diff(std.simd.i16x16.load_slice(o16,i*16),a,b,y))
-        a = b
-    }
-    if sad_reduce16(sum) >= limit { return limit }
-    for i in 8u64..16 {
-        let b = vp_mix_row(sb,(i+1)*stride,x)
-        sum = std.simd.i16x16.wrapping_add(sum,vp_bilerp_diff(std.simd.i16x16.load_slice(o16,i*16),a,b,y))
-        a = b
+    for chunk in 0u64..4 {
+        let r0 = chunk*4
+        for i in r0..r0+4 {
+            let b = vp_mix_row(sb,(i+1)*stride,x)
+            sum = std.simd.i16x16.wrapping_add(sum,vp_bilerp_diff(std.simd.i16x16.load_slice(o16,i*16),a,b,y))
+            a = b
+        }
+        if chunk < 3 && sad_reduce16(sum) >= limit { return limit }
     }
     sad_reduce16(sum)
 }
