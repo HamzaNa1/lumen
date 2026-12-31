@@ -26,15 +26,6 @@ priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_diag_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
-    let zero = std.simd.i16x16.splat(0)
-    let two = std.simd.i16x16.splat(2)
-    let diff = o-((a+b+two)>>two)
-    i16x16_max(diff,zero-diff)
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn vp_axis_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>, weight: simd<i16,16>) -> simd<i16,16> {
     let zero = std.simd.i16x16.splat(0)
     let three = std.simd.i16x16.splat(3)
@@ -54,111 +45,94 @@ priv fn vp_bilerp_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>, y: sim
     i16x16_max(diff,zero-diff)
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn vp_mix_u8_exact(a: simd<u8,16>, b: simd<u8,16>, w: u64) -> simd<u8,16> {
+    let mid = avg_u8x16(a,b)
+    if w == 4 { return mid }
+    let one = std.simd.u8x16.splat(1)
+    if w == 2 {
+        std.simd.u8x16.wrapping_sub(avg_u8x16(a,mid),(a^b)&(a^mid)&one)
+    } else {
+        std.simd.u8x16.wrapping_sub(avg_u8x16(b,mid),(a^b)&(b^mid)&one)
+    }
+}
+
 @overflow(wrap)
 priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], original: [i16], fx: u64, fy: u64, limit: u64 = std.u64.MAX) -> u64 {
     if stride > 65536 || at+16*stride+17 > src.len() || original_u8.len() < 256 || original.len() < 256 { return limit }
+    if fx == 0 && fy == 0 { return sad16_u8(original_u8,16,src,at,stride,16,limit) }
     let sb = src[at..at+16*stride+17]
     let o8 = original_u8[..256]
-    let o16 = original[..256]
-    if fy == 0 && fx == 4 {
+    if fy == 0 && (fx&1) == 0 {
         let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
-        let c0 = sb[..s3+17]
-        let sum = row_avg_psad16_u8(std.simd.u8x16.load(o8,0),std.simd.u8x16.load(c0,0),std.simd.u8x16.load(c0,1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,16),std.simd.u8x16.load(c0,stride),std.simd.u8x16.load(c0,stride+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,32),std.simd.u8x16.load(c0,s2),std.simd.u8x16.load(c0,s2+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,48),std.simd.u8x16.load(c0,s3),std.simd.u8x16.load(c0,s3+1))
-        if sum >= limit { return limit }
-        let c1 = sb[s4..s4+s3+17]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,64),std.simd.u8x16.load(c1,0),std.simd.u8x16.load(c1,1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,80),std.simd.u8x16.load(c1,stride),std.simd.u8x16.load(c1,stride+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,96),std.simd.u8x16.load(c1,s2),std.simd.u8x16.load(c1,s2+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,112),std.simd.u8x16.load(c1,s3),std.simd.u8x16.load(c1,s3+1))
-        if sum >= limit { return limit }
-        let c2 = sb[s4*2..s4*2+s3+17]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,128),std.simd.u8x16.load(c2,0),std.simd.u8x16.load(c2,1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,144),std.simd.u8x16.load(c2,stride),std.simd.u8x16.load(c2,stride+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,160),std.simd.u8x16.load(c2,s2),std.simd.u8x16.load(c2,s2+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,176),std.simd.u8x16.load(c2,s3),std.simd.u8x16.load(c2,s3+1))
-        if sum >= limit { return limit }
-        let c3 = sb[s4*3..s4*3+s3+17]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,192),std.simd.u8x16.load(c3,0),std.simd.u8x16.load(c3,1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,208),std.simd.u8x16.load(c3,stride),std.simd.u8x16.load(c3,stride+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,224),std.simd.u8x16.load(c3,s2),std.simd.u8x16.load(c3,s2+1))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,240),std.simd.u8x16.load(c3,s3),std.simd.u8x16.load(c3,s3+1))
+        let sum = 0u64
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s3+17]
+            let ob = chunk*64
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),vp_mix_u8_exact(std.simd.u8x16.load(c,0),std.simd.u8x16.load(c,1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),vp_mix_u8_exact(std.simd.u8x16.load(c,stride),std.simd.u8x16.load(c,stride+1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),vp_mix_u8_exact(std.simd.u8x16.load(c,s2),std.simd.u8x16.load(c,s2+1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),vp_mix_u8_exact(std.simd.u8x16.load(c,s3),std.simd.u8x16.load(c,s3+1),fx))
+            if sum >= limit { return limit }
+        }
         return sum
     }
-    if fx == 0 && fy == 4 {
+    if fx == 0 && (fy&1) == 0 {
         let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
-        let c0 = sb[..s4+16]
-        let sum = row_avg_psad16_u8(std.simd.u8x16.load(o8,0),std.simd.u8x16.load(c0,0),std.simd.u8x16.load(c0,stride))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,16),std.simd.u8x16.load(c0,stride),std.simd.u8x16.load(c0,s2))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,32),std.simd.u8x16.load(c0,s2),std.simd.u8x16.load(c0,s3))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,48),std.simd.u8x16.load(c0,s3),std.simd.u8x16.load(c0,s4))
-        if sum >= limit { return limit }
-        let c1 = sb[s4..s4*2+16]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,64),std.simd.u8x16.load(c1,0),std.simd.u8x16.load(c1,stride))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,80),std.simd.u8x16.load(c1,stride),std.simd.u8x16.load(c1,s2))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,96),std.simd.u8x16.load(c1,s2),std.simd.u8x16.load(c1,s3))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,112),std.simd.u8x16.load(c1,s3),std.simd.u8x16.load(c1,s4))
-        if sum >= limit { return limit }
-        let c2 = sb[s4*2..s4*3+16]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,128),std.simd.u8x16.load(c2,0),std.simd.u8x16.load(c2,stride))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,144),std.simd.u8x16.load(c2,stride),std.simd.u8x16.load(c2,s2))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,160),std.simd.u8x16.load(c2,s2),std.simd.u8x16.load(c2,s3))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,176),std.simd.u8x16.load(c2,s3),std.simd.u8x16.load(c2,s4))
-        if sum >= limit { return limit }
-        let c3 = sb[s4*3..s4*4+16]
-        sum += row_avg_psad16_u8(std.simd.u8x16.load(o8,192),std.simd.u8x16.load(c3,0),std.simd.u8x16.load(c3,stride))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,208),std.simd.u8x16.load(c3,stride),std.simd.u8x16.load(c3,s2))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,224),std.simd.u8x16.load(c3,s2),std.simd.u8x16.load(c3,s3))
-            +row_avg_psad16_u8(std.simd.u8x16.load(o8,240),std.simd.u8x16.load(c3,s3),std.simd.u8x16.load(c3,s4))
+        let sum = 0u64
+        let r0 = std.simd.u8x16.load(sb,0)
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s4+16]
+            let ob = chunk*64
+            let r1 = std.simd.u8x16.load(c,stride)
+            let r2 = std.simd.u8x16.load(c,s2)
+            let r3 = std.simd.u8x16.load(c,s3)
+            let r4 = std.simd.u8x16.load(c,s4)
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),vp_mix_u8_exact(r0,r1,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),vp_mix_u8_exact(r1,r2,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),vp_mix_u8_exact(r2,r3,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),vp_mix_u8_exact(r3,r4,fy))
+            if sum >= limit { return limit }
+            r0 = r4
+        }
         return sum
     }
     if fx == 4 && fy == 4 {
-        let sum = std.simd.i16x16.splat(0)
-        let a = std.simd.i16x16.wrapping_add(vp_samples(sb,0),vp_samples(sb,1))
-        for i in 0u64..8 {
-            let b = std.simd.i16x16.wrapping_add(vp_samples(sb,(i+1)*stride),vp_samples(sb,(i+1)*stride+1))
-            sum = std.simd.i16x16.wrapping_add(sum,vp_diag_diff(std.simd.i16x16.load_slice(o16,i*16),a,b))
-            a = b
+        let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
+        let one = std.simd.u8x16.splat(1)
+        let sum = 0u64
+        let a0 = std.simd.u8x16.load(sb,0); let b0 = std.simd.u8x16.load(sb,1)
+        let h0 = avg_u8x16(a0,b0); let odd0 = a0^b0
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s4+17]
+            let ob = chunk*64
+            let a1 = std.simd.u8x16.load(c,stride); let b1 = std.simd.u8x16.load(c,stride+1)
+            let h1 = avg_u8x16(a1,b1); let odd1 = a1^b1
+            let p0 = std.simd.u8x16.wrapping_sub(avg_u8x16(h0,h1),(odd0|odd1)&(h0^h1)&one)
+            let a2 = std.simd.u8x16.load(c,s2); let b2 = std.simd.u8x16.load(c,s2+1)
+            let h2 = avg_u8x16(a2,b2); let odd2 = a2^b2
+            let p1 = std.simd.u8x16.wrapping_sub(avg_u8x16(h1,h2),(odd1|odd2)&(h1^h2)&one)
+            let a3 = std.simd.u8x16.load(c,s3); let b3 = std.simd.u8x16.load(c,s3+1)
+            let h3 = avg_u8x16(a3,b3); let odd3 = a3^b3
+            let p2 = std.simd.u8x16.wrapping_sub(avg_u8x16(h2,h3),(odd2|odd3)&(h2^h3)&one)
+            let a4 = std.simd.u8x16.load(c,s4); let b4 = std.simd.u8x16.load(c,s4+1)
+            let h4 = avg_u8x16(a4,b4); let odd4 = a4^b4
+            let p3 = std.simd.u8x16.wrapping_sub(avg_u8x16(h3,h4),(odd3|odd4)&(h3^h4)&one)
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),p0)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),p1)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),p2)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),p3)
+            if sum >= limit { return limit }
+            h0 = h4; odd0 = odd4
         }
-        if sad_reduce16(sum) >= limit { return limit }
-        for i in 8u64..16 {
-            let b = std.simd.i16x16.wrapping_add(vp_samples(sb,(i+1)*stride),vp_samples(sb,(i+1)*stride+1))
-            sum = std.simd.i16x16.wrapping_add(sum,vp_diag_diff(std.simd.i16x16.load_slice(o16,i*16),a,b))
-            a = b
-        }
-        return sad_reduce16(sum)
+        return sum
     }
+    let o16 = original[..256]
     let sum = std.simd.i16x16.splat(0)
     if fx == 0 || fy == 0 {
         let step = if fy == 0 { 1u64 } else { stride }
-        let w = fx+fy
-        if w == 2 || w == 6 {
-            let zero = std.simd.i16x16.splat(0)
-            let two = std.simd.i16x16.splat(2)
-            let one = std.simd.i16x16.splat(1)
-            let heavy_a = w == 2
-            for i in 0u64..8 {
-                let from = i*stride
-                let a = vp_samples(sb,from)
-                let b = vp_samples(sb,from+step)
-                let pred = if heavy_a { ((a<<one)+a+b+two)>>two } else { (a+(b<<one)+b+two)>>two }
-                let diff = std.simd.i16x16.load_slice(o16,i*16)-pred
-                sum = std.simd.i16x16.wrapping_add(sum,i16x16_max(diff,zero-diff))
-            }
-            if sad_reduce16(sum) >= limit { return limit }
-            for i in 8u64..16 {
-                let from = i*stride
-                let a = vp_samples(sb,from)
-                let b = vp_samples(sb,from+step)
-                let pred = if heavy_a { ((a<<one)+a+b+two)>>two } else { (a+(b<<one)+b+two)>>two }
-                let diff = std.simd.i16x16.load_slice(o16,i*16)-pred
-                sum = std.simd.i16x16.wrapping_add(sum,i16x16_max(diff,zero-diff))
-            }
-            return sad_reduce16(sum)
-        }
-        let weight = std.simd.i16x16.splat(w.to_i16())
+        let weight = std.simd.i16x16.splat((fx+fy).to_i16())
         for i in 0u64..8 {
             let from = i*stride
             sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))

@@ -2,19 +2,26 @@ namespace encode
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_madd_pair(d: simd<i16,8>, c: simd<i16,8>, w0: i16, w1: i16, bias: i32, shift: i32) -> simd<i16,8> {
+priv fn vp_madd_pair_both(d: simd<i16,8>, c: simd<i16,8>, bias: i32, shift: i32) -> (simd<i16,8>,simd<i16,8>) {
     let da = std.simd.i16x8.to_array(d)
     let ca = std.simd.i16x8.to_array(c)
     let lo_in = std.simd.i16x8.from_array([da[0],ca[0],da[1],ca[1],da[2],ca[2],da[3],ca[3]])
     let hi_in = std.simd.i16x8.from_array([da[4],ca[4],da[5],ca[5],da[6],ca[6],da[7],ca[7]])
-    let w = std.simd.i16x8.from_array([w0,w1,w0,w1,w0,w1,w0,w1])
+    let wt = std.simd.i16x8.from_array([5352i16,2217,5352,2217,5352,2217,5352,2217])
+    let wu = std.simd.i16x8.from_array([2217i16,-5352,2217,-5352,2217,-5352,2217,-5352])
     let b = std.simd.i32x4.splat(bias)
     let s = std.simd.i32x4.splat(shift)
-    let lo = std.simd.i32x4.to_array((std.simd.i16x8.madd(lo_in,w)+b)>>s)
-    let hi = std.simd.i32x4.to_array((std.simd.i16x8.madd(hi_in,w)+b)>>s)
-    std.simd.i16x8.from_array([
-        lo[0].to_i16(),lo[1].to_i16(),lo[2].to_i16(),lo[3].to_i16(),
-        hi[0].to_i16(),hi[1].to_i16(),hi[2].to_i16(),hi[3].to_i16()])
+    let tlo = std.simd.i32x4.to_array((std.simd.i16x8.madd(lo_in,wt)+b)>>s)
+    let thi = std.simd.i32x4.to_array((std.simd.i16x8.madd(hi_in,wt)+b)>>s)
+    let ulo = std.simd.i32x4.to_array((std.simd.i16x8.madd(lo_in,wu)+b)>>s)
+    let uhi = std.simd.i32x4.to_array((std.simd.i16x8.madd(hi_in,wu)+b)>>s)
+    let t = std.simd.i16x8.from_array([
+        tlo[0].to_i16(),tlo[1].to_i16(),tlo[2].to_i16(),tlo[3].to_i16(),
+        thi[0].to_i16(),thi[1].to_i16(),thi[2].to_i16(),thi[3].to_i16()])
+    let u = std.simd.i16x8.from_array([
+        ulo[0].to_i16(),ulo[1].to_i16(),ulo[2].to_i16(),ulo[3].to_i16(),
+        uhi[0].to_i16(),uhi[1].to_i16(),uhi[2].to_i16(),uhi[3].to_i16()])
+    (t,u)
 }
 
 // Two adjacent 4x4 VP8 DCTs in i16x8 using pmaddwd (avoids emulated SSE2 i32x4 multiply).
@@ -27,14 +34,12 @@ priv fn vp_forward_pair(x: [simd<i16,8>;4], horizontal: bool) -> [simd<i16,8>;4]
     let d = x[0]-x[3]
     if horizontal {
         let three = std.simd.i16x8.splat(3)
-        let t = vp_madd_pair(d,c,5352,2217,256,9)
-        let u = vp_madd_pair(d,c,2217,-5352,256,9)
+        let (t,u) = vp_madd_pair_both(d,c,256,9)
         [(a+b)<<three,t,(a-b)<<three,u]
     } else {
         let four = std.simd.i16x8.splat(4)
         let eight = std.simd.i16x8.splat(8)
-        let t = vp_madd_pair(d,c,5352,2217,32768,16)
-        let u = vp_madd_pair(d,c,2217,-5352,32768,16)
+        let (t,u) = vp_madd_pair_both(d,c,32768,16)
         [(a+b+eight)>>four,t,(a-b+eight)>>four,u]
     }
 }
