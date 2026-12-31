@@ -299,8 +299,7 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255, "Expected the decoded red frame.")?
     check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
     let state = wire.field(first,"state")
-    let buffered = client.buffered_ranges(state)
-    check(!buffered.is_empty() && buffered[0].end >= 0.085,"The playback clock started without a full audio buffer.")?
+    check(client.real(first,"decodedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
     let info = wire.field(first,"info")
     check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
         wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
@@ -311,17 +310,15 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(wire.flag(first_frame,"paused") && client.real(first_frame,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
     let until = pw.deadline(pw.TIMEOUT)
     loop {
-        let ranges = client.buffered_ranges(video_state(mut app)?)
-        if !ranges.is_empty() && ranges[0].end >= 0.16 { break }
+        if client.real(settled_video(mut app)?,"decodedEnd") >= 0.16 { break }
         pending(until,"desktop player to buffer four pictures while paused")?
     }
     for (key,pts) in [(".",0.042f64),(".",0.083),(".",0.125),(",",0.083),(",",0.042),(",",0.0)] {
         let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
         let probe = app.call(r#"{"cmd":"video_probe"}"#)?
         let step = wire.field(probe,"state")
-        let ranges = client.buffered_ranges(step)
         check(wire.flag(probe,"rendered") && wire.flag(step,"paused") && !wire.flag(step,"seeking") &&
-            !ranges.is_empty() && ranges[0].end >= 0.16,"Stepping within buffered video discarded a ready picture.")?
+            client.real(probe,"decodedEnd") >= 0.16,"Stepping within buffered video discarded a ready picture.")?
         check((client.real(step,"positionSeconds")-pts).abs() < 0.000001,"Expected the paused picture at $pts seconds.")?
     }
     let audio: Vec<str> = []
@@ -388,7 +385,19 @@ priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sy
     state
 }
 
-priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn buffered_video(mut app: pw.NativeApp, seconds: f64, paused: bool) needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = video_state(mut app)?
+        let position = client.real(state,"positionSeconds")
+        let ranges = client.buffered_ranges(state)
+        check(wire.flag(state,"paused") == paused,"Reading ahead changed the play state.")?
+        if !ranges.is_empty() && ranges[0].start <= position && ranges[0].end >= position+seconds { return }
+        pending(until,"$seconds seconds of ${wire.text(state,"quality")} video ahead of $position (${std.json.encode(ranges)})")?
+    }
+}
+
+priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
     let token = register(mut d, lab)?
     // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
     let movies = quality_movie(mut d, lab, token, true, 10)?
@@ -402,9 +411,11 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         {"volume":91,"muted":true,"audioOutput":"stereo","titleVolumes":[
             {"titleId":"other","volume":31,"muted":false},{"titleId":"$movie_id","volume":45,"muted":false}]}
     """)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
     let app = pw.launch_native(opts)?
     defer app.quit()
-    native_sign_in(mut app, lab.origin, ADMIN)?
+    native_sign_in(mut app, edge.origin, ADMIN)?
     let _ = app.nav("/item/$movie_id")?
     app.action("play-item", movie_id)?
     let st = app.state()?
@@ -420,6 +431,18 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(memory.for_title(movie_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
     let at = client.real(original, "positionSeconds")
     check(at >= 11.9, "Did not resume at the saved position: $at")?
+    buffered_video(mut app,16.0,true)?
+    check(!requests_since(snapshot(edge)?,MEDIA_PREFIX).is_empty(),"Playback bypassed the test proxy.")?
+    hold(edge,MEDIA_PREFIX)?
+    app.action("player-play-pause","")?
+    let until = pw.deadline(pw.TIMEOUT)
+    while client.real(video_state(mut app)?,"positionSeconds") < at+4.0 {
+        pending(until,"cached playback to cross a cluster boundary without new media responses")?
+    }
+    app.action("player-play-pause","")?
+    set_rules(edge,[])?
+    let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$at}")?
+    let _ = native_video(mut app,"original")?
     for quality in ["360p", "720p"] {
         app.action("player-quality", quality)?
         let converted = native_video(mut app, quality)?
@@ -428,6 +451,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         check(wire.flag(converted, "paused"), "Switching to $quality did not keep the movie paused")?
         let position = client.real(converted, "positionSeconds")
         check((position - at).abs() < 0.25, "Switching to $quality moved the playhead from $at to $position")?
+        buffered_video(mut app,3.5,true)?
     }
     for (key, target) in [("left", at - 10.0), ("right", at)] {
         let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
@@ -467,6 +491,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-back", "")?
     app.action("play-item", movie_id)?
     let _ = native_video(mut app, "auto")?
+    buffered_video(mut app,5.0,false)?
     app.action("player-back", "")?
     let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
     let _ = scan(mut d,lab,token,movies)?

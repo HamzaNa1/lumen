@@ -46,7 +46,7 @@ priv fn play_time(pl: NativePlayer, now: u64, elapsed: u64) -> f64 {
 
 test "presentation waits for audio startup, stays monotonic and releases a stale device clock" {
     let pl = NativePlayer {
-        item_id: "clip", duration: 1.0, buffered_end: 0.1, last_ns: 1000000000,
+        item_id: "clip", duration: 1.0, decoded_end: 0.1, last_ns: 1000000000,
         device: DeviceTime { waiting: true, stamp: 1000000000 },
         queued: [player.Chunk { start: 0.0, end: 0.05 },player.Chunk { start: 0.05, end: 0.1 }]
     }
@@ -73,9 +73,20 @@ test "seeking invalidates prior sound timing and a paused player never advances 
         item_id: "clip", duration: 10.0, position: 2.0, paused: true, last_ns: 1000000000,
         device: DeviceTime { stamp: 1000000000, position: 3.0 }
     }
+    pl.transfer = std.hot.box_new_shared(0.0f64)
+    let old = pl.transfer
+    report_buffer(old,9.0)
+    assert client.buffered_ranges(pl.poll_state())[0].end == 9.0
     advance_clock(mut pl,1100000000)
     assert pl.position == 2.0
     reposition(mut pl,4.0,0)
+    assert client.buffered_ranges(pl.poll_state()).is_empty()
+    cancel_transfer(mut pl)
+    pl.transfer = std.hot.box_new_shared(0.0f64)
+    pl.sent = pl.generation
+    report_buffer(old,10.0)
+    assert client.buffered_ranges(pl.poll_state()).is_empty()
+    cancel_transfer(mut pl)
     assert pl.device.stamp == 0 && !pl.device.waiting
     assert sound_position(pl.device,1100000000) is .None
 }

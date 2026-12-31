@@ -122,12 +122,12 @@ test "a late UI frame keeps adjacent PCM intact and only an explicit pause disca
     defer std.sync.Channel.release(move sink)
     defer std.sync.Channel.release(move timing)
     let clock = SoundClock { active: true }
-    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, buffered_end: 0.08 }
+    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, decoded_end: 0.08 }
     let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
     pl.queued.push(player.Chunk { start: 0.04, end: 0.08, audio: move audio })
     pump_sound(mut pl,mut clock,sink,timing)
     assert sink.len() == 1
-    pl.position = pl.buffered_end
+    pl.position = pl.decoded_end
     pl.buffering = true
     pump_sound(mut pl,mut clock,sink,timing)
     assert sink.len() == 2
@@ -155,7 +155,7 @@ test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
     let clock = SoundClock {}
     let pl = NativePlayer {
         item_id: "clip", audio_codec: "dtsc", video_codec: "avc1", duration: 0.4,
-        buffered_end: 0.04, last_ns: 1000000000
+        decoded_end: 0.04, last_ns: 1000000000
     }
     for i in 0u64..10 {
         let start = i.to_f64()*0.04
@@ -165,7 +165,7 @@ test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
     }
     assert sink.try_recv()?.data.len() == 7680
     pl.device = DeviceTime { epoch: clock.epoch, stamp: pl.last_ns }
-    pl.buffered_end = 0.4
+    pl.decoded_end = 0.4
     advance_clock(mut pl,1100000000)
     pump_sound(mut pl,mut clock,sink,timing)
     assert pl.position == 0.04 && pl.head == 1

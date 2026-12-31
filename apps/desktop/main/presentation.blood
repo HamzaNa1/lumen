@@ -30,7 +30,7 @@ priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRe
     if pl.sent == pl.generation { return }
     cancel_transfer(mut pl)
     if commands.len() > 0 { return }
-    if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(true) }
+    if !pl.item_id.is_empty() { pl.transfer = std.hot.box_new_shared(0.0f64) }
     let req = DecodeRequest {
         generation: pl.generation, url: pl.stream_url.clone(), pin: pl.pin.clone(),
         file: if pl.converted { LocalFile {} } else { pl.local_file.clone() }, select: pl.select,
@@ -59,7 +59,7 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
                 pl.stats.bitrate = bitrate
             }
             .Decoded { chunk, network } => {
-                pl.buffered_end = chunk.end
+                pl.decoded_end = chunk.end
                 if network > 0 { pl.stats.network = network }
                 pl.decoded_audio += chunk.audio.frames()
                 if pl.seeking && pl.forward == 0 {
@@ -87,10 +87,10 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
     let drained = false
     if !pl.paused && !pl.buffering && !pl.device.waiting && pl.last_ns != 0 && now > pl.last_ns {
         let elapsed = now-pl.last_ns
-        let next = std.num.min(pl.buffered_end,play_time(pl,now,elapsed))
+        let next = std.num.min(pl.decoded_end,play_time(pl,now,elapsed))
         // A newly received picture cannot extend the sound already on the device. Restart at
         // the last submitted sample if there is less than a device period left to refill it.
-        drained = pl.sound_end > pl.position && pl.sound_end < pl.buffered_end &&
+        drained = pl.sound_end > pl.position && pl.sound_end < pl.decoded_end &&
             !pl.device.failed && next+0.01 >= pl.sound_end
         pl.position = if drained { pl.sound_end } else { next }
         pl.stats.played += elapsed
@@ -125,7 +125,7 @@ priv fn advance_clock(mut pl: NativePlayer, now: u64) {
         }
     }
     if !pl.buffering && (ready == 0 || drained) && !pl.video_codec.is_empty() { pl.lead = std.num.min(0.5,2.0*pl.lead) }
-    let priming = pl.buffering && !pl.paused && pl.buffered_end-pl.position < pl.lead && !full_queue(pl)
+    let priming = pl.buffering && !pl.paused && pl.decoded_end-pl.position < pl.lead && !full_queue(pl)
     pl.buffering = drained || (!pl.complete && (ready == 0 || priming))
     if pl.complete && ready == 0 {
         pl.position = pl.duration
@@ -261,21 +261,21 @@ test "the first picture stays visible while playback builds a lead for slow refe
     first.frame.width = 16
     first.frame.height = 16
     pl.queued.push(move first)
-    pl.buffered_end = 0.04
+    pl.decoded_end = 0.04
     advance_clock(mut pl,1000000000)
     assert pl.frame.width == 16 && pl.position == 0.0 && pl.buffering
     for i in 1u64..3 {
         let start = i.to_f64()*0.04
         pl.queued.push(player.Chunk { start, end: start+0.04, picture_time: start })
     }
-    pl.buffered_end = 0.12
+    pl.decoded_end = 0.12
     advance_clock(mut pl,1240000000)
     assert pl.position == 0.0 && pl.buffering
     for i in 3u64..10 {
         let start = i.to_f64()*0.04
         pl.queued.push(player.Chunk { start, end: start+0.04, picture_time: start })
     }
-    pl.buffered_end = 0.4
+    pl.decoded_end = 0.4
     advance_clock(mut pl,1370000000)
     assert pl.position == 0.0 && !pl.buffering
     advance_clock(mut pl,1390000000)
@@ -283,7 +283,7 @@ test "the first picture stays visible while playback builds a lead for slow refe
     reposition(mut pl,1.0,0)
     pl.paused = true
     pl.queued.push(player.Chunk { start: 1.0, end: 1.04, picture_time: 1.0 })
-    pl.buffered_end = 1.04
+    pl.decoded_end = 1.04
     advance_clock(mut pl,2000000000)
     assert !pl.buffering && pl.position == 1.0
 }

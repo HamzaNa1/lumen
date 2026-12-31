@@ -23,7 +23,7 @@ pub struct NativePlayer {
     transfer: u64 = 0
     position: f64 = 0.0
     duration: f64 = 0.0
-    buffered_end: f64 = 0.0
+    decoded_end: f64 = 0.0
     paused: bool = false
     buffering: bool = false
     priv lead: f64 = INITIAL_LEAD
@@ -139,7 +139,7 @@ priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
     pl.select.seconds = std.num.max(0.0,position)
     pl.select.step = step
     pl.position = pl.select.seconds
-    pl.buffered_end = pl.position
+    pl.decoded_end = pl.position
     pl.buffering = true
     pl.seeking = true
     pl.complete = false
@@ -240,7 +240,11 @@ pub fn NativePlayer.start(
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     let warning = if pl.device.failed { "The audio device is unavailable." } else { pl.warning.clone() }
     let buffered: Vec<wire.BufferedRange> = []
-    if pl.buffered_end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end: pl.buffered_end }) }
+    let fetched = if pl.transfer != 0 && pl.sent == pl.generation && pl.last_error.is_empty() {
+        std.hot.try_with_box<f64,f64>(pl.transfer,|end| end) ?? 0.0
+    } else { 0.0 }
+    let end = std.num.max(pl.decoded_end,std.num.min(pl.duration,fetched))
+    if end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end }) }
     """
     {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},
      "sourceDurationSeconds":${pl.source_duration},"bufferedRanges":${std.json.encode(buffered)},

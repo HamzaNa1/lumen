@@ -134,6 +134,7 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
                 }
             }
         }
+        report_buffer(r.transfer,part.movie.duration)
         if (pieces.send(.Ready { piece: move part })) is .Err(_) { return }
         // Wait for consumption of the first piece before converting more during a paused seek.
         if !running {
