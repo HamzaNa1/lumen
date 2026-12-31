@@ -429,9 +429,7 @@ priv fn vp_macroblock(v: Video, pixels: [u8], mut recon: [u8], pos: player.VpPos
         let offset = (3+plane)*64
         let start = (3+plane)*c_plane+(pos.y*c_stride+pos.x)*8
         for row in 0u64..8 {
-            let at = start+row*c_stride
-            let src = offset+row*8
-            let _ = std.slice.copy_from(mut recon[at..at+8],trial.pixels[src..src+8])
+            std.bytes.store_u64_le_slice(mut recon,start+row*c_stride,std.bytes.load_u64_le(trial.pixels,offset+row*8))
         }
     }
     player.VpMode { reference:best.reference,mv:[best.mv;16] }

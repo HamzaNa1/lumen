@@ -70,12 +70,17 @@ priv fn pipeline(v: Video, threads: u64) -> bool needs { std.tasks.Tasks } {
 // On hard 2-core pools (pool == 2 && w == 2) avoid oversubscription with (1,1).
 // For w >= 4, decode averages ~55% of its cap across wave barriers, so giving both
 // stages sufficient lanes keeps the physical cores utilized without starving either end.
-priv fn pipeline_threads(height: u64, threads: u64, progressive: bool = false) -> (u64,u64) needs { std.tasks.Tasks } {
+priv fn pipeline_threads(height: u64, threads: u64, progressive: bool = false, vp8: bool = false) -> (u64,u64) needs { std.tasks.Tasks } {
     let pool = std.tasks.Tasks.width()
     let w = parallelism(threads)
     if pool == 2 && w == 2 { return (1,1) }
+    if w == 2 && pool >= 4 && height > 0 && height <= 360 { return (3,1) }
     if w == 2 && pool >= 4 && height > 0 && height <= 720 { return (3,2) }
     if w <= 3 || pool < 3 { return (w,w) }
+    if height > 0 && height <= 360 {
+        let dec = std.num.min(w,5u64)
+        return (dec,1u64)
+    }
     if height > 0 && height <= 480 {
         let dec = std.num.min(w,6u64)
         let enc = if w >= 6 { 2u64 } else { 1u64 }
@@ -87,6 +92,11 @@ priv fn pipeline_threads(height: u64, threads: u64, progressive: bool = false) -
         return (dec,enc)
     }
     if progressive {
+        if vp8 {
+            let dec = std.num.min(w,5u64)
+            let enc = std.num.clamp(w/2,2u64,4u64)
+            return (dec,enc)
+        }
         let dec = std.num.max(4u64,w*3/4)
         let enc = std.num.clamp(w*3/4,2u64,6u64)
         return (dec,enc)

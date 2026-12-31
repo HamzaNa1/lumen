@@ -69,6 +69,7 @@ priv struct VpQuantizer {
     zero_dc: i32
     zero_ac: i32
     reciprocal: i32
+    dc_recip: i32
 }
 
 priv struct VpSteps {
@@ -80,7 +81,19 @@ priv struct VpSteps {
 
 priv fn vp_quantizer(dc: i32, ac: i32, extra: i32) -> VpQuantizer {
     // At the last quantizer increase the dead zone without changing the decoder's step.
-    VpQuantizer { dc,ac,zero_dc:dc-dc/2+dc*extra/32,zero_ac:ac-ac*3/8+ac*extra/32,reciprocal:65536/ac }
+    VpQuantizer { dc,ac,zero_dc:dc-dc/2+dc*extra/32,zero_ac:ac-ac*3/8+ac*extra/32,reciprocal:65536/ac,dc_recip:65536/dc }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_quant_dc_level(dc: i32, step: VpQuantizer) -> i32 {
+    let size = if dc < 0 { -dc } else { dc }
+    if size < step.zero_dc { return 0 }
+    let n = size+(step.dc>>1)
+    let q = (n*step.dc_recip)>>16
+    if n-q*step.dc >= step.dc { q += 1 }
+    let level = if q > 2047 { 2047i32 } else { q }
+    if dc < 0 { -level } else { level }
 }
 
 priv fn vp_steps(q: u64) -> VpSteps {
@@ -106,21 +119,16 @@ priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_o
     if two_blocks { dc_out[1] = dc1 }
     let mask_dc = std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
     let ac0 = rows[0]&mask_dc
-    let peak = std.simd.i16x8.max(std.simd.i16x8.max(ac0,zero-ac0),
-        std.simd.i16x8.max(std.simd.i16x8.max(rows[1],zero-rows[1]),
-        std.simd.i16x8.max(std.simd.i16x8.max(rows[2],zero-rows[2]),std.simd.i16x8.max(rows[3],zero-rows[3]))))
+    let peak = player.i16x8_max(player.i16x8_max(ac0,zero-ac0),
+        player.i16x8_max(player.i16x8_max(rows[1],zero-rows[1]),
+        player.i16x8_max(player.i16x8_max(rows[2],zero-rows[2]),player.i16x8_max(rows[3],zero-rows[3]))))
     let thr = std.simd.i16x8.splat((step.zero_ac-1).to_i16())
     let has_ac = std.simd.boolx8.bitmask(peak > thr) != 0
     let nblocks = if two_blocks { 2u64 } else { 1u64 }
     if !has_ac {
         for b in 0u64..nblocks {
             let dc = if b == 0 { dc0 } else { dc1 }
-            let level = 0i32
-            let size = if dc < 0 { -dc } else { dc }
-            if !separate && size >= step.zero_dc {
-                level = std.num.min(2047i32,(size+step.dc/2)/step.dc)
-                if dc < 0 { level = -level }
-            }
+            let level = if !separate { vp_quant_dc_level(dc,step) } else { 0i32 }
             let last = set(level != 0).to_u8()
             let blk = block+b
             tokens.values[blk][0] = level.to_i16()
@@ -143,7 +151,7 @@ priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_o
     for i in 0u64..4 {
         let v = src_rows[i]
         let sign = v>>sign_bit
-        let abs = std.simd.i16x8.max(v,zero-v)
+        let abs = player.i16x8_max(v,zero-v)
         let num = abs+bias
         let lo = std.simd.i16x8.madd(num,fvec_lo)>>sh16
         let hi = std.simd.i16x8.madd(num,fvec_hi)>>sh16
@@ -158,29 +166,24 @@ priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_o
     let qa3 = std.simd.i16x8.to_array(q_rows[3])
     for b in 0u64..nblocks {
         let dc = if b == 0 { dc0 } else { dc1 }
-        let level = 0i32
-        let size = if dc < 0 { -dc } else { dc }
-        if !separate && size >= step.zero_dc {
-            level = std.num.min(2047i32,(size+step.dc/2)/step.dc)
-            if dc < 0 { level = -level }
-        }
+        let level = if !separate { vp_quant_dc_level(dc,step) } else { 0i32 }
         let last = set(level != 0).to_u8()
         let blk = block+b
-        tokens.values[blk][0] = level.to_i16()
         let k = b*4
-        let lv = [0i16,qa0[k+1],qa1[k],qa2[k],qa1[k+1],qa0[k+2],qa0[k+3],qa1[k+2],
+        let lv = [level.to_i16(),qa0[k+1],qa1[k],qa2[k],qa1[k+1],qa0[k+2],qa0[k+3],qa1[k+2],
             qa2[k+1],qa3[k],qa3[k+1],qa2[k+2],qa1[k+3],qa2[k+3],qa3[k+2],qa3[k+3]]
-        let mask = coefficient_mask(lv)
+        let mask = coefficient_mask(lv)&0xfffe
         if mask != 0 {
             last = (32-mask.leading_zeros()).to_u8()
-            for i in 1u64..last.to_u64() {
-                let val = lv[i]
-                tokens.values[blk][i] = val
-                if val != 0 {
-                    coeffs[b][player.SCAN4[i].to_u64()] = val.to_i32()*step.ac
-                }
+            tokens.values[blk] = lv
+            let bits = mask
+            while bits != 0 {
+                let i = bits.trailing_zeros().to_u64()
+                bits &= bits-1
+                coeffs[b][player.SCAN4[i].to_u64()] = lv[i].to_i32()*step.ac
             }
-            for i in last.to_u64()..16 { tokens.values[blk][i] = 0 }
+        } else {
+            tokens.values[blk][0] = level.to_i16()
         }
         coeffs[b][0] = level*step.dc
         tokens.end[blk] = last

@@ -74,7 +74,7 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
     }
     if !select.video && !pass_video.active && !pass_audio.active && select.audio == 0 { fail .Unsupported }
     let decode_threads = if settings.video == .Avc || settings.video == .Vp8 {
-        let (dec,_) = pipeline_threads(1080,settings.threads,true)
+        let (dec,_) = pipeline_threads(1080,settings.threads,true,settings.video == .Vp8)
         dec
     } else { settings.threads }
     let src = indexed_source(move reader,move movie,select,true,decode_threads)?
@@ -163,11 +163,11 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     }
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
     let (dec_t,enc_t) = if p.settings.video == .Avc || p.settings.video == .Vp8 {
-        pipeline_threads(p.format.height,p.settings.threads,true)
+        pipeline_threads(p.format.height,p.settings.threads,true,p.settings.video == .Vp8)
     } else { (p.settings.threads,p.settings.threads) }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
-        let (_,e_t) = pipeline_threads(p.format.height,p.settings.threads,true)
+        let (_,e_t) = pipeline_threads(p.format.height,p.settings.threads,true,p.settings.video == .Vp8)
         enc_t = e_t
         if p.settings.video == .Vp8 { p.encoder = .Vp8 { state:Vp8.new(p.format,enc_t)? } }
         else {
