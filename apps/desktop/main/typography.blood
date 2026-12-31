@@ -120,7 +120,7 @@ priv fn letter_spacing(mut win: ui.Window, i: u64, text: [u8], size: f32, tracki
     }
     let mono = run.face == ui.FACE_MONO
     let cell = width / count.to_f32()
-    let snapped = (run.size_milli.to_f32() / 4.0).round() * 0.25 / size
+    let snapped = (run.size_pt() * 4.0).round() * 0.25 / size
     let ideal = start
     let actual = start
     let x = start
@@ -163,7 +163,7 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], a: app.App, subpixels: f32) 
     for i in 0..count {
         let run = win.core.fb.runs[i]
         let rect = std.simd.f32x4.to_array(run.rect)
-        let size = run.size_milli.to_f32() / 16.0
+        let size = run.size_pt()
         if ui.engine.text_run_is_wrapped(run.align, size, rect[3]) { continue }
         let metrics = win.font_metrics(size, run.face) ?? { continue }
         // FreeType rounds ascenders and descenders outwards. Chromium rounds each to the
@@ -199,7 +199,7 @@ priv fn align_text(mut win: ui.Window, bytes: [u8], a: app.App, subpixels: f32) 
     for i in 0..win.core.fb.runs.len() {
         let run = win.core.fb.runs[i]
         let overlay = (run.align & TEXT_OVERLAY) != 0
-        let size = run.size_milli.to_f32() / 16.0
+        let size = run.size_pt()
         // Lift thin strokes on dark surfaces when the host only has grayscale coverage.
         let white = run.rgba[0] == 255u8 && run.rgba[1] == 255u8 && run.rgba[2] == 255u8
         let text = run.rgba[0] == 237u8 && run.rgba[1] == 237u8 && run.rgba[2] == 240u8 && run.rgba[3] == 255u8

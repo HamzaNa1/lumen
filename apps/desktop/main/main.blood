@@ -781,7 +781,6 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
         let auto_focus = 0u64
         let last_mx: i32 = -1
         let last_my: i32 = -1
-        let x11 = host.linux() && host.env("WAYLAND_DISPLAY").is_empty()
         while open {
             for i in 0..16u64 { ev[i].kind = 0u32 }
             let wait_ms = if has_more_bg || scene.wants_frame_now() { 0u64 } else if a.playing() { 8u64 } else { 16u64 }
@@ -825,7 +824,6 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes,free_rgb)
                 pump_sound(mut rt.player,mut rt.audio,sounds,timing)
                 let events = std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64)
-                if x11 { match_wheel(a, mut scene, events) }
                 if a.scrollbar.target is .Some(_) || a.scrollbar.most > 0.0 { let _ = app.sync_scrollbar(mut a, mut scene) }
                 feedback.tick(mut a, mut scene, win, events)
                 let kind = scene.step_host_with(a, mut win, app.draw)

@@ -270,31 +270,11 @@ priv fn tab_feedback(mut a: app.App, mut scene: ui.Scene<app.Msg>, from: ui.Id, 
         if field.id != focus || field.read_only || field.value_len == 0 { continue }
         let select = ui.FieldChange {
             operation: .Select
-            selection: ui.FieldSelection { anchor: 0u64, caret: field.value_len.to_u64() }
+            selection: ui.doc.Selection { anchor: 0u64, caret: field.value_len.to_u64() }
             basis: .Some(field.text_rev)
         }
         let _ = scene.edit_field_with(mut a, focus, select, app.draw, app.on_msg)
         break
-    }
-}
-
-// X11 delivers a notch as 24 points. Extend only the scroll the host actually routed,
-// leaving precise input, horizontal gestures and the player's volume wheel untouched.
-fn match_wheel(a: app.App, mut scene: ui.Scene<app.Msg>, events: [ui.engine.HostEvent]) {
-    let notch = 24 * 16
-    let steps = 0.0f32
-    for ev in events {
-        if ev.kind != ui.engine.EV_SCROLL { continue }
-        if ev.mods != 0u32 || ev.a != 0 || (ev.b != notch && ev.b != -notch) { return }
-        steps += if ev.b > 0 { -1.0 } else { 1.0 }
-    }
-    if steps == 0.0 { return }
-    let choice = !a.choice_open.is_empty()
-    let bar = if choice { a.choice.bar } else { a.scrollbar }
-    if bar.most <= 0.0 { return }
-    let id = if choice { a.select_id() } else { a.scroll_id() }
-    if bar.key == id.bits && scene.scroll_of(id) == bar.offset + steps * 24.0 {
-        let _ = scene.eph.scroll_by(id, steps * (120.0 - 24.0), bar.most, scene.now_ns)
     }
 }
 

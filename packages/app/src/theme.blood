@@ -1147,7 +1147,7 @@ priv fn mask_offset(value: str, offset: u64) -> u64 {
 
 priv fn secret_edit(field_name: str, value: str, move change: ui.FieldChange) -> Msg {
     let edit = ui.TextField { value: value.clone(), rev: change.basis ?? 0u64 }
-    let raw = ui.FieldSelection {
+    let raw = ui.doc.Selection {
         anchor: secret_offset(value, change.selection.anchor)
         caret: secret_offset(value, change.selection.caret)
     }
@@ -1316,7 +1316,7 @@ pub fn text_input_opts(mut v: ui.View<Msg>, key: str, label: str, value: str, fi
                 at = value.next_grapheme(at)
                 masked.push("•")
             }
-            let selection = ui.FieldSelection { anchor: if cursor.anchor < masked.len() { cursor.anchor } else { masked.len() }, caret: if cursor.caret < masked.len() { cursor.caret } else { masked.len() } }
+            let selection = ui.doc.Selection { anchor: if cursor.anchor < masked.len() { cursor.anchor } else { masked.len() }, caret: if cursor.caret < masked.len() { cursor.caret } else { masked.len() } }
             let editor = ui.TextField { value: masked, selection, rev: cursor.rev, read_only: opts.disabled }
             v.text_field("input", prompt, editor, spec, |move change| {
                 secret_edit(field_name, value, move change)

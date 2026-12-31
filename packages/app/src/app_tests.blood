@@ -442,7 +442,7 @@ test "job limit steppers keep focus in the field and obey its bounds" {
         assert a.encoding.threads == expected
         assert w.focused() == field
     }
-    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 3 } }
+    let select = ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: 3 } }
     assert w.edit_field_with(mut a, field, select, draw, on_msg)
     w.input_with(mut a, .Commit { text: "998" }, draw, on_msg)
     assert a.encoding.threads == "998"
@@ -507,7 +507,7 @@ test "free space controls share arrow steps and recover from invalid numbers" {
     assert a.dl_draft.free_percent == 67
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
     w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
-    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }
+    let select = ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: 2 } }
     assert w.edit_field_with(mut a, field, select, download_controls, on_msg)
     let r = w.rect_of(field) ?? { assert false; return }
     let x = r.x + r.w - 16.0
@@ -562,12 +562,12 @@ test "desktop secret fields mask graphemes and edit the selected range" {
     let pass = w.slab.v.fields[1]
     assert pass.value_len == "•••".len().to_u32()
     w.input_with(mut a, .Focus { id: pass.id }, draw, on_msg)
-    let selection = ui.FieldSelection { anchor: 3, caret: 6 }
+    let selection = ui.doc.Selection { anchor: 3, caret: 6 }
     assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Paste, selection, text: "é" }, draw, on_msg)
     assert a.field("password") == "aéb"
     step_app(mut w, a)
     let caret = w.slab.v.fields[1].selection
-    assert caret.caret == 6 && caret.empty()
+    assert caret.caret == 6 && caret.is_empty()
     assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Backspace, selection: caret }, draw, on_msg)
     assert a.field("password") == "ab"
 }
