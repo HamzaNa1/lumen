@@ -2,8 +2,7 @@ namespace desktop
 
 priv const BUFFER_SECONDS: f64 = 60.0
 
-// Each entry protects one resident MiB. Only grow the seek cache when every
-// current page is needed for uninterrupted playback.
+// Each page holds one or more aligned MiB. Charge partial blocks in full.
 priv struct PageUse {
     keep: [bool;512] = [false;512]
     last: u64 = 0
@@ -26,11 +25,12 @@ priv fn missing_page(input: MediaInput, offset: u64, size: u64, mut used: PageUs
     if offset > input.size || size > input.size-offset { return .Some(input.size) }
     let at = offset-offset%BLOCK
     while at < offset+size {
-        if used.last >= input.pages.len() || input.pages[used.last].offset != at {
-            used.last = input.pages.find_index(|page| page.offset == at) ?? { return .Some(at) }
+        if used.last >= input.pages.len() || !page_covers(input.pages[used.last],at) {
+            used.last = input.pages.find_index(|page| page_covers(page,at)) ?? { return .Some(at) }
         }
         used.keep[used.last] = true
-        at += BLOCK
+        let page = input.pages[used.last]
+        at = page.offset+page_blocks(page)*BLOCK
     }
     .None
 }
@@ -49,17 +49,34 @@ priv fn plan_page(mut playback: player.Playback, input: MediaInput, mut used: Pa
         |offset,size| copy_resident(input,offset,size) ?? [])?
 }
 
-priv fn reserve_page(mut input: MediaInput, used: PageUse) -> bool {
-    if input.pages.len() < INPUT_PAGES { return true }
-    for i in 0u64..input.pages.len() {
-        if used.keep[i] { continue }
-        let _ = input.pages.remove(i) ?? { return false }
-        return true
+// A minute of high-bitrate video can exceed the server's request burst. Combine
+// adjacent reads up to about 250 ms of transfer or four seconds of media.
+priv fn ahead_blocks(input: MediaInput, start: u64, duration: f64) -> u64 {
+    if !input.file.path.is_empty() || input.network <= 0 || duration <= 0.0 { return 1 }
+    let link = std.num.clamp(input.network.to_u64()/(32*BLOCK),1u64,16u64)
+    let media = std.num.clamp(4.0*input.size.to_f64()/duration/BLOCK.to_f64(),1.0,16.0).ceil().to_u64()
+    let blocks = std.num.min(link,media)
+    for page in input.pages {
+        if page.offset > start { blocks = std.num.min(blocks,(page.offset-start)/BLOCK) }
     }
-    input.pages.len() < used.keep.len()
+    blocks
 }
 
-priv fn next_page(mut state: Direct) -> Option<u64> {
+priv fn reserve_page(mut input: MediaInput, used: PageUse, wanted: u64) -> u64 {
+    let blocks = 0u64
+    for page in input.pages { blocks += page_blocks(page) }
+    let removed = 0u64
+    for i in 0u64..input.pages.len() {
+        if blocks+wanted <= INPUT_BLOCKS { break }
+        if used.keep[i] { continue }
+        let old = input.pages.remove(i-removed) ?? { return 0 }
+        blocks -= page_blocks(old)
+        removed += 1
+    }
+    std.num.min(wanted,used.keep.len()-blocks)
+}
+
+priv fn next_page(mut state: Direct) -> Option<(u64,u64)> {
     if state.error is .Some(_) { return .None }
     let used = PageUse {}
     let ahead = plan_page(mut state.playback,state.input,mut used) catch { e => {
@@ -68,8 +85,11 @@ priv fn next_page(mut state: Direct) -> Option<u64> {
     } }
     report_buffer(state.input.transfer,ahead.end)
     let start = missing_page(state.input,ahead.offset,ahead.size,mut used) ?? { return .None }
-    if start >= state.input.size || !reserve_page(mut state.input,used) { return .None }
-    .Some(start)
+    if start >= state.input.size { return .None }
+    let wanted = ahead_blocks(state.input,start,state.playback.duration)
+    let blocks = reserve_page(mut state.input,used,wanted)
+    if blocks == 0 { return .None }
+    .Some((start,blocks))
 }
 
 // Only the reader performs I/O. It releases the lock during each speculative
@@ -93,10 +113,10 @@ priv fn read_worker(
             }
             .Ahead => {
                 while !blocked && !requests.is_closed() && requests.len() == 0 {
-                    let start = state.with(|mut x| next_page(mut x)) ?? { break }
+                    let (start,blocks) = state.with(|mut x| next_page(mut x)) ?? { break }
                     // A speculative failure shouldn't interrupt resident playback.
                     // Wait for a demand read to establish that the source is available.
-                    let page = fetch_page(mut source,start) ?? { blocked = true; break }
+                    let page = fetch_page(mut source,start,blocks) ?? { blocked = true; break }
                     state.with(|mut x| {
                         x.input.pages.push(move page)
                         x.input.network = source.network
@@ -156,15 +176,34 @@ test "read ahead retains every page of a split packet and stops at the byte limi
     let limit = used.keep.len()
     let input = MediaInput { transfer: 0, url: "", pin: "", size: (limit+1)*BLOCK }
     for i in 0u64..limit {
-        assert reserve_page(mut input,used)
-        input.pages.push(Page { offset: i*BLOCK, bytes: [] })
+        assert reserve_page(mut input,used,1) == 1
+        input.pages.push(Page { offset: i*BLOCK, bytes: [0] })
         assert missing_page(input,i*BLOCK,1,mut used) is .None
     }
-    assert !reserve_page(mut input,used)
+    assert reserve_page(mut input,used,1) == 0
     assert missing_page(input,limit*BLOCK-1,2,mut used) == .Some(limit*BLOCK)
     assert missing_page(input,std.u64.MAX,1,mut used) == .Some(input.size)
     used = PageUse {}
     assert missing_page(input,BLOCK-1,2,mut used) is .None
-    assert reserve_page(mut input,used)
-    assert input.pages.len() == limit-1 && resident(input,BLOCK-1,2) && !resident(input,2*BLOCK,1)
+    assert reserve_page(mut input,used,4) == 4
+    assert input.pages.len() == INPUT_BLOCKS-4 && resident(input,BLOCK-1,2) && !resident(input,2*BLOCK,1)
+}
+
+test "a seek inside a multi-block range reuses every resident byte" {
+    let input = MediaInput { transfer: 0, url: "", pin: "", size: 3*BLOCK+3 }
+    input.pages.push(Page { offset: BLOCK, bytes: Vec.filled(2*BLOCK,7u8) })
+    input.pages.push(Page { offset: 3*BLOCK, bytes: [8,9,10] })
+    assert resident(input,2*BLOCK,BLOCK+3)
+    assert copy_resident(input,3*BLOCK-1,4) == .Some([7u8,8,9,10])
+    assert !resident(input,BLOCK-1,2)
+}
+
+test "read ahead groups ranges on a fast network without fetching past cached data" {
+    let input = MediaInput { transfer: 0, url: "", pin: "", size: 120*BLOCK, network: 8000000 }
+    assert ahead_blocks(input,4*BLOCK,80.0) == 1
+    input.network = 500000000
+    assert ahead_blocks(input,4*BLOCK,80.0) == 6
+    input.pages.push(Page { offset: 7*BLOCK, bytes: [1] })
+    assert ahead_blocks(input,4*BLOCK,80.0) == 3
+    assert ahead_blocks(input,8*BLOCK,80.0) == 6
 }
