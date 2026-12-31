@@ -341,7 +341,3 @@ pub fn start(test_clock: bool) -> u8 needs { std.sys.Random, db.Native, net.Http
         }
     }
 }
-
-pub fn main() -> u8 {
-    provide { db.Native, net.Http, Callbacks, std.sys.Host } { provide { std.Unsafe } { start(false) } }
-}

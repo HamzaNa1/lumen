@@ -1,7 +1,6 @@
 Package {
     name: "server"
     src: "src"
-    entry: "server.main"
     deps: [Dep { name: "player" }, Dep { name: "encode" }, Dep { name: "xml", source: .Blood }, Dep { name: "net", allow_ffi: true }, Dep { name: "wire" }, Dep { name: "db", allow_ffi: true }]
     test_deps: [Dep { name: "stream" }]
     ffi: Ffi {

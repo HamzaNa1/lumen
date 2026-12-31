@@ -1,0 +1,5 @@
+namespace daemon
+
+pub fn main() -> u8 {
+    provide { db.Native, net.Http, server.Callbacks, std.sys.Host } { provide { std.Unsafe } { server.start(false) } }
+}

@@ -3,6 +3,7 @@ Workspace {
     members: [
         "apps/desktop/main",
         "apps/server",
+        "apps/server/daemon",
         "apps/server/linux",
         "apps/web",
         "apps/web/worker",
