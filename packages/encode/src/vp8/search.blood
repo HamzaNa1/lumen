@@ -27,49 +27,48 @@ priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
 
 @overflow(wrap)
 priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], original: [i16], fx: u64, fy: u64, limit: u64 = std.u64.MAX) -> u64 {
+    if stride > 65536 || at+16*stride+17 > src.len() || original_u8.len() < 256 || original.len() < 256 { return limit }
+    let sb = src[at..at+16*stride+17]
+    let o8 = original_u8[..256]
+    let o16 = original[..256]
     if (fx == 0 && fy == 4) || (fy == 0 && fx == 4) {
         let step = if fy == 0 { 1u64 } else { stride }
-        let sum = 0u64
-        let one8 = std.simd.u8x16.splat(1)
+        let sum = std.simd.i16x16.splat(0)
         for i in 0u64..8 {
-            let from = at+i*stride
-            let a = std.simd.u8x16.load(src,from)
-            let b = std.simd.u8x16.load(src,from+step)
-            let v = std.simd.u8x16.wrapping_sub(a|b,(a^b)>>one8)
-            sum += row_sad16_u8(std.simd.u8x16.load(original_u8,i*16),v)
+            let from = i*stride
+            let v = avg_u8x16(std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+step))
+            sum += abs_diff_u8x16(std.simd.u8x16.load(o8,i*16),v)
         }
-        if sum >= limit { return limit }
+        if sad_reduce16(sum) >= limit { return limit }
         for i in 8u64..16 {
-            let from = at+i*stride
-            let a = std.simd.u8x16.load(src,from)
-            let b = std.simd.u8x16.load(src,from+step)
-            let v = std.simd.u8x16.wrapping_sub(a|b,(a^b)>>one8)
-            sum += row_sad16_u8(std.simd.u8x16.load(original_u8,i*16),v)
+            let from = i*stride
+            let v = avg_u8x16(std.simd.u8x16.load(sb,from),std.simd.u8x16.load(sb,from+step))
+            sum += abs_diff_u8x16(std.simd.u8x16.load(o8,i*16),v)
         }
-        return sum
+        return sad_reduce16(sum)
     }
     if fx == 4 && fy == 4 {
         let zero = std.simd.i16x16.splat(0)
         let two = std.simd.i16x16.splat(2)
         let sum = zero
-        let a = vp_samples(src,at)+vp_samples(src,at+1)
+        let a = vp_samples(sb,0)+vp_samples(sb,1)
         for i in 0u64..8 {
-            let b = vp_samples(src,at+(i+1)*stride)+vp_samples(src,at+(i+1)*stride+1)
+            let b = vp_samples(sb,(i+1)*stride)+vp_samples(sb,(i+1)*stride+1)
             let v = (a+b+two)>>two
-            let diff = std.simd.i16x16.load_slice(original,i*16)-v
-            sum += std.simd.i16x16.max(diff,zero-diff)
+            let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+            sum += i16x16_max(diff,zero-diff)
             a = b
         }
-        let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        let first = sad_reduce16(sum)
         if first >= limit { return limit }
         for i in 8u64..16 {
-            let b = vp_samples(src,at+(i+1)*stride)+vp_samples(src,at+(i+1)*stride+1)
+            let b = vp_samples(sb,(i+1)*stride)+vp_samples(sb,(i+1)*stride+1)
             let v = (a+b+two)>>two
-            let diff = std.simd.i16x16.load_slice(original,i*16)-v
-            sum += std.simd.i16x16.max(diff,zero-diff)
+            let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+            sum += i16x16_max(diff,zero-diff)
             a = b
         }
-        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        return sad_reduce16(sum)
     }
     let zero = std.simd.i16x16.splat(0)
     let sum = zero
@@ -79,48 +78,48 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
         let three = std.simd.i16x16.splat(3)
         let four = std.simd.i16x16.splat(4)
         for i in 0u64..8 {
-            let from = at+i*stride
-            let a = vp_samples(src,from)
-            let b = vp_samples(src,from+step)
+            let from = i*stride
+            let a = vp_samples(sb,from)
+            let b = vp_samples(sb,from+step)
             let v = a+(((b-a)*weight+four)>>three)
-            let diff = std.simd.i16x16.load_slice(original,i*16)-v
-            sum += std.simd.i16x16.max(diff,zero-diff)
+            let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+            sum += i16x16_max(diff,zero-diff)
         }
-        let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        let first = sad_reduce16(sum)
         if first >= limit { return limit }
         for i in 8u64..16 {
-            let from = at+i*stride
-            let a = vp_samples(src,from)
-            let b = vp_samples(src,from+step)
+            let from = i*stride
+            let a = vp_samples(sb,from)
+            let b = vp_samples(sb,from+step)
             let v = a+(((b-a)*weight+four)>>three)
-            let diff = std.simd.i16x16.load_slice(original,i*16)-v
-            sum += std.simd.i16x16.max(diff,zero-diff)
+            let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+            sum += i16x16_max(diff,zero-diff)
         }
-        return (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+        return sad_reduce16(sum)
     }
     let x = std.simd.i16x16.splat(fx.to_i16())
     let y = std.simd.i16x16.splat(fy.to_i16())
     let three = std.simd.i16x16.splat(3)
     let six = std.simd.i16x16.splat(6)
     let r32 = std.simd.i16x16.splat(32)
-    let a = vp_mix_row(src,at,x)
+    let a = vp_mix_row(sb,0,x)
     for i in 0u64..8 {
-        let b = vp_mix_row(src,at+(i+1)*stride,x)
+        let b = vp_mix_row(sb,(i+1)*stride,x)
         let v = ((a<<three)+(b-a)*y+r32)>>six
-        let diff = std.simd.i16x16.load_slice(original,i*16)-v
-        sum += std.simd.i16x16.max(diff,zero-diff)
+        let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+        sum += i16x16_max(diff,zero-diff)
         a = b
     }
-    let first = (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    let first = sad_reduce16(sum)
     if first >= limit { return limit }
     for i in 8u64..16 {
-        let b = vp_mix_row(src,at+(i+1)*stride,x)
+        let b = vp_mix_row(sb,(i+1)*stride,x)
         let v = ((a<<three)+(b-a)*y+r32)>>six
-        let diff = std.simd.i16x16.load_slice(original,i*16)-v
-        sum += std.simd.i16x16.max(diff,zero-diff)
+        let diff = std.simd.i16x16.load_slice(o16,i*16)-v
+        sum += i16x16_max(diff,zero-diff)
         a = b
     }
-    (std.simd.i16x16.reduce_add(sum).to_i64()&65535).to_u64()
+    sad_reduce16(sum)
 }
 
 priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
@@ -180,17 +179,36 @@ priv fn vp_match(original_u8: [u8], original: [i16], last: [u8], golden: [u8], p
     if best.score <= threshold { return best }
     let directions = [(1i32,0i32),(-1,0),(0,1),(0,-1)]
     let coarse_cut = std.num.max(5*threshold,1200+lambda*128)
-    for step in [64i32,32,16,8,4,2] {
+    for step in [64i32,32,16,8] {
         if step >= 32 && best.score <= coarse_cut { continue }
         if step >= 16 && best.score <= 5*threshold { continue }
         if step >= 8 && best.mv != zero && best.score <= 2*threshold { continue }
-        let center = if step >= 8 { vp_whole(best.mv) } else { best.mv }
+        let center = vp_whole(best.mv)
         let reference = best.reference
         let src = if reference == 1 { last } else { golden }
         for (dx,dy) in directions {
             let v = player.VpMotion { x:center.x+dx*step,y:center.y+dy*step }
             if v == zero || (reference == 1 && v == seed) { continue }
             vp_consider(original_u8,original,src,pos,v,reference,lambda,seed,mut best)
+        }
+        if best.score <= threshold { return best }
+    }
+    for step in [4i32,2] {
+        if step == 2 && best.score <= threshold*2 { break }
+        let reference = best.reference
+        let src = if reference == 1 { last } else { golden }
+        let cx = best.mv.x
+        let cy = best.mv.y
+        let before_x = best.score
+        vp_consider(original_u8,original,src,pos,player.VpMotion { x:cx-step,y:cy },reference,lambda,seed,mut best)
+        if best.score == before_x {
+            vp_consider(original_u8,original,src,pos,player.VpMotion { x:cx+step,y:cy },reference,lambda,seed,mut best)
+        }
+        let bx = best.mv.x
+        let before_y = best.score
+        vp_consider(original_u8,original,src,pos,player.VpMotion { x:bx,y:cy-step },reference,lambda,seed,mut best)
+        if best.score == before_y {
+            vp_consider(original_u8,original,src,pos,player.VpMotion { x:bx,y:cy+step },reference,lambda,seed,mut best)
         }
         if best.score <= threshold { break }
     }

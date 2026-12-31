@@ -107,7 +107,7 @@ priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_o
         std.simd.i16x8.max(std.simd.i16x8.max(rows[1],zero-rows[1]),
         std.simd.i16x8.max(std.simd.i16x8.max(rows[2],zero-rows[2]),std.simd.i16x8.max(rows[3],zero-rows[3]))))
     let thr = std.simd.i16x8.splat((step.zero_ac-1).to_i16())
-    let has_ac = std.simd.boolx8.any(peak > thr)
+    let has_ac = std.simd.boolx8.bitmask(peak > thr) != 0
     let q_rows = [zero;4]
     if has_ac {
         let f = step.reciprocal.to_i16()
@@ -236,15 +236,11 @@ priv fn vp_store_pair(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset
             r0[y*4],r0[y*4+1],r0[y*4+2],r0[y*4+3],
             r1[y*4],r1[y*4+1],r1[y*4+2],r1[y*4+3]])
         let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rv)))
-        let d = at+y*stride
-        recon[d] = c[0].to_u8()
-        recon[d+1] = c[1].to_u8()
-        recon[d+2] = c[2].to_u8()
-        recon[d+3] = c[3].to_u8()
-        recon[d+4] = c[4].to_u8()
-        recon[d+5] = c[5].to_u8()
-        recon[d+6] = c[6].to_u8()
-        recon[d+7] = c[7].to_u8()
+        let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+            c[0].to_u8(),c[1].to_u8(),c[2].to_u8(),c[3].to_u8(),
+            c[4].to_u8(),c[5].to_u8(),c[6].to_u8(),c[7].to_u8(),
+            0,0,0,0,0,0,0,0]))
+        std.bytes.store_u64_le_slice(mut recon,at+y*stride,std.bytes.load_u64_le(p,0))
     }
 }
 
@@ -266,16 +262,12 @@ priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offse
             pred[p1],pred[p1+1],pred[p1+2],pred[p1+3]])
         let rvec = std.simd.i16x8.load_slice(residual,y0*4)
         let clamped = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pvec+rvec)))
-        let d0 = at+y0*stride
-        recon[d0] = clamped[0].to_u8()
-        recon[d0+1] = clamped[1].to_u8()
-        recon[d0+2] = clamped[2].to_u8()
-        recon[d0+3] = clamped[3].to_u8()
-        let d1 = at+y1*stride
-        recon[d1] = clamped[4].to_u8()
-        recon[d1+1] = clamped[5].to_u8()
-        recon[d1+2] = clamped[6].to_u8()
-        recon[d1+3] = clamped[7].to_u8()
+        let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+            clamped[0].to_u8(),clamped[1].to_u8(),clamped[2].to_u8(),clamped[3].to_u8(),
+            clamped[4].to_u8(),clamped[5].to_u8(),clamped[6].to_u8(),clamped[7].to_u8(),
+            0,0,0,0,0,0,0,0]))
+        std.bytes.store_u32_le_slice(mut recon,at+y0*stride,std.bytes.load_u32_le(p,0))
+        std.bytes.store_u32_le_slice(mut recon,at+y1*stride,std.bytes.load_u32_le(p,4))
     }
 }
 
@@ -298,6 +290,7 @@ priv fn vp_plane_clear(original: [i16], pred: [i16], luma: bool, steps: VpSteps)
     total == 0 || (total+18)/4 < std.num.min(steps.y2.zero_dc,steps.y2.zero_ac)
 }
 
+@overflow(wrap)
 priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player.VpPos, plane: u64,
     steps: VpSteps, mut tokens: VpTokens, inter: bool = false) {
     let y = plane == 0
@@ -309,10 +302,12 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
     let coeff = [[0i32;16];16]
     let dc = [0i32;16]
     let step = if y { steps.luma } else { steps.uv }
-    let pairs = n*n/32
+    let pairs = if y { 8u64 } else { 2u64 }
+    let shift4 = if y { 2u64 } else { 1u64 }
+    let mask4 = (1u64<<shift4)-1
     for pair in 0u64..pairs {
         let i = pair*2
-        let at = base*16+i/(n/4)*4*n+i%(n/4)*4
+        let at = base*16+(i>>shift4)*4*n+(i&mask4)*4
         let rows = vp_pair_dct(original,at,n,pred,at,n)
         vp_quantize_pair(rows,mut coeff[i..],mut dc[i..],mut tokens,base+i,step,y,true)
     }
@@ -330,8 +325,8 @@ priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player
         let a0 = !inter || l0 != 0 || coeff[i][0] != 0
         let a1 = !inter || l1 != 0 || coeff[i+1][0] != 0
         if !a0 && !a1 { continue }
-        let x = i%(n/4)*4
-        let row = i/(n/4)*4
+        let x = (i&mask4)*4
+        let row = (i>>shift4)*4
         let offset = base*16+row*n+x
         if a0 && a1 {
             vp_store_pair(mut recon,start+row*stride+x,stride,pred,offset,n,coeff[i],coeff[i+1],l0,l1)

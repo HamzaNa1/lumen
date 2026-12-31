@@ -13,7 +13,7 @@ priv fn color8(data: [u8], at: u64) -> simd<i32,8> {
 
 @inline(always)
 priv fn color_write(mut dst: [u8], at: u64, sum: simd<i32,8>, white: i32) {
-    let x = std.simd.i32x8.to_array(std.simd.i32x8.clamp(sum>>std.simd.i32x8.splat(12),16,white))
+    let x = std.simd.i32x8.to_array(i32x8_clamp(sum>>std.simd.i32x8.splat(12),16,white))
     for i in 0u64..8 { dst[at+i] = x[i].to_u8() }
 }
 

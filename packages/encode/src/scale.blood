@@ -93,6 +93,15 @@ priv fn i16x16_max(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
 }
 
 @inline(always)
+@overflow(wrap)
+priv fn i32x8_clamp(v: simd<i32,8>, lo: i32, hi: i32) -> simd<i32,8> {
+    let l = std.simd.i32x8.splat(lo)
+    let h = std.simd.i32x8.splat(hi)
+    let clamped = std.simd.i32x8.select(v < l,l,v)
+    std.simd.i32x8.select(clamped > h,h,clamped)
+}
+
+@inline(always)
 priv fn vertical16(src: player.Yuv, at: u64) -> simd<i16,16> {
     if src.wide.is_empty() { return std.simd.i16x16.widen_u8(std.simd.u8x16.load(src.bytes,at)) }
     let raw = std.simd.i16x16.load_slice(src.wide,at)
@@ -281,7 +290,7 @@ priv fn half_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
         v += std.simd.i16x16.madd(std.simd.i16x16.load_slice(line,start+4),c)
         v += std.simd.i16x16.madd(std.simd.i16x16.load_slice(line,start+6),d)
         let sum = (v+std.simd.i32x8.splat(8192))>>std.simd.i32x8.splat(14)
-        let values = std.simd.i32x8.to_array(std.simd.i32x8.clamp(sum,0,255))
+        let values = std.simd.i32x8.to_array(i32x8_clamp(sum,0,255))
         for i in 0u64..8 { dst[x+i] = values[i].to_u8() }
         x += 8
     }
@@ -342,17 +351,43 @@ priv fn three_two_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 
     x
 }
 
+// For 3:1 reduction (e.g. 1080p to 360p), interior pixels share one fixed 12-tap kernel at stride 3.
+@overflow(wrap)
+priv fn three_one_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
+    for x in 0u64..2 { dst[x] = std.num.clamp(horizontal_filter(line,filters[x]),0i32,255i32).to_u8() }
+    let w0 = std.simd.i16x8.load_slice(filters[2].weights,0)
+    let w1 = std.simd.i16x8.load_slice(filters[2].weights,8)
+    let round = std.simd.i32x4.splat(8192)
+    let shift = std.simd.i32x4.splat(14)
+    let s = filters[2].start
+    let x = 2u64
+    let limit = dst.len()-2
+    while x+4 <= limit {
+        let p0 = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s),w0)+std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+8),w1)
+        let p1 = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+3),w0)+std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+11),w1)
+        let p2 = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+6),w0)+std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+14),w1)
+        let p3 = std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+9),w0)+std.simd.i16x8.madd(std.simd.i16x8.load_slice(line,s+17),w1)
+        let v0 = std.simd.i32x4.to_array(std.simd.i32x4.clamp((sum4_i32x4(p0,p1,p2,p3)+round)>>shift,0,255))
+        dst[x] = v0[0].to_u8(); dst[x+1] = v0[1].to_u8(); dst[x+2] = v0[2].to_u8(); dst[x+3] = v0[3].to_u8()
+        s += 12
+        x += 4
+    }
+    x
+}
+
 priv fn scale_rows_with(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u64, mut line: [i16], mut dst: [u8]) {
     let w = t.dest_width
     let short = t.max_x <= 8
     let tx = t.x.view_of()
     let is_half = w >= 12 && p.width == w*2
     let is_three_two = w >= 8 && p.width*2 == w*3 && short
+    let is_three_one = w >= 8 && p.width == w*3
     for y in 0u64..dst.len()/w {
         vertical_filter(mut line,src,p,t.y[begin+y])
         let row = y*w
         let x = if is_half { half_row(line,tx,mut dst[row..row+w]) }
             else if is_three_two { three_two_row(line,tx,mut dst[row..row+w]) }
+            else if is_three_one { three_one_row(line,tx,mut dst[row..row+w]) }
             else { 0u64 }
         if short {
             while x+4 <= w {

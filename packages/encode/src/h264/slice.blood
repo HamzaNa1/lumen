@@ -1,5 +1,6 @@
 namespace encode
 
+@overflow(wrap)
 priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst: [i16]) {
     if x+n <= w && y+n <= h {
         if n == 16 {
@@ -11,11 +12,7 @@ priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst:
         }
         if n == 8 {
             for row in 0u64..8 {
-                let start = (y+row)*w+x
-                let a = src[start..start+8]
-                let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
-                    a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
-                std.simd.i16x8.store_slice(v,mut dst,row*8)
+                std.simd.i16x8.store_slice(widen8_u8_enc(src,(y+row)*w+x),mut dst,row*8)
             }
             return
         }
@@ -26,10 +23,7 @@ priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst:
             let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,start+x))
             std.simd.i16x16.store_slice(v,mut dst,row*16)
         } else if n == 8 && x+8 <= w {
-            let a = src[start+x..start+x+8]
-            let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
-                a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
-            std.simd.i16x8.store_slice(v,mut dst,row*8)
+            std.simd.i16x8.store_slice(widen8_u8_enc(src,start+x),mut dst,row*8)
         } else {
             for j in 0u64..n { dst[row*n+j] = src[start+std.num.min(x+j,w-1)].to_i16() }
         }
@@ -45,6 +39,7 @@ priv fn read_mb(v: Video, src: [u8], x: u64, y: u64) -> [i16;384] {
     out
 }
 
+@overflow(wrap)
 priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst_u8: [u8], mut dst: [i16]) {
     if x+n <= w && y+n <= h && w <= 65536 {
         if n == 16 && dst_u8.len() >= 256 && dst.len() >= 256 && (y+15)*w+x+16 <= src.len() {
@@ -59,11 +54,9 @@ priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut
         if n == 8 && dst_u8.len() >= 64 && dst.len() >= 64 && (y+7)*w+x+8 <= src.len() {
             let s = src[y*w+x..(y+7)*w+x+8]
             for row in 0u64..8 {
-                let a = s[row*w..row*w+8]
-                std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(a,0))
-                let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
-                    a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
-                std.simd.i16x8.store_slice(v,mut dst,row*8)
+                let at = row*w
+                std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(s,at))
+                std.simd.i16x8.store_slice(widen8_u8_enc(s,at),mut dst,row*8)
             }
             return
         }
@@ -75,11 +68,8 @@ priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut
             std.simd.u8x16.store(raw,mut dst_u8,row*16)
             std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(raw),mut dst,row*16)
         } else if n == 8 && x+8 <= w {
-            let a = src[start+x..start+x+8]
-            std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(a,0))
-            let v = std.simd.i16x8.from_array([a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
-                a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
-            std.simd.i16x8.store_slice(v,mut dst,row*8)
+            std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(src,start+x))
+            std.simd.i16x8.store_slice(widen8_u8_enc(src,start+x),mut dst,row*8)
         } else {
             for j in 0u64..n {
                 let p = src[start+std.num.min(x+j,w-1)]
@@ -90,6 +80,7 @@ priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut
     }
 }
 
+@overflow(wrap)
 priv fn read_mb_pair(v: Video, src: [u8], x: u64, y: u64, mut out_u8: [u8;384], mut out: [i16;384]) {
     let n = v.width*v.height
     gather_plane_pair(src,v.width,v.height,x,y,16,mut out_u8[..256],mut out[..256])
@@ -97,6 +88,7 @@ priv fn read_mb_pair(v: Video, src: [u8], x: u64, y: u64, mut out_u8: [u8;384], 
     gather_plane_pair(src[n+n/4..],v.width/2,v.height/2,x/2,y/2,8,mut out_u8[320..],mut out[320..])
 }
 
+@overflow(wrap)
 priv fn save_prediction(mut dst: [i16], stride: u64, x: u64, y: u64, size: u64, src: [i16]) {
     for row in 0u64..size {
         let at = (y+row)*stride+x
@@ -233,24 +225,27 @@ priv fn predict_mb_row(src: AvcInput, original_u8: [u8], original: [i16],
     }
     let color = chroma_sad > 160+32*lambda_sad && chroma_sad*3 > inter_sad
     if src.key || color || inter_sad > 1024+lambda_sad*128 {
-        let luma_inter = if src.key { 1000000u64 } else {
-            satd16x16_i16(original,16,pred,16)+lambda_satd*(if mb.kind == P16 { 4u64 } else { 8u64 })
-        }
         let mode = 2u8
         let spatial_pred = [0i16;384]
-        let spatial = choose_luma(original,recon_y,w,x,y_off,mut mode,mut spatial_pred)
-        let cost = (if color { spatial*3/4 } else { spatial })+14*lambda_satd
-        if src.key || cost < luma_inter+chroma_sad*2 {
-            let inter_satd = if src.key { 1000000u64 } else {
-                luma_inter+satd8x8_i16(original,256,8,pred,256,8)+satd8x8_i16(original,320,8,pred,320,8)
+        let sad_cap = if src.key || color { 1000000u64 } else { inter_sad+inter_sad/4+chroma_sad }
+        let spatial = choose_luma_sad(original,recon_y,w,x,y_off,mut mode,mut spatial_pred,sad_cap)
+        if src.key || spatial < 1000000 {
+            let luma_inter = if src.key { 1000000u64 } else {
+                satd16x16_i16(original,16,pred,16)+lambda_satd*(if mb.kind == P16 { 4u64 } else { 8u64 })
             }
-            if src.key || cost < inter_satd {
-                let i4_thresh = if src.key { 960+160*lambda_satd } else { 720+120*lambda_satd }
-                let trial = Coded { valid:true,kind:if spatial > i4_thresh { INTRA4 } else { INTRA16 },qp,luma:mode }
-                let uv = choose_chroma_planes(original[256..],recon_u,recon_v,w/2,x/2,y_off,mut trial,mut spatial_pred[256..])
-                if src.key || cost+uv < inter_satd {
-                    mb = trial
-                    pred = spatial_pred
+            let cost = (if color { spatial*3/4 } else { spatial })+14*lambda_satd
+            if src.key || cost < luma_inter+chroma_sad*2 {
+                let inter_satd = if src.key { 1000000u64 } else {
+                    luma_inter+satd8x8_i16(original,256,8,pred,256,8)+satd8x8_i16(original,320,8,pred,320,8)
+                }
+                if src.key || cost < inter_satd {
+                    let i4_thresh = if src.key { 960+160*lambda_satd } else { 720+120*lambda_satd }
+                    let trial = Coded { valid:true,kind:if spatial > i4_thresh { INTRA4 } else { INTRA16 },qp,luma:mode }
+                    let uv = choose_chroma_planes(original[256..],recon_u,recon_v,w/2,x/2,y_off,mut trial,mut spatial_pred[256..])
+                    if src.key || cost+uv < inter_satd {
+                        mb = trial
+                        pred = spatial_pred
+                    }
                 }
             }
         }

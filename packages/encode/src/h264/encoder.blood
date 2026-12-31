@@ -72,17 +72,24 @@ pub fn H264.avc_config(e: H264) -> Vec<u8> fails { player.Error } {
 }
 
 // Zero-mean 8x8 log-variance adaptive quantization (x264 aq-mode=1).
+@inline(always)
 @overflow(wrap)
-priv fn block_var8(src: [u8], at: u64, stride: u64) -> u64 {
-    let sum = 0i64
-    let sum_sq = 0i64
+priv fn block_var16_pair(src: [u8], at: u64, stride: u64) -> u64 {
+    let s0 = 0i64; let s1 = 0i64
+    let q0 = 0i64; let q1 = 0i64
     for r in 0u64..8 {
-        let v = widen8_u8_enc(src,at+r*stride)
-        sum += std.simd.i16x8.reduce_add(v).to_i64()
-        sum_sq += std.simd.i32x4.reduce_add(std.simd.i16x8.madd(v,v)).to_i64()
+        let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at+r*stride))
+        let a = std.simd.i16x16.to_array(v)
+        let lo = std.simd.i16x8.from_array([a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7]])
+        let hi = std.simd.i16x8.from_array([a[8],a[9],a[10],a[11],a[12],a[13],a[14],a[15]])
+        s0 += std.simd.i16x8.reduce_add(lo).to_i64()
+        s1 += std.simd.i16x8.reduce_add(hi).to_i64()
+        q0 += std.simd.i32x4.reduce_add(std.simd.i16x8.madd(lo,lo)).to_i64()
+        q1 += std.simd.i32x4.reduce_add(std.simd.i16x8.madd(hi,hi)).to_i64()
     }
-    let var = sum_sq-((sum*sum)>>6)
-    if var < 0 { 0u64 } else { var.to_u64() }
+    let v0 = q0-((s0*s0)>>6)
+    let v1 = q1-((s1*s1)>>6)
+    (if v0 > 0 { v0.to_u64() } else { 0u64 })+(if v1 > 0 { v1.to_u64() } else { 0u64 })
 }
 
 priv fn compute_aq_offsets(v: Video, pixels: [u8], persist: [u8], key: bool, cols: u64, rows: u64, workers: u64) -> Vec<i8> needs { std.tasks.Tasks } {
@@ -103,8 +110,7 @@ priv fn compute_aq_offsets(v: Video, pixels: [u8], persist: [u8], key: bool, col
                 let energy = 0u64
                 if inside_y && px+16 <= w {
                     let base = py*w+px
-                    energy = block_var8(pixels,base,w)+block_var8(pixels,base+8,w)+
-                        block_var8(pixels,base+8*w,w)+block_var8(pixels,base+8*w+8,w)
+                    energy = block_var16_pair(pixels,base,w)+block_var16_pair(pixels,base+8*w,w)
                 } else {
                     for by in 0u64..2 {
                         for bx in 0u64..2 {

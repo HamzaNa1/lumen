@@ -134,7 +134,7 @@ priv fn decimate_score(coeff: [i16;16], start: u64) -> u64 {
     let zero = std.simd.i16x16.splat(0)
     let nz = std.simd.boolx16.bitmask(v != zero).to_u64()>>start
     if nz == 0 { return 0 }
-    let abs_v = std.simd.i16x16.max(v,zero-v)
+    let abs_v = i16x16_max(v,zero-v)
     if (std.simd.boolx16.bitmask(abs_v > std.simd.i16x16.splat(1)).to_u64()>>start) != 0 { return 9 }
     let score = 0u64
     let bits = nz
@@ -285,7 +285,7 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
             rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
         }
     }
-    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return }
+    if std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero) == 0 { return }
     rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
     if separate {
         let first = std.simd.i16x8.to_array(rows[0])
@@ -294,13 +294,14 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
         rows[0] &= std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
     }
     for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
-    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return }
-    counts[0] = pair_scan(rows,0,mut ac[0])
-    if stride > 4 { counts[1] = pair_scan(rows,4,mut ac[1]) }
+    let nz_mask = std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero)
+    if nz_mask == 0 { return }
+    if (nz_mask&15) != 0 { counts[0] = pair_scan(rows,0,mut ac[0]) }
+    if stride > 4 && (nz_mask&240) != 0 { counts[1] = pair_scan(rows,4,mut ac[1]) }
     if fuse_restore && !separate && stride > 4 {
         let dc0 = counts[0] == 0 || (counts[0] == 1 && ac[0][0] != 0)
         let dc1 = counts[1] == 0 || (counts[1] == 1 && ac[1][0] != 0)
-        if dc0 || dc1 {
+        if dc0 && dc1 {
             if counts[0] != 0 { restore4(mut pred,at,stride,q,ac[0],false,0,counts[0]) }
             if counts[1] != 0 { restore4(mut pred,at+4,stride,q,ac[1],false,0,counts[1]) }
             return
@@ -312,7 +313,7 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
             let a2 = std.simd.i16x8.max(rows[2],zero-rows[2])
             let a3 = std.simd.i16x8.max(rows[3],zero-rows[3])
             let hi = std.simd.i16x8.max(std.simd.i16x8.max(a0,a1),std.simd.i16x8.max(a2,a3))
-            safe = !std.simd.boolx8.any(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16()))
+            safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16())) == 0
         }
         if safe {
             let i0 = q.inverse[0].to_i16()
@@ -476,17 +477,25 @@ priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [
             m[o+2] = b-c
             m[o+3] = a-d
         }
-        for i in 0u64..4 {
-            let x0 = m[i]; let x1 = m[i+4]; let x2 = m[i+8]; let x3 = m[i+12]
-            let a = x0+x2+32
-            let b = x0-x2+32
-            let c = (x1>>1)-x3
-            let d = x1+(x3>>1)
-            let p0 = at+i
-            pixels[p0] = std.num.clamp(pixels[p0]+((a+d)>>6),0i16,255i16)
-            pixels[p0+stride] = std.num.clamp(pixels[p0+stride]+((b+c)>>6),0i16,255i16)
-            pixels[p0+2*stride] = std.num.clamp(pixels[p0+2*stride]+((b-c)>>6),0i16,255i16)
-            pixels[p0+3*stride] = std.num.clamp(pixels[p0+3*stride]+((a-d)>>6),0i16,255i16)
+        let one = std.simd.i16x8.splat(1)
+        let six = std.simd.i16x8.splat(6)
+        let r32 = std.simd.i16x8.splat(32)
+        let zero = std.simd.i16x8.splat(0)
+        let peak = std.simd.i16x8.splat(255)
+        let x0 = std.simd.i16x8.from_array([m[0],m[1],m[2],m[3],0,0,0,0])
+        let x1 = std.simd.i16x8.from_array([m[4],m[5],m[6],m[7],0,0,0,0])
+        let x2 = std.simd.i16x8.from_array([m[8],m[9],m[10],m[11],0,0,0,0])
+        let x3 = std.simd.i16x8.from_array([m[12],m[13],m[14],m[15],0,0,0,0])
+        let a = x0+x2+r32
+        let b = x0-x2+r32
+        let c = (x1>>one)-x3
+        let d = x1+(x3>>one)
+        let v = [(a+d)>>six,(b+c)>>six,(b-c)>>six,(a-d)>>six]
+        for y in 0u64..4 {
+            let k = at+y*stride
+            let cur = std.simd.i16x8.from_array([pixels[k],pixels[k+1],pixels[k+2],pixels[k+3],0,0,0,0])
+            let clamped = std.simd.i16x8.to_array(std.simd.i16x8.min(peak,std.simd.i16x8.max(zero,cur+v[y])))
+            pixels[k] = clamped[0]; pixels[k+1] = clamped[1]; pixels[k+2] = clamped[2]; pixels[k+3] = clamped[3]
         }
         return
     }
@@ -560,7 +569,7 @@ priv fn forward_blocks_rows(original: [i16], pred: [i16], at: u64, stride: u64, 
         let start = at+j*stride
         rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
     }
-    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return (rows,false) }
+    if std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero) == 0 { return (rows,false) }
     rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
     if separate {
         let first = std.simd.i16x8.to_array(rows[0])
@@ -569,9 +578,10 @@ priv fn forward_blocks_rows(original: [i16], pred: [i16], at: u64, stride: u64, 
         rows[0] &= std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
     }
     for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
-    if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { return (rows,false) }
-    counts[0] = pair_scan(rows,0,mut ac[0])
-    counts[1] = pair_scan(rows,4,mut ac[1])
+    let nz_mask = std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero)
+    if nz_mask == 0 { return (rows,false) }
+    if (nz_mask&15) != 0 { counts[0] = pair_scan(rows,0,mut ac[0]) }
+    if (nz_mask&240) != 0 { counts[1] = pair_scan(rows,4,mut ac[1]) }
     (rows,true)
 }
 
@@ -581,7 +591,7 @@ priv fn restore_quant_pair(mut pred: [i16], at: u64, stride: u64, q: Quantizer,
     rows: [simd<i16,8>;4], c0: [i16;16], c1: [i16;16], n0: u8, n1: u8) {
     let dc0 = n0 == 0 || (n0 == 1 && c0[0] != 0)
     let dc1 = n1 == 0 || (n1 == 1 && c1[0] != 0)
-    if dc0 || dc1 {
+    if dc0 && dc1 {
         if n0 != 0 { restore4(mut pred,at,stride,q,c0,false,0,n0) }
         if n1 != 0 { restore4(mut pred,at+4,stride,q,c1,false,0,n1) }
         return
@@ -594,7 +604,7 @@ priv fn restore_quant_pair(mut pred: [i16], at: u64, stride: u64, q: Quantizer,
         let a2 = std.simd.i16x8.max(rows[2],zero-rows[2])
         let a3 = std.simd.i16x8.max(rows[3],zero-rows[3])
         let hi = std.simd.i16x8.max(std.simd.i16x8.max(a0,a1),std.simd.i16x8.max(a2,a3))
-        safe = !std.simd.boolx8.any(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16()))
+        safe = std.simd.boolx8.bitmask(hi > std.simd.i16x8.splat((1800/q.inverse[2]).to_i16())) == 0
     }
     if safe {
         let i0 = q.inverse[0].to_i16()
@@ -678,6 +688,7 @@ priv fn try_zero_chroma(original: [i16], pred: [i16], q: Quantizer) -> bool {
     quant_dc(q,a+c) == 0 && quant_dc(q,b+d) == 0 && quant_dc(q,a-c) == 0 && quant_dc(q,b-d) == 0
 }
 
+@overflow(wrap)
 priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u64, mut mb: Coded, mut r: Residual, decimate: bool = false) {
     let y = plane == 0
     let n = if y { 16u64 } else { 8u64 }
@@ -691,7 +702,7 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         let active = [false;8]
         for pair in 0u64..8 {
             let i = pair*2
-            let at = (i%4)*4+(i/4)*64
+            let at = (i&3)*4+(i>>2)*64
             let (rows,ok) = forward_blocks_rows(original,pred,at,16,q,false,mut r.ac[i..],mut dc[i..],mut mb.counts[i..])
             saved[pair] = rows
             active[pair] = ok
@@ -707,8 +718,8 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
             }
             if q_score < 4 {
                 for k in idxs { mb.counts[k] = 0 }
-                active[(qy+qx)/2] = false
-                active[(qy+qx+4)/2] = false
+                active[(qy+qx)>>1] = false
+                active[(qy+qx+4)>>1] = false
             } else {
                 mb_score += q_score
             }
@@ -720,18 +731,21 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         for pair in 0u64..8 {
             if !active[pair] { continue }
             let i = pair*2
-            let at = (i%4)*4+(i/4)*64
+            let at = (i&3)*4+(i>>2)*64
             restore_quant_pair(mut pred,at,16,q,saved[pair],r.ac[i],r.ac[i+1],mb.counts[i],mb.counts[i+1])
         }
         for i in 0u64..16 {
-            if mb.counts[i] != 0 { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
+            if mb.counts[i] != 0 { mb.pattern |= 1u8<<(((i&3)>>1)+(i>>3)*2).to_u8() }
         }
         return
     }
     let fuse = !separate && !decimate
-    for pair in 0u64..blocks/2 {
+    let cols4 = if y { 4u64 } else { 2u64 }
+    let shift4 = if y { 2u64 } else { 1u64 }
+    let mask4 = cols4-1
+    for pair in 0u64..blocks>>1 {
         let i = pair*2
-        let at = (i%(n/4))*4+(i/(n/4))*4*n
+        let at = (i&mask4)*4+(i>>shift4)*4*n
         let index = base+i
         forward_blocks(original,mut pred,at,n,q,separate,mut r.ac[index..],mut dc[i..],mut mb.counts[index..],fuse)
     }
@@ -748,14 +762,14 @@ priv fn residual_plane(original: [i16], mut pred: [i16], q: Quantizer, plane: u6
         if mb.counts[base+i] == 0 { continue }
         if !y { mb.pattern = (mb.pattern&15)|32; break }
         else if separate { mb.pattern |= 15; break }
-        else { mb.pattern |= 1u8<<((i%4)/2+i/8*2).to_u8() }
+        else { mb.pattern |= 1u8<<(((i&3)>>1)+(i>>3)*2).to_u8() }
     }
     if separate {
         mb.dc[plane] = dc_transform(mut dc,q,y,mut r.dc[plane])
         if !y && mb.dc[plane] != 0 && mb.pattern < 16 { mb.pattern |= 16 }
-        for pair in 0u64..blocks/2 {
+        for pair in 0u64..blocks>>1 {
             let i = pair*2
-            let at = (i%(n/4))*4+(i/(n/4))*4*n
+            let at = (i&mask4)*4+(i>>shift4)*4*n
             let index = base+i
             restore_pair(mut pred,at,n,q,r.ac[index],r.ac[index+1],true,dc[i],dc[i+1],mb.counts[index],mb.counts[index+1])
         }
