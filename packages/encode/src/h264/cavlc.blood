@@ -1,16 +1,25 @@
 namespace encode
 
+@derive(Copy)
+priv struct CavlcCode {
+    bits: u16 = 0
+    len: u16 = 0
+}
+
 priv struct Cavlc {
-    codes: Vec<Codeword>
+    codes: Vec<CavlcCode>
     intra_map: [u8;48] = [0;48]
     inter_map: [u8;48] = [0;48]
 }
 
 priv fn cavlc_tables() -> Cavlc {
-    let c = Cavlc { codes:Vec.filled(player.CAVLC_TREE.len(),Codeword {}) }
+    let wide = Vec.filled(player.CAVLC_TREE.len(),Codeword {})
     for roots in [player.TOKEN[..],player.ZEROS[..],player.DC_ZEROS[..],player.RUN[..]] {
-        for root in roots { reverse_tree(mut c.codes,player.CAVLC_TREE,root,root,Codeword {}) }
+        for root in roots { reverse_tree(mut wide,player.CAVLC_TREE,root,root,Codeword {}) }
     }
+    let codes = Vec.with_capacity<CavlcCode>(wide.len())
+    for cw in wide { codes.push(CavlcCode { bits:cw.bits.to_u16(),len:cw.len.to_u16() }) }
+    let c = Cavlc { codes }
     for i in 0u64..48 {
         c.intra_map[player.AVC_INTRA_PATTERN[i]] = i.to_u8()
         c.inter_map[player.AVC_INTER_PATTERN[i]] = i.to_u8()
@@ -84,14 +93,14 @@ priv fn reg_level_code(mut data: std.bytes.Bytes, mut r: WriterReg, v: i16, suff
 }
 
 @overflow(wrap)
-priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [Codeword], coeff: [i16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
+priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [CavlcCode], coeff: [i16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
     let fixed = !chroma_dc && nc >= 8
     let table = if chroma_dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
     if count == 0 {
         if fixed { reg_put_fast(mut data,mut r,6,3) }
         else {
             let code = codes[player.TOKEN[table]]
-            reg_put_fast(mut data,mut r,code.len,code.bits)
+            reg_put_fast(mut data,mut r,code.len.to_u64(),code.bits.to_u64())
         }
         return
     }
@@ -108,8 +117,8 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [Codew
         trailer += 1
     }
     let token = 4*count+trailer
-    let code = if fixed { Codeword { len:6,bits:token-4 } } else { codes[player.TOKEN[table]+token] }
-    reg_put_fast(mut data,mut r,code.len+trailer,(code.bits<<trailer)|signs)
+    let code = if fixed { CavlcCode { len:6,bits:(token-4).to_u16() } } else { codes[player.TOKEN[table]+token] }
+    reg_put_fast(mut data,mut r,code.len.to_u64()+trailer,(code.bits.to_u64()<<trailer)|signs)
     let suffix = if count > 10 && trailer < 3 { 1u64 } else { 0u64 }
     let adjust = trailer < 3
     while positions != 0 {
@@ -126,19 +135,21 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [Codew
         let prev = 63-mask.leading_zeros()
         let zeros = prev+1-count
         let root = if chroma_dc { player.DC_ZEROS[count-1] } else { player.ZEROS[count-1] }
-        let runs = codes[root+zeros]
+        let first_run = codes[root+zeros]
+        let run_bits = first_run.bits.to_u64()
+        let run_len = first_run.len.to_u64()
         for _ in 1u64..count {
             if zeros == 0 { break }
             mask ^= 1u64<<prev
             let i = 63-mask.leading_zeros()
             let run = prev-i-1
             let next = codes[player.RUN[std.num.min(7u64,zeros)-1]+run]
-            runs.bits = (runs.bits<<next.len)|next.bits
-            runs.len += next.len
+            run_bits = (run_bits<<next.len.to_u64())|next.bits.to_u64()
+            run_len += next.len.to_u64()
             zeros -= run
             prev = i
         }
-        reg_put_fast(mut data,mut r,runs.len,runs.bits)
+        reg_put_fast(mut data,mut r,run_len,run_bits)
     }
 }
 

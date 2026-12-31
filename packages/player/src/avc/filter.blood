@@ -155,50 +155,105 @@ priv fn avc_edges(mut out: AvcEdges, addr: u64, meta: AvcMetadata, width: u64, p
 priv fn avc_edges_xy(mut out: AvcEdges, addr: u64, x: u64, y: u64, meta: AvcMetadata, width: u64, pps: Pps, fields: [bool], vectors: AvcMotionField, chroma_bias: i64) {
     let mb = meta.items[meta.ids[addr+1]>>1]
     if mb.filter == 1 { return }
-    let pos = MbPos { addr,width,first: 0,adaptive: !fields.is_empty(),field: mb.field }
+    let adaptive = !fields.is_empty()
+    let pos = MbPos { addr,width,first: 0,adaptive,field: mb.field }
     let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
     let has_nz = mb.cbp&15 != 0
     let internal = mb.qp.to_i64() >= min_q && !(mb.uniform && !has_nz)
-    let mb_grid = if pos.adaptive { MotionGrid { base: addr*16, shift: 0 } } else { avc_grid(vectors,addr) }
+    let mb_grid = if adaptive { MotionGrid { base: addr*16, shift: 0 } } else { avc_grid(vectors,addr) }
     for direction in 0u64..2 {
         let vertical = direction == 0
-        let previous = if pos.adaptive {
+        let previous = if adaptive {
             if vertical { adjacent_mb(pos,fields,-1,0,16).index }
             else { adjacent_mb(pos,fields,0,-1,16).index }
         } else if vertical { if x == 0 { 0u64 } else { addr } }
         else if y == 0 { 0u64 } else { addr-width+1 }
         out.sides[direction] = previous.to_u32()
         let step = if vertical { 1u64 } else { 4u64 }
+        let stride_j = 4/step
         let edges = if internal { 4u64 } else { 1u64 }
         let half = if vertical { pps.color.sx } else { pps.color.sy }
-        for edge in 0u64..edges {
-            let group = direction*4+edge
-            if edge == 0 {
-                if previous == 0 { continue }
-                let other_idx = meta.ids[previous]>>1
-                if mb.field != meta.items[other_idx].field {
-                    out.sides[direction] = MIXED_EDGE
-                    out.mask |= 1u64<<group
-                    continue
-                }
-                if avg(mb.qp.to_i64(),meta.items[other_idx].qp.to_i64()) < min_q { continue }
-            }
-            if edge%2 == 1 && mb.transform8 && (half != 0 || pps.color.sampling == 3 || pps.color.planes == 1) { continue }
-            let prev = if edge == 0 { previous-1 } else { addr }
-            let other = meta.items[meta.ids[if edge == 0 { previous } else { addr+1 }]>>1]
-            if mb.filter == 2 && other.slice != mb.slice { continue }
-            if mb.intra || other.intra {
-                let bs = strength(other,mb,vectors,prev*16,addr*16,vertical).to_u8()
-                for j in 0u64..4 { out.strength[group*4+j] = bs }
+        let skip_odd = mb.transform8 && (half != 0 || pps.color.sampling == 3 || pps.color.planes == 1)
+        // Edge 0: macroblock boundary with `previous`
+        if previous != 0 {
+            let group = direction*4
+            let other = meta.items[meta.ids[previous]>>1]
+            if mb.field != other.field {
+                out.sides[direction] = MIXED_EDGE
                 out.mask |= 1u64<<group
-                continue
+            } else if avg(mb.qp.to_i64(),other.qp.to_i64()) >= min_q && (mb.filter != 2 || other.slice == mb.slice) {
+                let prev = previous-1
+                if mb.intra || other.intra {
+                    let bs = if !vertical && (mb.field || other.field) { 3u8 } else { 4u8 }
+                    out.strength[group*4] = bs; out.strength[group*4+1] = bs
+                    out.strength[group*4+2] = bs; out.strength[group*4+3] = bs
+                    out.mask |= 1u64<<group
+                } else if !adaptive && mb_grid.shift == 2 {
+                    let other_grid = avc_grid(vectors,prev)
+                    if other_grid.shift == 2 {
+                        let p0 = vectors.pairs[other_grid.base]
+                        let q0 = vectors.pairs[mb_grid.base]
+                        let mv_bs = if (similar_mv(p0[0],q0[0],4) && similar_mv(p0[1],q0[1],4)) ||
+                            (similar_mv(p0[0],q0[1],4) && similar_mv(p0[1],q0[0],4)) { 0u8 } else { 1u8 }
+                        let other_nz = other.cbp&15 != 0
+                        if !has_nz && !other_nz {
+                            if mv_bs != 0 {
+                                out.strength[group*4] = mv_bs; out.strength[group*4+1] = mv_bs
+                                out.strength[group*4+2] = mv_bs; out.strength[group*4+3] = mv_bs
+                                out.mask |= 1u64<<group
+                            }
+                        } else {
+                            let any = 0u8
+                            for j in 0u64..4 {
+                                let k = j*stride_j
+                                let bs = if (other_nz && nonzero_block(other,k+3*step)) || (has_nz && nonzero_block(mb,k)) { 2u8 } else { mv_bs }
+                                out.strength[group*4+j] = bs
+                                any |= bs
+                            }
+                            if any != 0 { out.mask |= 1u64<<group }
+                        }
+                    } else {
+                        let any = 0u64
+                        for j in 0u64..4 {
+                            let k = j*stride_j
+                            let bs = strength(other,mb,vectors,prev*16+k+3*step,addr*16+k,vertical)
+                            out.strength[group*4+j] = bs.to_u8()
+                            any |= bs
+                        }
+                        if any != 0 { out.mask |= 1u64<<group }
+                    }
+                } else {
+                    let any = 0u64
+                    for j in 0u64..4 {
+                        let k = j*stride_j
+                        let bs = strength(other,mb,vectors,prev*16+k+3*step,addr*16+k,vertical)
+                        out.strength[group*4+j] = bs.to_u8()
+                        any |= bs
+                    }
+                    if any != 0 { out.mask |= 1u64<<group }
+                }
             }
-            // Internal edges within a uniform 16x16 or inside an 8x8 partition share identical motion vectors.
-            if edge != 0 && (mb_grid.shift == 2 || (mb_grid.shift == 1 && edge&1 == 1)) {
+        }
+        if edges == 1 { continue }
+        // Internal edges 1..3 within `mb`
+        if mb.intra {
+            for edge in 1u64..4 {
+                if (edge&1) == 1 && skip_odd { continue }
+                let group = direction*4+edge
+                out.strength[group*4] = 3; out.strength[group*4+1] = 3
+                out.strength[group*4+2] = 3; out.strength[group*4+3] = 3
+                out.mask |= 1u64<<group
+            }
+            continue
+        }
+        for edge in 1u64..4 {
+            if (edge&1) == 1 && skip_odd { continue }
+            let group = direction*4+edge
+            if mb_grid.shift == 2 || (mb_grid.shift == 1 && (edge&1) == 1) {
                 if !has_nz { continue }
                 let any = 0u8
                 for j in 0u64..4 {
-                    let k = edge*step+j*(4/step)
+                    let k = edge*step+j*stride_j
                     let bs = if nonzero_block(mb,k-step) || nonzero_block(mb,k) { 2u8 } else { 0u8 }
                     out.strength[group*4+j] = bs
                     any |= bs
@@ -206,38 +261,10 @@ priv fn avc_edges_xy(mut out: AvcEdges, addr: u64, x: u64, y: u64, meta: AvcMeta
                 if any != 0 { out.mask |= 1u64<<group }
                 continue
             }
-            // Across a macroblock boundary between two uniform 16x16 blocks, motion vectors only need one comparison.
-            if edge == 0 && !pos.adaptive && mb_grid.shift == 2 {
-                let other_grid = avc_grid(vectors,prev)
-                if other_grid.shift == 2 {
-                    let p0 = vectors.pairs[other_grid.base]
-                    let q0 = vectors.pairs[mb_grid.base]
-                    let mv_bs = if (similar_mv(p0[0],q0[0],4) && similar_mv(p0[1],q0[1],4)) ||
-                        (similar_mv(p0[0],q0[1],4) && similar_mv(p0[1],q0[0],4)) { 0u8 } else { 1u8 }
-                    let other_nz = other.cbp&15 != 0
-                    if !has_nz && !other_nz {
-                        if mv_bs != 0 {
-                            for j in 0u64..4 { out.strength[group*4+j] = mv_bs }
-                            out.mask |= 1u64<<group
-                        }
-                        continue
-                    }
-                    let any = 0u8
-                    for j in 0u64..4 {
-                        let k = j*(4/step)
-                        let bs = if (other_nz && nonzero_block(other,k+3*step)) || (has_nz && nonzero_block(mb,k)) { 2u8 } else { mv_bs }
-                        out.strength[group*4+j] = bs
-                        any |= bs
-                    }
-                    if any != 0 { out.mask |= 1u64<<group }
-                    continue
-                }
-            }
             let any = 0u64
             for j in 0u64..4 {
-                let k = edge*step+j*(4/step)
-                let before = if edge == 0 { k+3*step } else { k-step }
-                let bs = strength(other,mb,vectors,prev*16+before,addr*16+k,vertical)
+                let k = edge*step+j*stride_j
+                let bs = strength(mb,mb,vectors,addr*16+k-step,addr*16+k,vertical)
                 out.strength[group*4+j] = bs.to_u8()
                 any |= bs
             }

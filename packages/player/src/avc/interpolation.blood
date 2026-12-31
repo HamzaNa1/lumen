@@ -500,6 +500,24 @@ priv fn avc_pack_u8_pair(lo: simd<i16,8>, hi: simd<i16,8>) -> simd<u8,16> {
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8()])
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal16_u8(data: [i16], at: u64) -> simd<u8,16> {
+    let row = data[at-2..at+19]
+    let six = std.simd.i16x16.splat(6)
+    let mask = std.simd.i16x16.splat(63)
+    let r0 = std.simd.i16x16.load_slice(row,0)
+    let r1 = std.simd.i16x16.load_slice(row,1)
+    let r2 = std.simd.i16x16.load_slice(row,2)
+    let r3 = std.simd.i16x16.load_slice(row,3)
+    let r4 = std.simd.i16x16.load_slice(row,4)
+    let r5 = std.simd.i16x16.load_slice(row,5)
+    let v = avc_six16(r0>>six,r1>>six,r2>>six,r3>>six,r4>>six,r5>>six)
+        +(avc_six16(r0&mask,r1&mask,r2&mask,r3&mask,r4&mask,r5&mask)>>six)
+    let val = std.simd.i16x16.splat(128)+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4))
+    avc_pack_u8_16(i16x16_max(std.simd.i16x16.splat(0),i16x16_min(val,std.simd.i16x16.splat(255))))
+}
+
 @overflow(wrap)
 priv fn avc_interpolate_u8_rows(src: [u8], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [u8]) {
     let bias16 = std.simd.i16x16.splat(4096)
@@ -539,9 +557,7 @@ priv fn avc_interpolate_u8_rows(src: [u8], w: u64, h: u64, row: u64, end: u64, m
         loop {
             let h16 = avc_half8_16(avc_taps_raw16(current,x+2))
             std.simd.u8x16.store(avc_pack_u8_16(h16),mut tile,start+x)
-            let d0 = avc_diagonal8(vertical,x+2)
-            let d1 = avc_diagonal8(vertical,x+10)
-            std.simd.u8x16.store(avc_pack_u8_pair(d0,d1),mut tile,start+2*w+x)
+            std.simd.u8x16.store(avc_diagonal16_u8(vertical,x+2),mut tile,start+2*w+x)
             if x+16 == w { break }
             x = std.num.min(w-16,x+16)
         }

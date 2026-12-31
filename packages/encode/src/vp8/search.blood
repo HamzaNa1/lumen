@@ -217,6 +217,26 @@ priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: playe
     if score < best.score { best = VpMatch { mv,reference:id,score } }
 }
 
+@overflow(wrap)
+priv fn vp_consider_coarse(original_u8: [u8], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
+    id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
+    if mv.x.abs() > 256 || mv.y.abs() > 256 { return }
+    let bits = if mv == (player.VpMotion {}) || mv == seed { 0u64 } else {
+        motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
+    }
+    if id == 2 { bits += 3 }
+    let mv_cost = bits*lambda
+    if mv_cost >= best.score { return }
+    let limit = best.score-mv_cost
+    let x = pos.x.to_i64()*16+(mv.x.to_i64()>>3)
+    let y = pos.y.to_i64()*16+(mv.y.to_i64()>>3)
+    let stride = pos.w*16
+    if x < 0 || y < 0 || x+16 > stride.to_i64() || y+16 > (pos.h*16).to_i64() { return }
+    let cost = sad16_u8_coarse(original_u8,pixels,y.to_u64()*stride+x.to_u64(),stride,limit)
+    let score = cost+mv_cost
+    if score < best.score { best = VpMatch { mv,reference:id,score } }
+}
+
 priv fn vp_whole(mv: player.VpMotion) -> player.VpMotion {
     player.VpMotion { x:(mv.x+4)&(-8i32),y:(mv.y+4)&(-8i32) }
 }
@@ -246,15 +266,33 @@ priv fn vp_match(original_u8: [u8], original: [i16], last: [u8], golden: [u8], p
     if best.score <= threshold { return best }
     let directions = [(1i32,0i32),(-1,0),(0,1),(0,-1)]
     let coarse_cut = std.num.max(5*threshold,1200+lambda*128)
-    for step in [64i32,32,16,8] {
+    let coarse_start = best
+    for step in [64i32,32,16] {
         if step >= 32 && best.score <= coarse_cut { continue }
         if step >= 16 && best.score <= 5*threshold { continue }
-        if step >= 8 && best.mv != zero && best.score <= 2*threshold { continue }
         let center = vp_whole(best.mv)
         let reference = best.reference
         let src = if reference == 1 { last } else { golden }
         for (dx,dy) in directions {
             let v = player.VpMotion { x:center.x+dx*step,y:center.y+dy*step }
+            if v == zero || (reference == 1 && v == seed) { continue }
+            vp_consider_coarse(original_u8,src,pos,v,reference,lambda,seed,mut best)
+        }
+        if best.score <= threshold { break }
+    }
+    if best.mv != coarse_start.mv || best.reference != coarse_start.reference {
+        let moved = best
+        best = coarse_start
+        let src = if moved.reference == 1 { last } else { golden }
+        vp_consider(original_u8,original,src,pos,moved.mv,moved.reference,lambda,seed,mut best)
+    }
+    if best.score <= threshold { return best }
+    if !(best.mv != zero && best.score <= 2*threshold) {
+        let center = vp_whole(best.mv)
+        let reference = best.reference
+        let src = if reference == 1 { last } else { golden }
+        for (dx,dy) in directions {
+            let v = player.VpMotion { x:center.x+dx*8,y:center.y+dy*8 }
             if v == zero || (reference == 1 && v == seed) { continue }
             vp_consider(original_u8,original,src,pos,v,reference,lambda,seed,mut best)
         }
