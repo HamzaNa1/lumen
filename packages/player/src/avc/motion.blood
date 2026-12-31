@@ -70,6 +70,9 @@ priv struct MbPos {
     addr: u64
     width: u64
     first: u64
+    mbx: u64 = 0
+    mby: u64 = 0
+    has_xy: bool = false
     origin: u64 = 0
     area: u64 = 0
     adaptive: bool = false
@@ -96,8 +99,8 @@ priv fn neighbor(pic: Picture, at: MbPos, x: i64, y: i64, list: u64, corner: boo
         }
         return v
     }
-    let mbx = at.addr%at.width
-    let mby = at.addr/at.width
+    let mbx = if at.has_xy { at.mbx } else { at.addr%at.width }
+    let mby = if at.has_xy { at.mby } else { at.addr/at.width }
     let col = (mbx<<2).to_i64() + x
     let row = (mby<<2).to_i64() + y
     if col < 0 || row < 0 || col >= (at.width<<2).to_i64() { return Motion {} }
@@ -275,7 +278,7 @@ priv fn direct_vectors_with(mut pic: Picture, pos: MbPos, zone: Part, avc: Avc, 
 @overflow(wrap)
 priv fn motion_vectors(mut c: Entropy, mut pic: Picture, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, code: i64, skipped: bool, late: bool = false) -> bool fails { Error } {
     if sh.kind == 0 && code == 0 && !pos.adaptive {
-        let mx = pos.addr%pos.width
+        let mx = if pos.has_xy { pos.mbx } else { pos.addr%pos.width }
         let a = if mx > 0 && pos.addr > pos.first { avc_motion(pic.mv,(pos.addr-1)*16+3)[0] } else { Motion {} }
         let has_top = pos.addr >= pos.width+pos.first
         let b = if has_top { avc_motion(pic.mv,(pos.addr-pos.width)*16+12)[0] } else { Motion {} }
@@ -387,9 +390,16 @@ priv fn resolve_motion(mut pic: Picture, jobs: [AvcJob], avc: Avc, lists: RefLis
     }
     let pending = std.mem.replace(mut pic.mv.pending,[])
     let start = 0u64
+    let width = avc.config.sps.mbw.to_u64()
+    let mbx = 0u64
+    let mby = 0u64
     for addr in 0u64..jobs.len() {
+        let cur_x = mbx
+        let cur_y = mby
+        mbx += 1
+        if mbx == width { mbx = 0; mby += 1 }
         if jobs[addr].intra { continue }
-        let pos = MbPos { addr,width:avc.config.sps.mbw.to_u64(),first:0 }
+        let pos = MbPos { addr,width,first:0,mbx:cur_x,mby:cur_y,has_xy:true }
         let n = pending[start].to_u64()
         start += 1
         if n == 0 {

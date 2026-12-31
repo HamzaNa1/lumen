@@ -197,9 +197,15 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
     let r = Vec.filled(r_len,0i64)
     let repeat_skips = parallel && c.cabac && !s.adaptive && copy_zero
     let next = start
+    let cur_x = start%width
+    let cur_y = start/width
     while next < count {
         let addr = next
+        let x = cur_x
+        let y = cur_y
         next += 1
+        cur_x += 1
+        if cur_x == width { cur_x = 0; cur_y += 1 }
         if steps > share && (addr&31) == 0 && addr > start && c.b.pos+(addr-start)*8 >= budget {
             cursor = AvcCursor { pos: c.b.pos, range: c.range, offset: c.offset, avail: c.avail, state: c.state, qp, delta: previous_delta }
             return AvcBatch { jobs: move batch, coeffs: move tx_coeffs, has_intra, lists: move lists }
@@ -218,6 +224,8 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
                     pic.mv.offsets.push(vector)
                 }
                 next += 7
+                cur_x = next%width
+                cur_y = next/width
                 continue
             }
             if bin(mut c,11+(meta.ids[above]&1).to_u64())? == 1 {
@@ -231,8 +239,7 @@ priv fn avc_parse_slice(mut pic: Picture, mut meta: AvcMetadata, avc: Avc, sh: S
                 continue
             }
         }
-        let x = addr%width
-        let pos = MbPos { addr, width, first, origin, area: size, adaptive: s.adaptive, field: s.adaptive && pic.fields[addr/2] }
+        let pos = MbPos { addr, width, first, mbx: x, mby: y, has_xy: true, origin, area: size, adaptive: s.adaptive, field: s.adaptive && pic.fields[addr/2] }
         let mb = Mb { valid: true, qp: qp.to_i8(), slice: sh.first.to_u32(), filter: sh.filter.to_u8(), alpha: sh.alpha.to_i8(), beta: sh.beta.to_i8() }
         if sh.kind != 2 && !c.cabac {
             if run { skip = ue(mut c.b)?.to_u64(); if skip > count-addr { fail .Video } }

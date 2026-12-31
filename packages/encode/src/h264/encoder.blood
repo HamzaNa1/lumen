@@ -206,6 +206,8 @@ priv struct WavePool {
     next_ref: Vec<u8>
     cabac_next: u64 = 0
     cabac_busy: bool = false
+    qp_next: u64 = 0
+    qp_last: i64
     filter_next: u64 = 0
     filter_busy: bool = false
     unfinished_rows: u64 = 0
@@ -315,7 +317,7 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
     let cols = e.cols
     let rows = e.rows
     let w = cols*16
-    let chunk_mbs = 4u64
+    let chunk_mbs = std.num.clamp(cols/(e.workers*3),4u64,10u64)
     let num_chunks = (cols+chunk_mbs-1)/chunk_mbs
     let init_qp = std.num.min(51i64,qp)
     let writer = Writer {}
@@ -342,6 +344,7 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
         active_workers:e.workers,
         writer,
         cabac,
+        qp_last:init_qp,
         last_qp:init_qp
     }
     let shared = std.sync.Shared.new_mutex(move pool)
@@ -366,7 +369,7 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
                     p.waiters = 0
                     return WaveJob.Done
                 }
-                if !p.cabac_busy && p.cabac_next < rows && p.done[p.cabac_next] == num_chunks {
+                if !p.cabac_busy && p.cabac_next < p.qp_next {
                     let r = p.cabac_next
                     if std.mem.replace(mut p.row_res[r],.None) is .Some(res) {
                         p.cabac_busy = true
@@ -382,7 +385,7 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
                         }
                     }
                 }
-                if !p.filter_busy && p.filter_next < p.cabac_next {
+                if !p.filter_busy && p.filter_next < p.qp_next {
                     let r = p.filter_next
                     p.filter_busy = true
                     for c in 0u64..cols { rb[c] = p.blocks[r*cols+c] }
@@ -515,7 +518,23 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
                         p.row_v[row] = move v
                         p.row_res[row] = .Some(move res)
                         p.done[row] = c1
-                        if c1 == num_chunks { p.unfinished_rows -= 1 }
+                        if c1 == num_chunks {
+                            p.unfinished_rows -= 1
+                            while p.qp_next < rows && p.done[p.qp_next] == num_chunks {
+                                let qr = p.qp_next
+                                let q = p.qp_last
+                                for c in 0u64..cols {
+                                    let idx = qr*cols+c
+                                    if p.blocks[idx].pattern == 0 && p.blocks[idx].kind != INTRA16 {
+                                        p.blocks[idx].qp = q
+                                    } else {
+                                        q = p.blocks[idx].qp
+                                    }
+                                }
+                                p.qp_last = q
+                                p.qp_next += 1
+                            }
+                        }
                         p.claimed[row] = false
                         let w_n = std.num.min(p.waiters,2u64)
                         p.waiters -= w_n
