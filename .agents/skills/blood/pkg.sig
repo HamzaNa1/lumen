@@ -3,7 +3,7 @@
 # grammar, grpc, http, http.tls, image, image.cabi, kmeans, kv, log, materials, math, math.tex, md,
 # mermaid, motion, noise, objc, parquet, pdf, pg, pool, proto, proto.gen, pty, regex,
 # schedule, shader, sql, sql.pg, sql.sqlite, svg, syntax, tar, terminal, time, timeline,
-# tls, tls.io, toml, tree_sitter, tui, ui, ui.authority, ui.desktop, ui.doc, ui.handoff, ui.inbox,
+# tls, tls.io, toml, tree_sitter, tui, ui, ui.authority, ui.desktop, ui.doc, ui.handoff,
 # ui.render_plan, ui.terminal, ui.tokens, ui.web, verify, vt, walk, watch, xml, zip),
 # one line each, qualified by its namespace. This is an index for rg, not a reference: find a name
 # with rg -i 'WORD' skills/blood/pkg.sig, then read the definition (its /// docs, its attributes)
@@ -25,6 +25,11 @@ fn abi.derive_wgsl(s: std.meta.Schema) -> std.meta.DerivePlan
 fn abi.derive_hlsl(s: std.meta.Schema) -> std.meta.DerivePlan
 trait abi.Swift
 fn abi.Swift.swift_decl(probe: Option<Self>) -> str
+fn abi.internal.is_swift_keyword(name: str) -> bool
+fn abi.internal.is_swift_reserved_type(name: str) -> bool
+fn abi.internal.is_swift_reserved_value(name: str) -> bool
+fn abi.internal.is_swift_reserved_case(name: str) -> bool
+fn abi.internal.swift_name(name: str) -> str
 fn abi.derive_swift(s: std.meta.Schema) -> std.meta.DerivePlan
 fn abi.c_header(guard: str, decls: Vec<str>) -> str
 fn abi.metal_header(decls: Vec<str>) -> str
@@ -60,8 +65,8 @@ fn arrow.BooleanArray.from_parts(move values: Buffer, move nulls: NullBuffer, of
 fn arrow.BooleanArray.len(a: BooleanArray) -> u64
 fn arrow.BooleanArray.offset(a: BooleanArray) -> u64
 fn arrow.BooleanArray.null_count(a: BooleanArray) -> u64
-fn arrow.BooleanArray.is_valid(a: BooleanArray, i: u64) -> bool requires i < a.len
-fn arrow.BooleanArray.value(a: BooleanArray, i: u64) -> bool requires i < a.len
+fn arrow.BooleanArray.is_valid(a: BooleanArray, i: u64) -> bool requires i < a.len()
+fn arrow.BooleanArray.value(a: BooleanArray, i: u64) -> bool requires i < a.len()
 fn arrow.BooleanArray.get(a: BooleanArray, i: u64) -> Option<bool>
 fn arrow.BooleanArray.values_bytes(a: BooleanArray) -> [u8] from { a }
 fn arrow.BooleanArray.nulls_view(a: BooleanArray) -> NullView from { a }
@@ -74,8 +79,8 @@ fn arrow.BoolView.bit_offset(v: BoolView) -> u64
 fn arrow.BoolView.raw_values(v: BoolView) -> [u8] from { v }
 fn arrow.BoolView.nulls(v: BoolView) -> NullView from { v }
 fn arrow.BoolView.null_count(v: BoolView) -> u64
-fn arrow.BoolView.is_valid(v: BoolView, i: u64) -> bool requires i < v.len
-fn arrow.BoolView.value(v: BoolView, i: u64) -> bool requires i < v.len
+fn arrow.BoolView.is_valid(v: BoolView, i: u64) -> bool requires i < v.len()
+fn arrow.BoolView.value(v: BoolView, i: u64) -> bool requires i < v.len()
 fn arrow.BoolView.slice(v: BoolView, offset: u64, len: u64) -> BoolView from { v } fails { Error }
 fn arrow.BoolView.to_owned(v: BoolView) -> BooleanArray
 fn arrow.PrimitiveArray.from_parts(move data_type: DataType, move values: Buffer, move nulls: NullBuffer, offset: u64, len: u64 ) -> PrimitiveArray fails { Error }
@@ -84,21 +89,21 @@ fn arrow.PrimitiveArray.offset(a: PrimitiveArray) -> u64
 fn arrow.PrimitiveArray.byte_width(a: PrimitiveArray) -> u64
 fn arrow.PrimitiveArray.data_type(a: PrimitiveArray) -> view DataType from { a }
 fn arrow.PrimitiveArray.null_count(a: PrimitiveArray) -> u64
-fn arrow.PrimitiveArray.is_valid(a: PrimitiveArray, i: u64) -> bool requires i < a.len
+fn arrow.PrimitiveArray.is_valid(a: PrimitiveArray, i: u64) -> bool requires i < a.len()
 fn arrow.PrimitiveArray.raw_values(a: PrimitiveArray) -> [u8] from { a }
 fn arrow.PrimitiveArray.nulls_view(a: PrimitiveArray) -> NullView from { a }
 fn arrow.PrimitiveArray.view(a: PrimitiveArray) -> PrimitiveView from { a }
-fn arrow.PrimitiveArray.i8_at(a: PrimitiveArray, i: u64) -> i8 requires i < a.len && a.byte_width == 1u64
-fn arrow.PrimitiveArray.u8_at(a: PrimitiveArray, i: u64) -> u8 requires i < a.len && a.byte_width == 1u64
-fn arrow.PrimitiveArray.i16_at(a: PrimitiveArray, i: u64) -> i16 requires i < a.len && a.byte_width == 2u64
-fn arrow.PrimitiveArray.u16_at(a: PrimitiveArray, i: u64) -> u16 requires i < a.len && a.byte_width == 2u64
-fn arrow.PrimitiveArray.i32_at(a: PrimitiveArray, i: u64) -> i32 requires i < a.len && a.byte_width == 4u64
-fn arrow.PrimitiveArray.u32_at(a: PrimitiveArray, i: u64) -> u32 requires i < a.len && a.byte_width == 4u64
-fn arrow.PrimitiveArray.i64_at(a: PrimitiveArray, i: u64) -> i64 requires i < a.len && a.byte_width == 8u64
-fn arrow.PrimitiveArray.u64_at(a: PrimitiveArray, i: u64) -> u64 requires i < a.len && a.byte_width == 8u64
-fn arrow.PrimitiveArray.f32_at(a: PrimitiveArray, i: u64) -> f32 requires i < a.len && a.byte_width == 4u64
-fn arrow.PrimitiveArray.f64_at(a: PrimitiveArray, i: u64) -> f64 requires i < a.len && a.byte_width == 8u64
-fn arrow.PrimitiveArray.decimal128_at(a: PrimitiveArray, i: u64) -> (u64, i64) requires i < a.len && a.byte_width == 16u64
+fn arrow.PrimitiveArray.i8_at(a: PrimitiveArray, i: u64) -> i8 requires i < a.len() && a.byte_width == 1u64
+fn arrow.PrimitiveArray.u8_at(a: PrimitiveArray, i: u64) -> u8 requires i < a.len() && a.byte_width == 1u64
+fn arrow.PrimitiveArray.i16_at(a: PrimitiveArray, i: u64) -> i16 requires i < a.len() && a.byte_width == 2u64
+fn arrow.PrimitiveArray.u16_at(a: PrimitiveArray, i: u64) -> u16 requires i < a.len() && a.byte_width == 2u64
+fn arrow.PrimitiveArray.i32_at(a: PrimitiveArray, i: u64) -> i32 requires i < a.len() && a.byte_width == 4u64
+fn arrow.PrimitiveArray.u32_at(a: PrimitiveArray, i: u64) -> u32 requires i < a.len() && a.byte_width == 4u64
+fn arrow.PrimitiveArray.i64_at(a: PrimitiveArray, i: u64) -> i64 requires i < a.len() && a.byte_width == 8u64
+fn arrow.PrimitiveArray.u64_at(a: PrimitiveArray, i: u64) -> u64 requires i < a.len() && a.byte_width == 8u64
+fn arrow.PrimitiveArray.f32_at(a: PrimitiveArray, i: u64) -> f32 requires i < a.len() && a.byte_width == 4u64
+fn arrow.PrimitiveArray.f64_at(a: PrimitiveArray, i: u64) -> f64 requires i < a.len() && a.byte_width == 8u64
+fn arrow.PrimitiveArray.decimal128_at(a: PrimitiveArray, i: u64) -> (u64, i64) requires i < a.len() && a.byte_width == 16u64
 fn arrow.PrimitiveArray.into_slice(move a: PrimitiveArray, offset: u64, len: u64) -> PrimitiveArray fails { Error }
 fn arrow.PrimitiveArray.slice(a: PrimitiveArray, offset: u64, len: u64) -> PrimitiveArray fails { Error }
 fn arrow.PrimitiveView.from_parts(byte_width: u64, values: [u8], nulls: NullView, len: u64 ) -> PrimitiveView from { values, nulls } fails { Error }
@@ -107,11 +112,11 @@ fn arrow.PrimitiveView.byte_width(v: PrimitiveView) -> u64
 fn arrow.PrimitiveView.raw_values(v: PrimitiveView) -> [u8] from { v }
 fn arrow.PrimitiveView.nulls(v: PrimitiveView) -> NullView from { v }
 fn arrow.PrimitiveView.null_count(v: PrimitiveView) -> u64
-fn arrow.PrimitiveView.is_valid(v: PrimitiveView, i: u64) -> bool requires i < v.len
-fn arrow.PrimitiveView.i32_at(v: PrimitiveView, i: u64) -> i32 requires i < v.len && v.byte_width == 4u64
-fn arrow.PrimitiveView.i64_at(v: PrimitiveView, i: u64) -> i64 requires i < v.len && v.byte_width == 8u64
-fn arrow.PrimitiveView.f32_at(v: PrimitiveView, i: u64) -> f32 requires i < v.len && v.byte_width == 4u64
-fn arrow.PrimitiveView.f64_at(v: PrimitiveView, i: u64) -> f64 requires i < v.len && v.byte_width == 8u64
+fn arrow.PrimitiveView.is_valid(v: PrimitiveView, i: u64) -> bool requires i < v.len()
+fn arrow.PrimitiveView.i32_at(v: PrimitiveView, i: u64) -> i32 requires i < v.len() && v.byte_width == 4u64
+fn arrow.PrimitiveView.i64_at(v: PrimitiveView, i: u64) -> i64 requires i < v.len() && v.byte_width == 8u64
+fn arrow.PrimitiveView.f32_at(v: PrimitiveView, i: u64) -> f32 requires i < v.len() && v.byte_width == 4u64
+fn arrow.PrimitiveView.f64_at(v: PrimitiveView, i: u64) -> f64 requires i < v.len() && v.byte_width == 8u64
 fn arrow.PrimitiveView.slice(v: PrimitiveView, offset: u64, len: u64) -> PrimitiveView from { v } fails { Error }
 fn arrow.PrimitiveView.to_owned(v: PrimitiveView, move data_type: DataType) -> PrimitiveArray fails { Error }
 fn arrow.validate_offsets_i32(offsets: [u8], start_elem: u64, len: u64, max_data_len: u64) fails { Error }
@@ -123,11 +128,11 @@ fn arrow.BinaryArray.is_utf8(a: BinaryArray) -> bool
 fn arrow.BinaryArray.is_large(a: BinaryArray) -> bool
 fn arrow.BinaryArray.data_type(a: BinaryArray) -> DataType
 fn arrow.BinaryArray.null_count(a: BinaryArray) -> u64
-fn arrow.BinaryArray.is_valid(a: BinaryArray, i: u64) -> bool requires i < a.len
+fn arrow.BinaryArray.is_valid(a: BinaryArray, i: u64) -> bool requires i < a.len()
 fn arrow.BinaryArray.offsets_bytes(a: BinaryArray) -> [u8] from { a }
 fn arrow.BinaryArray.data_bytes(a: BinaryArray) -> [u8] from { a }
 fn arrow.BinaryArray.nulls_view(a: BinaryArray) -> NullView from { a }
-fn arrow.BinaryArray.bytes_at(a: BinaryArray, i: u64) -> [u8] from { a } requires i < a.len
+fn arrow.BinaryArray.bytes_at(a: BinaryArray, i: u64) -> [u8] from { a } requires i < a.len()
 fn arrow.BinaryArray.get_str(a: BinaryArray, i: u64) -> Option<str> fails { Error }
 fn arrow.BinaryArray.view(a: BinaryArray) -> BinaryView from { a }
 fn arrow.BinaryArray.into_slice(move a: BinaryArray, offset: u64, len: u64) -> BinaryArray fails { Error }
@@ -138,17 +143,17 @@ fn arrow.BinaryView.is_utf8(v: BinaryView) -> bool
 fn arrow.BinaryView.is_large(v: BinaryView) -> bool
 fn arrow.BinaryView.nulls(v: BinaryView) -> NullView from { v }
 fn arrow.BinaryView.null_count(v: BinaryView) -> u64
-fn arrow.BinaryView.is_valid(v: BinaryView, i: u64) -> bool requires i < v.len
-fn arrow.BinaryView.bytes_at(v: BinaryView, i: u64) -> [u8] from { v } requires i < v.len
+fn arrow.BinaryView.is_valid(v: BinaryView, i: u64) -> bool requires i < v.len()
+fn arrow.BinaryView.bytes_at(v: BinaryView, i: u64) -> [u8] from { v } requires i < v.len()
 fn arrow.BinaryView.slice(v: BinaryView, offset: u64, len: u64) -> BinaryView from { v } fails { Error }
 fn arrow.BinaryView.to_owned(v: BinaryView) -> BinaryArray fails { Error }
 fn arrow.FixedSizeBinaryArray.from_parts(byte_width: i32, move data: Buffer, move nulls: NullBuffer, offset: u64, len: u64 ) -> FixedSizeBinaryArray fails { Error }
 fn arrow.FixedSizeBinaryArray.len(a: FixedSizeBinaryArray) -> u64
 fn arrow.FixedSizeBinaryArray.byte_width(a: FixedSizeBinaryArray) -> u64
 fn arrow.FixedSizeBinaryArray.null_count(a: FixedSizeBinaryArray) -> u64
-fn arrow.FixedSizeBinaryArray.is_valid(a: FixedSizeBinaryArray, i: u64) -> bool requires i < a.len
+fn arrow.FixedSizeBinaryArray.is_valid(a: FixedSizeBinaryArray, i: u64) -> bool requires i < a.len()
 fn arrow.FixedSizeBinaryArray.raw_data(a: FixedSizeBinaryArray) -> [u8] from { a }
-fn arrow.FixedSizeBinaryArray.bytes_at(a: FixedSizeBinaryArray, i: u64) -> [u8] from { a } requires i < a.len
+fn arrow.FixedSizeBinaryArray.bytes_at(a: FixedSizeBinaryArray, i: u64) -> [u8] from { a } requires i < a.len()
 fn arrow.FixedSizeBinaryArray.nulls_view(a: FixedSizeBinaryArray) -> NullView from { a }
 fn arrow.FixedSizeBinaryArray.view(a: FixedSizeBinaryArray) -> FixedSizeBinaryView from { a }
 fn arrow.FixedSizeBinaryArray.into_slice(move a: FixedSizeBinaryArray, offset: u64, len: u64) -> FixedSizeBinaryArray fails { Error }
@@ -157,7 +162,7 @@ fn arrow.FixedSizeBinaryView.from_parts(byte_width: u64, data: [u8], nulls: Null
 fn arrow.FixedSizeBinaryView.len(v: FixedSizeBinaryView) -> u64
 fn arrow.FixedSizeBinaryView.byte_width(v: FixedSizeBinaryView) -> u64
 fn arrow.FixedSizeBinaryView.nulls(v: FixedSizeBinaryView) -> NullView from { v }
-fn arrow.FixedSizeBinaryView.bytes_at(v: FixedSizeBinaryView, i: u64) -> [u8] from { v } requires i < v.len
+fn arrow.FixedSizeBinaryView.bytes_at(v: FixedSizeBinaryView, i: u64) -> [u8] from { v } requires i < v.len()
 fn arrow.ListArray.from_parts(move item_field: Field, is_large: bool, move offsets: Buffer, move values: Array, move nulls: NullBuffer, offset: u64, len: u64 ) -> ListArray fails { Error }
 fn arrow.ListArray.len(a: ListArray) -> u64
 fn arrow.ListArray.offset(a: ListArray) -> u64
@@ -167,8 +172,8 @@ fn arrow.ListArray.values(a: ListArray) -> view Array from { a }
 fn arrow.ListArray.offsets_bytes(a: ListArray) -> [u8] from { a }
 fn arrow.ListArray.nulls_view(a: ListArray) -> NullView from { a }
 fn arrow.ListArray.null_count(a: ListArray) -> u64
-fn arrow.ListArray.is_valid(a: ListArray, i: u64) -> bool requires i < a.len
-fn arrow.ListArray.value_range(a: ListArray, i: u64) -> (u64, u64) requires i < a.len
+fn arrow.ListArray.is_valid(a: ListArray, i: u64) -> bool requires i < a.len()
+fn arrow.ListArray.value_range(a: ListArray, i: u64) -> (u64, u64) requires i < a.len()
 fn arrow.ListArray.into_slice(move a: ListArray, offset: u64, len: u64) -> ListArray fails { Error }
 fn arrow.ListArray.slice(a: ListArray, offset: u64, len: u64) -> ListArray fails { Error }
 fn arrow.FixedSizeListArray.from_parts(move item_field: Field, list_size: i32, move values: Array, move nulls: NullBuffer, offset: u64, len: u64 ) -> FixedSizeListArray fails { Error }
@@ -179,7 +184,7 @@ fn arrow.FixedSizeListArray.item_field(a: FixedSizeListArray) -> view Field from
 fn arrow.FixedSizeListArray.values(a: FixedSizeListArray) -> view Array from { a }
 fn arrow.FixedSizeListArray.nulls_view(a: FixedSizeListArray) -> NullView from { a }
 fn arrow.FixedSizeListArray.null_count(a: FixedSizeListArray) -> u64
-fn arrow.FixedSizeListArray.is_valid(a: FixedSizeListArray, i: u64) -> bool requires i < a.len
+fn arrow.FixedSizeListArray.is_valid(a: FixedSizeListArray, i: u64) -> bool requires i < a.len()
 fn arrow.FixedSizeListArray.into_slice(move a: FixedSizeListArray, offset: u64, len: u64) -> FixedSizeListArray fails { Error }
 fn arrow.FixedSizeListArray.slice(a: FixedSizeListArray, offset: u64, len: u64) -> FixedSizeListArray fails { Error }
 fn arrow.StructArray.from_parts(move fields: Vec<Field>, move columns: Vec<Array>, move nulls: NullBuffer, len: u64 ) -> StructArray fails { Error }
@@ -189,7 +194,7 @@ fn arrow.StructArray.fields(a: StructArray) -> [Field] from { a }
 fn arrow.StructArray.column(a: StructArray, i: u64) -> view Array from { a } requires i < a.columns.len()
 fn arrow.StructArray.nulls_view(a: StructArray) -> NullView from { a }
 fn arrow.StructArray.null_count(a: StructArray) -> u64
-fn arrow.StructArray.is_valid(a: StructArray, i: u64) -> bool requires i < a.len
+fn arrow.StructArray.is_valid(a: StructArray, i: u64) -> bool requires i < a.len()
 fn arrow.StructArray.into_slice(move a: StructArray, offset: u64, len: u64) -> StructArray fails { Error }
 fn arrow.StructArray.slice(a: StructArray, offset: u64, len: u64) -> StructArray fails { Error }
 fn arrow.DictionaryArray.from_parts(key_type: DictKeyType, ordered: bool, move keys: PrimitiveArray, move values: Array ) -> DictionaryArray fails { Error }
@@ -314,58 +319,27 @@ fn arrow.align_up(n: u64, align: u64) -> u64 fails { Error }
 fn arrow.pad_bytes_to(mut out: std.bytes.Bytes, align: u64) requires align <= 1u64 || (align & (align - 1u64)) == 0u64
 fn arrow.checked_mul_u64(a: u64, b: u64) -> u64 fails { Error }
 fn arrow.checked_add_u64(a: u64, b: u64) -> u64 fails { Error }
-struct arrow.Int32Builder { .. }
-fn arrow.Int32Builder.new() -> Int32Builder
-fn arrow.Int32Builder.with_capacity(cap: u64) -> Int32Builder
-fn arrow.Int32Builder.len(b: Int32Builder) -> u64
-fn arrow.Int32Builder.append(mut b: Int32Builder, v: i32)
-fn arrow.Int32Builder.append_null(mut b: Int32Builder)
-fn arrow.Int32Builder.append_option(mut b: Int32Builder, v: Option<i32>)
-fn arrow.Int32Builder.append_slice(mut b: Int32Builder, xs: [i32])
-fn arrow.Int32Builder.finish_as(move b: Int32Builder, move dt: DataType) -> Array fails { Error }
-fn arrow.Int32Builder.finish(move b: Int32Builder) -> Array
-struct arrow.Int64Builder { .. }
-fn arrow.Int64Builder.new() -> Int64Builder
-fn arrow.Int64Builder.with_capacity(cap: u64) -> Int64Builder
-fn arrow.Int64Builder.len(b: Int64Builder) -> u64
-fn arrow.Int64Builder.append(mut b: Int64Builder, v: i64)
-fn arrow.Int64Builder.append_null(mut b: Int64Builder)
-fn arrow.Int64Builder.append_option(mut b: Int64Builder, v: Option<i64>)
-fn arrow.Int64Builder.append_slice(mut b: Int64Builder, xs: [i64])
-fn arrow.Int64Builder.finish_as(move b: Int64Builder, move dt: DataType) -> Array fails { Error }
-fn arrow.Int64Builder.finish(move b: Int64Builder) -> Array
-struct arrow.UInt8Builder { .. }
-fn arrow.UInt8Builder.with_capacity(cap: u64) -> UInt8Builder
-fn arrow.UInt8Builder.append(mut b: UInt8Builder, v: u8)
-fn arrow.UInt8Builder.append_null(mut b: UInt8Builder)
-fn arrow.UInt8Builder.append_slice(mut b: UInt8Builder, xs: [u8])
-fn arrow.UInt8Builder.finish(move b: UInt8Builder) -> Array
-struct arrow.UInt32Builder { .. }
-fn arrow.UInt32Builder.with_capacity(cap: u64) -> UInt32Builder
-fn arrow.UInt32Builder.append(mut b: UInt32Builder, v: u32)
-fn arrow.UInt32Builder.append_null(mut b: UInt32Builder)
-fn arrow.UInt32Builder.finish(move b: UInt32Builder) -> Array
-struct arrow.UInt64Builder { .. }
-fn arrow.UInt64Builder.with_capacity(cap: u64) -> UInt64Builder
-fn arrow.UInt64Builder.append(mut b: UInt64Builder, v: u64)
-fn arrow.UInt64Builder.append_null(mut b: UInt64Builder)
-fn arrow.UInt64Builder.finish(move b: UInt64Builder) -> Array
-struct arrow.Float32Builder { .. }
-fn arrow.Float32Builder.new() -> Float32Builder
-fn arrow.Float32Builder.with_capacity(cap: u64) -> Float32Builder
-fn arrow.Float32Builder.len(b: Float32Builder) -> u64
-fn arrow.Float32Builder.append(mut b: Float32Builder, v: f32)
-fn arrow.Float32Builder.append_null(mut b: Float32Builder)
-fn arrow.Float32Builder.finish(move b: Float32Builder) -> Array
-struct arrow.Float64Builder { .. }
-fn arrow.Float64Builder.new() -> Float64Builder
-fn arrow.Float64Builder.with_capacity(cap: u64) -> Float64Builder
-fn arrow.Float64Builder.len(b: Float64Builder) -> u64
-fn arrow.Float64Builder.append(mut b: Float64Builder, v: f64)
-fn arrow.Float64Builder.append_null(mut b: Float64Builder)
-fn arrow.Float64Builder.append_option(mut b: Float64Builder, v: Option<f64>)
-fn arrow.Float64Builder.append_slice(mut b: Float64Builder, xs: [f64])
-fn arrow.Float64Builder.finish(move b: Float64Builder) -> Array
+trait arrow.Primitive
+impl arrow.Primitive for i8
+impl arrow.Primitive for i16
+impl arrow.Primitive for i32
+impl arrow.Primitive for i64
+impl arrow.Primitive for u8
+impl arrow.Primitive for u16
+impl arrow.Primitive for u32
+impl arrow.Primitive for u64
+impl arrow.Primitive for f32
+impl arrow.Primitive for f64
+struct arrow.PrimitiveBuilder<T: Primitive + std.Storable> { .. }
+fn arrow.PrimitiveBuilder.new<T: Primitive + std.Storable>() -> PrimitiveBuilder<T>
+fn arrow.PrimitiveBuilder.with_capacity<T: Primitive + std.Storable>(cap: u64,) -> PrimitiveBuilder<T>
+fn arrow.PrimitiveBuilder.len<T: Primitive + std.Storable>(b: PrimitiveBuilder<T>) -> u64
+fn arrow.PrimitiveBuilder.append<T: Primitive + std.Storable>(mut b: PrimitiveBuilder<T>, v: T)
+fn arrow.PrimitiveBuilder.append_null<T: Primitive + std.Storable>(mut b: PrimitiveBuilder<T>)
+fn arrow.PrimitiveBuilder.append_option<T: Primitive + std.Storable>(mut b: PrimitiveBuilder<T>, v: Option<T>,)
+fn arrow.PrimitiveBuilder.append_slice<T: Primitive + std.Storable>(mut b: PrimitiveBuilder<T>, xs: [T],)
+fn arrow.PrimitiveBuilder.finish_as<T: Primitive + std.Storable>(move b: PrimitiveBuilder<T>, move dt: DataType,) -> Array fails { Error }
+fn arrow.PrimitiveBuilder.finish<T: Primitive + std.Storable>(move b: PrimitiveBuilder<T>) -> Array
 struct arrow.BooleanBuilder { .. }
 fn arrow.BooleanBuilder.new() -> BooleanBuilder
 fn arrow.BooleanBuilder.with_capacity(cap: u64) -> BooleanBuilder
@@ -402,21 +376,6 @@ fn arrow.Array.from_strs(xs: [str]) -> Array fails { Error }
 fn arrow.Array.from_i64_options(xs: [Option<i64>]) -> Array
 fn arrow.Array.from_f64_options(xs: [Option<f64>]) -> Array
 fn arrow.Array.from_str_options(xs: [Option<str>]) -> Array fails { Error }
-struct arrow.Int8Builder { .. }
-fn arrow.Int8Builder.with_capacity(cap: u64) -> Int8Builder
-fn arrow.Int8Builder.append(mut b: Int8Builder, v: i8)
-fn arrow.Int8Builder.append_null(mut b: Int8Builder)
-fn arrow.Int8Builder.finish(move b: Int8Builder) -> Array
-struct arrow.Int16Builder { .. }
-fn arrow.Int16Builder.with_capacity(cap: u64) -> Int16Builder
-fn arrow.Int16Builder.append(mut b: Int16Builder, v: i16)
-fn arrow.Int16Builder.append_null(mut b: Int16Builder)
-fn arrow.Int16Builder.finish(move b: Int16Builder) -> Array
-struct arrow.UInt16Builder { .. }
-fn arrow.UInt16Builder.with_capacity(cap: u64) -> UInt16Builder
-fn arrow.UInt16Builder.append(mut b: UInt16Builder, v: u16)
-fn arrow.UInt16Builder.append_null(mut b: UInt16Builder)
-fn arrow.UInt16Builder.finish(move b: UInt16Builder) -> Array
 struct arrow.FixedSizeBinaryBuilder { .. }
 fn arrow.FixedSizeBinaryBuilder.with_capacity(byte_width: i32, item_cap: u64) -> FixedSizeBinaryBuilder fails { Error }
 fn arrow.FixedSizeBinaryBuilder.append(mut b: FixedSizeBinaryBuilder, xs: [u8]) fails { Error }
@@ -590,8 +549,6 @@ fn audio.encode_wav_mono_i16(samples: [f32], sample_rate: u32) -> Vec<u8> fails 
 fn audio.encode_wav_mono_i24(samples: [f32], sample_rate: u32) -> Vec<u8> fails { Error }
 fn audio.encode_wav_mono_f32(samples: [f32], sample_rate: u32) -> Vec<u8> fails { Error }
 fn audio.encode_wav_pcm16(samples: [i16], sample_rate: u32, channels: u16) -> Vec<u8> fails { Error }
-fn audio.write_wav(path: str, buf: Buffer) needs { std.sys.Fs } fails { Error }
-fn audio.write_wav_i16(path: str, buf: Buffer) needs { std.sys.Fs } fails { Error }
 const audio.DENORM_BIAS: f32 = 1.0e-18
 const audio.PI_F32: f32 = 3.14159265
 const audio.TAU_F32: f32 = 6.28318531
@@ -1165,7 +1122,7 @@ fn audio.SfzSeqCounters.new() -> SfzSeqCounters
 fn audio.SfzSeqCounters.get(sc: SfzSeqCounters, key: u8, group: u32) -> u32
 fn audio.SfzSeqCounters.bump(mut sc: SfzSeqCounters, key: u8, group: u32)
 enum audio.SfzSection { None, Control, Global, Master, Group, Region, Other }
-struct audio.SfzScope { reg: SfzRegion = SfzRegion {}, sample: str = "", has_sample: bool = false, sample_too_long: bool = false, disabled: bool = false }
+struct audio.SfzScope { reg: SfzRegion = SfzRegion {}, sample: str = "", has_sample: bool = false, sample_too_long: bool = false, disabled: bool = false, .. }
 fn audio.parse_sfz_note(raw: str) -> Option<u8>
 fn audio.normalize_sfz_path(default_path: str, sample: str) -> Option<str>
 fn audio.parse_sfz(text: str) -> SfzDef
@@ -1199,8 +1156,6 @@ fn audio.Score.compile_studio(sc: Score) -> Studio
 fn audio.Score.bounce_raw(sc: Score, kit: KitBank) -> Buffer
 fn audio.Score.bounce(sc: Score, kit: KitBank) -> Buffer
 fn audio.Score.bounce_loop(sc: Score, kit: KitBank, spec: LoopSpec) -> Buffer
-fn audio.Score.render_wav(sc: Score, kit: KitBank, path: str) -> Buffer needs { std.sys.Fs } fails { Error }
-fn audio.Score.render_loop_wav(sc: Score, kit: KitBank, spec: LoopSpec, path: str) -> Buffer needs { std.sys.Fs } fails { Error }
 struct audio.StemBuffer { name: str, audio: Buffer }
 fn audio.Score.bounce_stems(sc: Score, kit: KitBank) -> Vec<StemBuffer>
 fn audio.Score.space(mut sc: Score, t60_s: f32, predelay_ms: f32, damp: f32, size: f32)
@@ -1429,11 +1384,11 @@ fn binfmt.signature_parts(file: Mach64File) -> Option<SignatureParts>
 fn binfmt.read_code_directory(bytes: [u8], parts: SignatureParts) -> CodeDirectoryRef fails { CodeDirectoryError }
 fn binfmt.plan_adhoc(header: [u8], file_size: u64, identifier: str) -> AdhocSignPlan fails { CodeSignError }
 fn binfmt.AdhocSignPlan.patch_header(plan: AdhocSignPlan, mut bytes: std.bytes.Bytes)
-fn binfmt.AdhocSignPlan.start_code_directory(plan: AdhocSignPlan) -> ByteSink
-fn binfmt.push_page_hashes(mut cd: ByteSink, bytes: [u8])
-fn binfmt.encode_superblob_header(blob_len: u64) -> ByteSink
+fn binfmt.AdhocSignPlan.start_code_directory(plan: AdhocSignPlan) -> Vec<u8>
+fn binfmt.push_page_hashes(mut cd: Vec<u8>, bytes: [u8])
+fn binfmt.encode_superblob_header(blob_len: u64) -> Vec<u8>
 fn binfmt.sign_adhoc(move image: Vec<u8>, identifier: str) -> SignedImage fails { CodeSignError }
-fn binfmt.encode_code_directory(header: DirHeader, cd_len: u64) -> ByteSink
+fn binfmt.encode_code_directory(header: DirHeader, cd_len: u64) -> Vec<u8>
 fn binfmt.identifier_bytes(identifier: str) -> Vec<u8>
 fn binfmt.verify_adhoc(bytes: [u8]) -> VerifiedSignature fails { VerifyError }
 fn binfmt.is_signed(bytes: [u8]) -> bool
@@ -1505,6 +1460,7 @@ fn binfmt.find_phdr(file: Elf64File, p_type: u32) -> Option<Phdr>
 fn binfmt.interp(bytes: [u8], file: Elf64File) -> Option<str>
 fn binfmt.vaddr_to_offset(file: Elf64File, addr: u64) -> Option<u64>
 fn binfmt.dynamic_info(bytes: [u8], file: Elf64File) -> Option<DynamicInfo>
+fn binfmt.exports_dynamic_symbols(bytes: [u8], file: Elf64File, names: [str]) -> Option<bool>
 fn binfmt.strip_glibc(name: str) -> str
 fn binfmt.parse_version(s: str) -> Option<Vec<u64>>
 fn binfmt.compare_versions(a: str, b: str) -> Option<Ordering>
@@ -1532,50 +1488,21 @@ fn binfmt.u64_be(bytes: [u8], at: u64) -> Option<u64>
 fn binfmt.checked_add(a: u64, b: u64) -> Option<u64>
 fn binfmt.span(bytes: [u8], at: u64, len: u64) -> Option<[u8]>
 fn binfmt.cstr(bytes: [u8], at: u64, cap: u64) -> Option<str>
-struct binfmt.SpanCursor { .. }
-fn binfmt.SpanCursor.new(bytes: [u8]) -> SpanCursor
-fn binfmt.SpanCursor.offset(c: SpanCursor) -> u64
-fn binfmt.SpanCursor.remaining(c: SpanCursor) -> u64
-fn binfmt.SpanCursor.at_end(c: SpanCursor) -> bool
-fn binfmt.SpanCursor.seek(mut c: SpanCursor, at: u64) -> bool
-fn binfmt.SpanCursor.skip(mut c: SpanCursor, count: u64) -> bool
-fn binfmt.SpanCursor.read_u8(mut c: SpanCursor) -> Option<u8>
-fn binfmt.SpanCursor.read_u16_le(mut c: SpanCursor) -> Option<u16>
-fn binfmt.SpanCursor.read_u16_be(mut c: SpanCursor) -> Option<u16>
-fn binfmt.SpanCursor.read_u32_le(mut c: SpanCursor) -> Option<u32>
-fn binfmt.SpanCursor.read_u32_be(mut c: SpanCursor) -> Option<u32>
-fn binfmt.SpanCursor.read_u64_le(mut c: SpanCursor) -> Option<u64>
-fn binfmt.SpanCursor.read_u64_be(mut c: SpanCursor) -> Option<u64>
-fn binfmt.SpanCursor.view_at(c: SpanCursor, at: u64, len: u64) -> Option<[u8]>
-fn binfmt.SpanCursor.read_cstr(mut c: SpanCursor, max: u64) -> Option<str>
-struct binfmt.ByteSink { .. }
-fn binfmt.ByteSink.new() -> ByteSink
-fn binfmt.ByteSink.with_capacity(cap: u64) -> ByteSink
-fn binfmt.ByteSink.len(s: ByteSink) -> u64
-fn binfmt.ByteSink.view(s: ByteSink) -> [u8]
-fn binfmt.ByteSink.into_vec(move s: ByteSink) -> Vec<u8>
-fn binfmt.ByteSink.push_u8(mut s: ByteSink, v: u8)
-fn binfmt.ByteSink.push_bytes(mut s: ByteSink, xs: [u8])
-fn binfmt.ByteSink.zeros(mut s: ByteSink, count: u64)
-fn binfmt.ByteSink.push_u16_le(mut s: ByteSink, v: u16)
-fn binfmt.ByteSink.push_u32_le(mut s: ByteSink, v: u32)
-fn binfmt.ByteSink.push_u64_le(mut s: ByteSink, v: u64)
-fn binfmt.ByteSink.push_u16_be(mut s: ByteSink, v: u16)
-fn binfmt.ByteSink.push_u32_be(mut s: ByteSink, v: u32)
-fn binfmt.ByteSink.push_u64_be(mut s: ByteSink, v: u64)
-fn binfmt.ByteSink.patch_u8(mut s: ByteSink, at: u64, v: u8) -> bool
-fn binfmt.ByteSink.patch_bytes(mut s: ByteSink, at: u64, xs: [u8]) -> bool
-fn binfmt.ByteSink.reserve(mut s: ByteSink, count: u64) -> u64
-fn binfmt.ByteSink.patch_u16_le(mut s: ByteSink, at: u64, v: u16) -> bool
-fn binfmt.ByteSink.patch_u32_le(mut s: ByteSink, at: u64, v: u32) -> bool
-fn binfmt.ByteSink.patch_u64_le(mut s: ByteSink, at: u64, v: u64) -> bool
-fn binfmt.ByteSink.patch_u32_be(mut s: ByteSink, at: u64, v: u32) -> bool
-fn binfmt.ByteSink.patch_u64_be(mut s: ByteSink, at: u64, v: u64) -> bool
-fn binfmt.ByteSink.align(mut s: ByteSink, align: u64, fill: u8) -> u64
-fn binfmt.read_uleb128(mut c: SpanCursor) -> Option<u64>
-fn binfmt.read_sleb128(mut c: SpanCursor) -> Option<i64>
-fn binfmt.push_uleb128(mut s: ByteSink, v: u64)
-fn binfmt.push_sleb128(mut s: ByteSink, v: i64)
+fn binfmt.read_cstr(mut r: std.bytes.Reader, max: u64) -> Option<str>
+fn binfmt.push_zeros(mut out: Vec<u8>, count: u64)
+fn binfmt.reserve_zeros(mut out: Vec<u8>, count: u64) -> u64
+fn binfmt.patch_u8(mut out: Vec<u8>, at: u64, v: u8) -> bool
+fn binfmt.patch_bytes(mut out: Vec<u8>, at: u64, xs: [u8]) -> bool
+fn binfmt.patch_u16_le(mut out: Vec<u8>, at: u64, v: u16) -> bool
+fn binfmt.patch_u32_le(mut out: Vec<u8>, at: u64, v: u32) -> bool
+fn binfmt.patch_u64_le(mut out: Vec<u8>, at: u64, v: u64) -> bool
+fn binfmt.patch_u32_be(mut out: Vec<u8>, at: u64, v: u32) -> bool
+fn binfmt.patch_u64_be(mut out: Vec<u8>, at: u64, v: u64) -> bool
+fn binfmt.align(mut out: Vec<u8>, alignment: u64, fill: u8) -> u64
+fn binfmt.read_uleb128(mut r: std.bytes.Reader) -> Option<u64>
+fn binfmt.read_sleb128(mut r: std.bytes.Reader) -> Option<i64>
+fn binfmt.push_uleb128(mut out: Vec<u8>, v: u64)
+fn binfmt.push_sleb128(mut out: Vec<u8>, v: i64)
 const binfmt.MH_MAGIC_64: u32 = 0xFEED_FACF
 const binfmt.FAT_MAGIC: u32 = 0xCAFE_BABE
 const binfmt.FAT_MAGIC_64: u32 = 0xCAFE_BABF
@@ -1767,7 +1694,6 @@ struct binfmt.IsaHit { at: u64, kind: IsaKind, opcode: u32 }
 struct binfmt.IsaScan { hits: Vec<IsaHit>, instructions: u64, undecodable: u64 }
 struct binfmt.FoundString { offset: u64, text: str, utf16: bool }
 struct binfmt.LeakFind { offset: u64, needle: str, utf16: bool }
-struct binfmt.X86Prefixes { op16: bool, has66: bool, hasf2: bool, hasf3: bool, rexw: bool, addr32: bool }
 struct binfmt.Instr { len: u64, kind: Option<IsaKind>, opcode: u32 }
 fn binfmt.is_legacy_prefix(b: u8) -> bool
 fn binfmt.is_rex(b: u8) -> bool
@@ -1783,63 +1709,6 @@ fn binfmt.find_utf16_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.find_strings(bytes: [u8], min_len: u64) -> Vec<FoundString>
 fn binfmt.scan_leaks(bytes: [u8], needles: [str]) -> Vec<LeakFind>
 impl std.Default for bitmap.Container
-const bitmap.Dense.MAX_WORDS: u64 = 16_777_216u64
-const bitmap.Dense.MAX_BITS: u64 = 1_073_741_824u64
-struct bitmap.Dense { .. }
-struct bitmap.Dense.Iter { .. }
-fn bitmap.Dense.new() -> Dense
-fn bitmap.Dense.with_capacity(bits: u64) -> Dense
-fn bitmap.Dense.from_words(src: [u64]) -> Dense fails { Error }
-fn bitmap.Dense.from_range(start: u64, end: u64) -> Dense fails { Error }
-fn bitmap.Dense.from_slice(bits: [u64]) -> Dense
-fn bitmap.Dense.words(d: Dense) -> [u64]
-fn bitmap.Dense.word_len(d: Dense) -> u64
-fn bitmap.Dense.is_empty(d: Dense) -> bool
-fn bitmap.Dense.len(d: Dense) -> u64
-fn bitmap.Dense.contains(d: Dense, bit: u64) -> bool
-fn bitmap.Dense.insert(mut d: Dense, bit: u64) -> bool
-fn bitmap.Dense.remove(mut d: Dense, bit: u64) -> bool
-fn bitmap.Dense.toggle(mut d: Dense, bit: u64) -> bool
-fn bitmap.Dense.insert_range(mut d: Dense, start: u64, end: u64)
-fn bitmap.Dense.remove_range(mut d: Dense, start: u64, end: u64)
-fn bitmap.Dense.flip_range(mut d: Dense, start: u64, end: u64)
-fn bitmap.Dense.clear(mut d: Dense)
-fn bitmap.Dense.shrink_to_fit(mut d: Dense)
-fn bitmap.Dense.min(d: Dense) -> Option<u64>
-fn bitmap.Dense.max(d: Dense) -> Option<u64>
-fn bitmap.Dense.next_set(d: Dense, from: u64) -> Option<u64>
-fn bitmap.Dense.rank(d: Dense, x: u64) -> u64
-fn bitmap.Dense.select(d: Dense, k: u64) -> Option<u64>
-fn bitmap.Dense.range_cardinality(d: Dense, start: u64, end: u64) -> u64
-fn bitmap.Dense.contains_range(d: Dense, start: u64, end: u64) -> bool
-fn bitmap.Dense.for_each(d: Dense, f: u64 -> () fails E) fails E
-fn bitmap.Dense.to_vec(d: Dense) -> Vec<u64>
-fn bitmap.Dense.iter(d: Dense) -> Dense.Iter
-fn bitmap.Dense.Iter.next(mut it: Dense.Iter) -> Option<u64>
-fn bitmap.Dense.union_with(mut a: Dense, b: Dense)
-fn bitmap.Dense.union(a: Dense, b: Dense) -> Dense
-fn bitmap.Dense.intersection_with(mut a: Dense, b: Dense)
-fn bitmap.Dense.intersection(a: Dense, b: Dense) -> Dense
-fn bitmap.Dense.difference_with(mut a: Dense, b: Dense)
-fn bitmap.Dense.difference(a: Dense, b: Dense) -> Dense
-fn bitmap.Dense.symmetric_difference_with(mut a: Dense, b: Dense)
-fn bitmap.Dense.symmetric_difference(a: Dense, b: Dense) -> Dense
-fn bitmap.Dense.intersection_count(a: Dense, b: Dense) -> u64
-fn bitmap.Dense.union_count(a: Dense, b: Dense) -> u64
-fn bitmap.Dense.difference_count(a: Dense, b: Dense) -> u64
-fn bitmap.Dense.symmetric_difference_count(a: Dense, b: Dense) -> u64
-fn bitmap.Dense.is_disjoint(a: Dense, b: Dense) -> bool
-fn bitmap.Dense.is_subset(a: Dense, b: Dense) -> bool
-fn bitmap.Dense.is_superset(a: Dense, b: Dense) -> bool
-fn bitmap.Dense.encoded_size(d: Dense) -> u64
-fn bitmap.Dense.encode_into(d: Dense, mut out: Vec<u8>)
-fn bitmap.Dense.encode(d: Dense) -> Vec<u8>
-fn bitmap.Dense.decode_prefix(bytes: [u8]) -> (Dense, u64) fails { Error }
-fn bitmap.Dense.decode(bytes: [u8]) -> Dense fails { Error }
-impl std.Eq for bitmap.Dense
-impl std.Hash for bitmap.Dense
-impl std.Default for bitmap.Dense
-impl std.Show for bitmap.Dense
 const bitmap.ARRAY_MAX_LEN: u64 = 4096u64
 const bitmap.BITSET_WORDS: u64 = 1024u64
 const bitmap.BITSET_BYTES: u64 = 8192u64
@@ -1847,9 +1716,7 @@ const bitmap.MAX_CONTAINERS: u64 = 65536u64
 const bitmap.SERIAL_COOKIE_NO_RUN: u32 = 12346u32
 const bitmap.SERIAL_COOKIE: u32 = 12347u32
 const bitmap.NO_OFFSET_THRESHOLD: u64 = 4u64
-const bitmap.DENSE_MAGIC: u32 = 0x534e_4442u32
-const bitmap.DENSE_VERSION: u32 = 1u32
-enum bitmap.Error { UnexpectedEof { at: u64 }, InvalidCookie { cookie: u32 }, UnsupportedVersion { version: u32 }, TooManyContainers { count: u64 }, UnsortedKeys { index: u64 }, InvalidOffset { index: u64, offset: u64 }, InvalidContainerData { index: u64 }, CardinalityMismatch { index: u64, expected: u32, actual: u32 }, TrailingBytes { consumed: u64, total: u64 }, IndexOutOfRange { index: u64 }, InvalidRange { start: u64, end: u64 } }
+enum bitmap.Error { UnexpectedEof { at: u64 }, InvalidCookie { cookie: u32 }, TooManyContainers { count: u64 }, UnsortedKeys { index: u64 }, InvalidOffset { index: u64, offset: u64 }, InvalidContainerData { index: u64 }, CardinalityMismatch { index: u64, expected: u32, actual: u32 }, TrailingBytes { consumed: u64, total: u64 }, IndexOutOfRange { index: u64 }, InvalidRange { start: u64, end: u64 } }
 fn bitmap.Roaring.portable_size(r: Roaring) -> u64
 fn bitmap.Roaring.encode_portable_into(r: Roaring, mut out: Vec<u8>)
 fn bitmap.Roaring.encode_portable(r: Roaring) -> Vec<u8>
@@ -1863,8 +1730,8 @@ fn bitmap.Roaring.with_capacity(containers: u64) -> Roaring
 fn bitmap.Roaring.from_sorted(xs: [u32]) -> Roaring
 fn bitmap.Roaring.from_slice(xs: [u32]) -> Roaring
 fn bitmap.Roaring.from_range(start: u64, end: u64) -> Roaring fails { Error }
-fn bitmap.Roaring.from_dense(d: Dense) -> Roaring fails { Error }
-fn bitmap.Roaring.to_dense(r: Roaring) -> Dense fails { Error }
+fn bitmap.Roaring.from_bitset(s: std.BitSet) -> Roaring
+fn bitmap.Roaring.to_bitset(r: Roaring) -> std.BitSet fails { Error }
 fn bitmap.Roaring.container_count(r: Roaring) -> u64
 fn bitmap.Roaring.is_empty(r: Roaring) -> bool
 fn bitmap.Roaring.len(r: Roaring) -> u64
@@ -2033,6 +1900,13 @@ fn bls.aggregate_verify(scheme: Scheme, pks: [PublicKey], msgs: [[u8]], sig: Sig
 fn bls.core_aggregate_verify_with_dst(pks: [PublicKey], msgs: [[u8]], dst: [u8], sig: Signature,) -> () needs { BlstSys } fails { Error }
 shareable extern service bls.BlstSys
 const brotli.DEFAULT_MAX_OUT: u64 = 67_108_864
+struct brotli.EncodeOptions { quality: u8 = 4, window_log: u8 = 22 }
+fn brotli.EncodeOptions.default() -> EncodeOptions
+enum brotli.EncodeError { InvalidQuality, InvalidWindowLog }
+fn brotli.compress(input: [u8]) -> Vec<u8>
+fn brotli.compress_into(input: [u8], mut out: Vec<u8>) -> u64
+fn brotli.compress_with(input: [u8], options: EncodeOptions) -> Vec<u8> fails { EncodeError }
+fn brotli.compress_with_into(input: [u8], options: EncodeOptions, mut out: Vec<u8>) -> u64 fails { EncodeError }
 enum brotli.Error { Truncated, InvalidStream, OutputTooLarge, TrailingGarbage }
 struct brotli.Bits { at: u64, buffer: u64, count: u64 }
 fn brotli.Bits.empty() -> Bits
@@ -2111,6 +1985,7 @@ fn bsqlite.cabi.c_bs_last_insert_rowid(db: u64, mut rowid: i64) -> i32
 fn bsqlite.cabi.c_bs_open_v2(path: [u8], flags: u32, mut db: u64, mut err_out: [u8], mut err_len: u64) -> i32
 fn bsqlite.cabi.c_bs_set_clock_ns(db: u64, wall_ns: i64, zone_offset_s: i32) -> i32
 fn bsqlite.cabi.c_bs_set_real_clock(db: u64, enabled: u32) -> i32
+fn bsqlite.cabi.c_bs_set_random_seed(db: u64, seed: [u8]) -> i32
 fn bsqlite.cabi.c_bs_prepare_next(db: u64, sql: [u8], mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32
 fn bsqlite.cabi.c_bs_prepare_next_quiet(db: u64, sql: [u8], expire: u32, mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32
 fn bsqlite.cabi.c_bs_column_fetch(stmt: u64, column: u32, as_text: u32, mut kind: u32, mut out: [u8], mut needed: u64) -> i32
@@ -2144,6 +2019,8 @@ fn bsqlite.Database.is_poisoned(db: Database) -> bool
 fn bsqlite.Database.last_constraint_kind(db: Database) -> Option<ConstraintKind>
 fn bsqlite.Database.set_clock_wall_ns(mut db: Database, wall_ns: i64)
 fn bsqlite.Database.set_zone_offset_s(mut db: Database, offset_s: i64)
+fn bsqlite.Database.set_random_seed(mut db: Database, seed: [u8; 32]) fails { Error }
+fn bsqlite.Database.seed_random(mut db: Database) needs { std.sys.Random } fails { Error }
 fn bsqlite.Database.set_busy_timeout(mut db: Database, timeout: std.time.Duration)
 fn bsqlite.Database.exec(mut db: Database, sql: str) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.exec_params(mut db: Database, sql: str, params: [OwnedVal]) -> i64 needs { std.sys.Fs } fails { Error }
@@ -2161,7 +2038,7 @@ fn bsqlite.Database.query_params(mut db: Database, sql: str, params: [OwnedVal])
 fn bsqlite.Database.query(mut db: Database, sql: str) -> RowSet needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.write_tsv_params(mut db: Database, sql: str, params: [OwnedVal], header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.write_tsv(mut db: Database, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
-enum bsqlite.Error { Io, Truncated, Corrupt, InvalidHeader, Unsupported, Sql { at: u64 }, NotFound, Usage, Ambiguous, IntegerOverflow, ResourceLimit, Full, BrokenPipe, Busy, Constraint, Mismatch, Transaction }
+enum bsqlite.Error { Io, Truncated, Corrupt, InvalidHeader, Unsupported, Sql { at: u64 }, NotFound, Usage, Ambiguous, IntegerOverflow, ResourceLimit, Full, BrokenPipe, Busy, Constraint, Mismatch, Transaction, UnseededRandom }
 enum bsqlite.ConstraintKind { Check, ForeignKey, NotNull, PrimaryKey, Trigger, Unique, RowId, DataType }
 fn bsqlite.error_text(e: Error) -> str
 fn bsqlite.c_bs_abi_version() -> u32
@@ -2207,6 +2084,7 @@ fn bsqlite.internal.read_diagnostic(handle: u64, mut out: [u8], mut needed: u64)
 fn bsqlite.c_bs_open_v2(path: [u8], flags: u32, mut db: u64, mut err_out: [u8], mut err_len: u64) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_set_clock_ns(db: u64, wall_ns: i64, zone_offset_s: i32) -> i32
 fn bsqlite.c_bs_set_real_clock(db: u64, enabled: u32) -> i32
+fn bsqlite.c_bs_set_random_seed(db: u64, seed: [u8]) -> i32
 fn bsqlite.c_bs_prepare_next(db: u64, sql: [u8], mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_prepare_next_quiet(db: u64, sql: [u8], expire: u32, mut stmt: u64, mut tail: u64, mut is_empty: u32) -> i32 needs { std.sys.Fs }
 fn bsqlite.c_bs_column_fetch(stmt: u64, column: u32, as_text: u32, mut kind: u32, mut out: [u8], mut needed: u64) -> i32
@@ -2259,7 +2137,7 @@ fn bsqlite.Database.open_memory_with_key(image: [u8], access: Access, key: std.c
 fn bsqlite.Database.open_memory(image: [u8], access: Access) -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.open_memory_rw_with_key(key: std.crypto.SipKey) -> Database needs { std.sys.Fs } fails { Error }
 fn bsqlite.Database.open_memory_rw() -> Database needs { std.sys.Fs } fails { Error }
-fn bsqlite.acid.main() -> u8
+fn bsqlite.Database.export_bytes(mut db: Database) -> Vec<u8> needs { std.sys.Fs } fails { Error }
 struct bsqlite.Output { destination: Destination = .Tsv, cells: Vec<OwnedVal> = [], returning: Spool = spool_new(), buf: std.bytes.Bytes, scratch: str = "", spill: Option<Spill> = .None, spilled: u64 = 0, sent: u64 = 0, sealed: u64 = 0, last_size: u64 = 0, repeats: Vec<RepeatSpan> = [] }
 struct bsqlite.Spill { reader: i32, writer: i32 }
 fn bsqlite.Output.memory() -> Output
@@ -2343,7 +2221,7 @@ fn bsqlite.PragmaOp.writes(op: PragmaOp) -> bool
 fn bsqlite.internal.parse_pragma(sql: [u8]) fails { Error }
 fn bsqlite.execute_script(path: str, sql: str, header: bool, fd: i32) -> Outcome needs { std.sys.Fs } fails { Error }
 fn bsqlite.execute_script_in(path: str, sql: str, header: bool, fd: i32, scratch: str) -> Outcome needs { std.sys.Fs } fails { Error }
-fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Error }
+fn bsqlite.execute_script_stdio(path: str, sql: str, header: bool, scratch: str) -> Outcome needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random } fails { Error }
 enum bsqlite.StepResult { Row, Done }
 linear struct bsqlite.Statement { .. }
 enum bsqlite.StatementEnd { Closed, Failed(Error), WrongOwner(Statement) }
@@ -2496,9 +2374,9 @@ impl bsqlite.NodeBytes for bsqlite.SlabBytes
 impl bsqlite.NodeBytes for bsqlite.Encoded
 enum bsqlite.Collation { Binary, NoCase, RTrim, Unknown }
 enum bsqlite.Affinity { None, Blob, Text, Integer, Real, Numeric }
-enum bsqlite.Val { Null, Int(i64), Real(f64), Text { off: u32, len: u32 }, LitText { off: u32, len: u32 }, Blob { off: u32, len: u32 }, LitBlob { off: u32, len: u32 }, AggText { off: u32, len: u32 }, JsonText { off: u32, len: u32 }, AggBlob { off: u32, len: u32 } }
+enum bsqlite.Val { Null, Int(i64), Real(f64), Text { off: u32, len: u32 }, LitText { off: u32, len: u32 }, AggText { off: u32, len: u32 }, JsonText { off: u32, len: u32 }, LitJsonText { off: u32, len: u32 }, AggJsonText { off: u32, len: u32 }, Blob { off: u32, len: u32 }, LitBlob { off: u32, len: u32 }, AggBlob { off: u32, len: u32 } }
 struct bsqlite.DmlAttempt { changes: i64 = 0, total_changes: i64 = 0, aborted_total: i64 = 0, last_insert_rowid: i64 = 0 }
-struct bsqlite.SqlState { changes: i64 = 0, total_changes: i64 = 0, last_insert_rowid: i64 = 0, now_ns: i64 = 0, now_set: bool = false, zone_offset_s: i64 = 0, schema: bool = false }
+struct bsqlite.SqlState { changes: i64 = 0, total_changes: i64 = 0, last_insert_rowid: i64 = 0, now_ns: i64 = 0, now_set: bool = false, zone_offset_s: i64 = 0, schema: bool = false, .. }
 fn bsqlite.internal.val_from_serial(payload: [u8], t: u64, off: u64) -> Val fails { Error }
 enum bsqlite.OwnedVal { Null, Int(i64), Real(f64), Text(Vec<u8>), Blob(Vec<u8>) }
 fn bsqlite.OwnedVal.text(s: str) -> OwnedVal
@@ -2855,6 +2733,7 @@ struct color.ColorMatrix { x: [f64; 3], y: [f64; 3], z: [f64; 3] }
 fn color.ColorMatrix.apply(m: ColorMatrix, rgb: Rgb) -> Rgb
 fn color.Primaries.to_xyz(p: Primaries) -> ColorMatrix
 fn color.Primaries.conversion(src: Primaries, dst: Primaries) -> ColorMatrix
+fn color.ColorMatrix.to_linear_srgb(to_xyz: ColorMatrix, white: [f64; 3]) -> Option<ColorMatrix>
 fn color.white_balance(kelvin: f32, tint: f32) -> ColorMatrix
 struct config.ConfigAttrs { key: str = "", env: str = "" }
 trait config.Value
@@ -2950,6 +2829,7 @@ fn blood_core.request_id(probe: Probe) -> ContentDigest
 fn blood_core.cache_key(probe: Probe, move reads: Vec<Read>) -> CacheKey fails { ReadFault }
 fn blood_core.judgment(key: CacheKey) -> ContentDigest fails { ReadFault }
 fn blood_core.facet_digest(packed_output: [u8]) -> ContentDigest
+fn blood_core.Facet.tag(facet: Facet) -> u8
 fn blood_core.ready_digest(facet: Facet, payload: [u8]) -> ContentDigest
 fn blood_core.projection(output: Output) -> Projection
 struct blood_core.DefId { hi: u64, lo: u64 }
@@ -2966,7 +2846,7 @@ fn blood_core.ContentDigest.zero() -> ContentDigest
 fn blood_core.ContentDigest.is_zero(h: ContentDigest) -> bool
 fn blood_core.ContentDigest.append_le(h: ContentDigest, mut out: std.bytes.Bytes)
 fn blood_core.ContentDigest.load_le(raw: [u8], at: u64) -> Option<ContentDigest>
-const blood_core.CACHE_FORMAT: u32 = 37
+const blood_core.CACHE_FORMAT: u32 = 47
 struct blood_core.CacheSpace { toolchain: ContentDigest, format: u32 }
 struct blood_core.DomainDigest { space: CacheSpace, policy: ContentDigest }
 fn blood_core.domain(space: CacheSpace, rules: ContentDigest, target_options: ContentDigest, runtime: ContentDigest) -> DomainDigest
@@ -2979,7 +2859,7 @@ struct blood_core.InputKey { subject: Subject, kind: InputKind, argument: Option
 impl std.Eq for blood_core.InputKey
 enum blood_core.Phase { Expand, Members, Contract, Access, Check, Emit, Behavior, Link, Test, Bake, Instance, Verify, Unit, CountedUnit }
 struct blood_core.Product { subject: Subject, phase: Phase, specialization: Option<ContentDigest> = .None }
-enum blood_core.Facet { Generated, Members, Signature, Effects, Abi, TypedCore, ControlFlowLoan, CheckedUnit, EmbeddedBody, BakedValue, Behavior, Object, LinkInputs, Executable, Verdict, Diagnostics, Calls, Parameters, Failure, StepEdges, Body, DevRow, DevInput, TestCones, Fields, TestManifest }
+enum blood_core.Facet { Generated, Members, Signature, Effects, Abi, TypedCore, ControlFlowLoan, CheckedUnit, BakedValue, Behavior, Object, LinkInputs, Executable, Verdict, Diagnostics, Calls, Parameters, Failure, StepEdges, Body, DevRow, DevInput, TestCones, Fields, TestManifest }
 struct blood_core.OutputKey { provider: Product, facet: Facet }
 enum blood_core.Selector { Input(InputKey), Output(OutputKey) }
 enum blood_core.Presence { Absent, Present(ContentDigest) }
@@ -3038,6 +2918,58 @@ trait blood_core.Catalog
 fn blood_core.Catalog.definitions(store: Self, at: Snapshot) -> Vec<DefEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.assets(store: Self, at: Snapshot) -> Vec<AssetEntry> from {} fails { SourceFault }
 fn blood_core.Catalog.blob(store: Self, id: ContentDigest) -> [u8] from { store } fails { SourceFault }
+linear struct crypto.aes_gcm.Key { .. }
+impl std.Show for crypto.aes_gcm.Key
+fn crypto.aes_gcm.Key.from_bytes(bytes: [u8]) -> Key fails { crypto.Error }
+fn crypto.aes_gcm.Key.seal_into(k: Key, nonce: Nonce, aad: [u8], plain: [u8], mut out: Vec<u8>,) needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.aes_gcm.Key.seal(k: Key, nonce: Nonce, aad: [u8], plain: [u8],) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.aes_gcm.Key.open_into(k: Key, nonce: Nonce, aad: [u8], sealed: [u8], mut out: Vec<u8>,) needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.aes_gcm.Key.open(k: Key, nonce: Nonce, aad: [u8], sealed: [u8],) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.aes_gcm.Key.wipe(move k: Key)
+struct crypto.aes_gcm.Nonce { .. }
+fn crypto.aes_gcm.Nonce.new(bytes: [u8; 12]) -> Nonce
+fn crypto.aes_gcm.Nonce.from_bytes(bytes: [u8]) -> Nonce fails { crypto.Error }
+fn crypto.aes_gcm.Nonce.to_bytes(nonce: Nonce) -> [u8; 12]
+enum crypto.argon2.Variant { Argon2d, Argon2i, Argon2id }
+struct crypto.argon2.Params { mem_kib: u32 = 65_536, iterations: u32 = 3, parallelism: u32 = 4, variant: Variant = Variant.Argon2id }
+fn crypto.argon2.hash_into(password: [u8], salt: [u8], params: Params, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.argon2.hash(password: [u8], salt: [u8], params: Params = Params {}, out_len: u64 = 32,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+layer crypto.awslc.Live: crypto.Crypto needs { Sys }
+shareable extern service crypto.awslc.Sys
+linear struct crypto.ed25519.SecretKey { .. }
+impl std.Show for crypto.ed25519.SecretKey
+fn crypto.ed25519.SecretKey.new(seed: [u8; 32]) -> SecretKey
+fn crypto.ed25519.SecretKey.from_bytes(bytes: [u8]) -> SecretKey fails { crypto.Error }
+fn crypto.ed25519.SecretKey.public_key(sk: SecretKey) -> PublicKey needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.ed25519.SecretKey.sign(sk: SecretKey, message: [u8]) -> Signature needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.ed25519.SecretKey.wipe(move sk: SecretKey)
+struct crypto.ed25519.PublicKey { .. }
+fn crypto.ed25519.PublicKey.new(bytes: [u8; 32]) -> PublicKey
+fn crypto.ed25519.PublicKey.from_bytes(bytes: [u8]) -> PublicKey fails { crypto.Error }
+fn crypto.ed25519.PublicKey.to_bytes(pk: PublicKey) -> [u8; 32]
+fn crypto.ed25519.PublicKey.verify(pk: PublicKey, message: [u8], signature: Signature,) -> bool needs { crypto.Crypto }
+struct crypto.ed25519.Signature { .. }
+fn crypto.ed25519.Signature.new(bytes: [u8; 64]) -> Signature
+fn crypto.ed25519.Signature.from_bytes(bytes: [u8]) -> Signature fails { crypto.Error }
+fn crypto.ed25519.Signature.to_bytes(signature: Signature) -> [u8; 64]
+fn crypto.hmac.sha256(key: [u8], data: [u8]) -> [u8; 32] needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.hmac.sha384(key: [u8], data: [u8]) -> [u8; 48] needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.hmac.sha512(key: [u8], data: [u8]) -> [u8; 64] needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.pbkdf2.sha256_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) needs { crypto.Crypto } fails { crypto.Error }
+fn crypto.pbkdf2.sha256(password: [u8], salt: [u8], iterations: u32, out_len: u64,) -> Vec<u8> needs { crypto.Crypto } fails { crypto.Error }
+enum crypto.Error { AuthFailed, InputTooLong, InvalidKeyLength, InvalidNonceLength, InvalidSignatureLength, InvalidOutputLength, InvalidParams, Unsupported, Backend }
+shareable service crypto.Crypto
+fn crypto.Crypto.hmac_sha256(key: [u8], data: [u8]) -> [u8; 32] fails { Error }
+fn crypto.Crypto.hmac_sha384(key: [u8], data: [u8]) -> [u8; 48] fails { Error }
+fn crypto.Crypto.hmac_sha512(key: [u8], data: [u8]) -> [u8; 64] fails { Error }
+fn crypto.Crypto.pbkdf2_sha256_into(password: [u8], salt: [u8], iterations: u32, mut out: [u8],) fails { Error }
+fn crypto.Crypto.argon2_hash_into(password: [u8], salt: [u8], params: crypto.argon2.Params, mut out: [u8],) fails { Error }
+fn crypto.Crypto.ed25519_public_key(seed: [u8]) -> [u8; 32] fails { Error }
+fn crypto.Crypto.ed25519_sign(seed: [u8], message: [u8]) -> [u8; 64] fails { Error }
+fn crypto.Crypto.ed25519_verify(public_key: [u8; 32], message: [u8], signature: [u8; 64]) -> bool
+fn crypto.Crypto.aes_gcm_seal_into(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: Vec<u8>,) fails { Error }
+fn crypto.Crypto.aes_gcm_open_into(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: Vec<u8>,) fails { Error }
+layer crypto.Unaudited: Crypto
 impl csv.Checkpoints for csv.NoopSink
 impl csv.Checkpoints for Vec<u64>
 fn csv.index_rows_prefix(data: [u8], start_at: u64, start_line: u64, o: Options, eof: bool, stride: u64, row_base: u64, abs_base: u64, mut offsets: Vec<u64>,) -> CountResult fails { Error }
@@ -3561,6 +3493,11 @@ fn gguf.get_bool(buf: [u8], key: str) -> Option<bool>
 fn gguf.get_str_span(buf: [u8], key: str) -> Option<Span>
 fn gguf.get_str(buf: [u8], key: str) -> Option<str>
 fn gguf.get_array_info(buf: [u8], key: str) -> Option<ArrayInfo>
+struct git.config.Section { from: u64, to: u64, has_subsection: bool }
+enum git.config.Item { Section(Section) BareKey { from: u64, to: u64 } Key { from: u64, to: u64 } }
+fn git.config.next_item(data: [u8], mut at: u64) -> Option<Item> fails { std.Malformed }
+fn git.config.scan_value_into(data: [u8], mut at: u64, mut out: Vec<u8>) fails { std.Malformed }
+fn git.config.skip_value(data: [u8], mut at: u64) fails { std.Malformed }
 enum git.diff.DeltaKind { Added Deleted Modified TypeChanged }
 struct git.diff.FileDiff { path: str, kind: DeltaKind, old_mode: u32, new_mode: u32, old_oid: Option<git.Oid>, new_oid: Option<git.Oid> }
 struct git.diff.TreeDiffOptions { prefix: str = "" }
@@ -3572,9 +3509,12 @@ fn git.diff.format_octal_mode(mode: u32) -> str
 fn git.diff.diff_trees(mut store: git.object.Store, old_tree: Option<git.Oid>, new_tree: Option<git.Oid>, options: TreeDiffOptions,) -> Vec<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 fn git.diff.diff_tree_to_index(mut store: git.object.Store, tree: Option<git.Oid>, ix: git.index.Index, options: TreeDiffOptions,) -> Vec<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 fn git.diff.check_worktree_entry_at(abs_path: str, ix: git.index.Index, idx: u64, index_mtime_s: i64,) -> Option<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
-fn git.internal.check_worktree_entry_at(abs_path: str, ix: git.index.Index, idx: u64, index_mtime_s: i64, file_mode: git.internal.FileMode,) -> Option<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+fn git.internal.check_worktree_entry_at(abs_path: str, ix: git.index.Index, idx: u64, index_mtime_s: i64, mut check: git.internal.WorktreeCheck,) -> Option<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 fn git.diff.check_worktree_entry(repo: git.Repo, ix: git.index.Index, idx: u64, index_mtime_s: i64,) -> Option<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 fn git.diff.diff_index_to_worktree(repo: git.Repo, ix: git.index.Index, options: TreeDiffOptions,) -> Vec<FileDiff> needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+struct git.internal.WorktreeCheck { .. }
+fn git.internal.WorktreeCheck.new(repo: git.Repo, file_mode: git.internal.FileMode, move store: Option<git.object.Store>,) -> git.internal.WorktreeCheck
+fn git.internal.WorktreeCheck.standalone() -> git.internal.WorktreeCheck
 const git.index.MIN_VERSION: u32 = 2
 const git.index.MAX_VERSION: u32 = 4
 const git.index.MAX_PATH: u64 = 4096
@@ -3616,6 +3556,7 @@ fn git.index.Index.path_slab(ix: Index) -> [u8]
 fn git.index.Index.entry(ix: Index, i: u64) -> Option<Entry>
 fn git.index.Index.entry_oid(ix: Index, i: u64) -> Option<git.Oid>
 fn git.index.Index.entry_mtime_ns(ix: Index, i: u64) -> Option<u32>
+fn git.internal.index_stat_matches(ix: Index, i: u64, st: std.sys.Stat) -> bool
 fn git.index.Index.find(ix: Index, path: [u8]) -> Option<u64>
 fn git.index.Index.has_dir_prefix(ix: Index, dir: [u8]) -> bool
 struct git.index.Listed { .. }
@@ -3699,7 +3640,6 @@ fn git.Oid.matches_prefix(id: Oid, hex_prefix: [u8]) -> bool
 fn git.Oid.hash_object(fmt: ObjectFormat, kind: ObjectKind, payload: [u8]) -> Oid
 const git.pack.DEFAULT_MAX_OBJECT_BYTES: u64 = 67_108_864u64
 const git.pack.DEFAULT_MAX_DELTA_DEPTH: u64 = 64u64
-struct git.pack.RawObject { kind: git.ObjectKind, data: Vec<u8> }
 struct git.pack.Index { format: git.ObjectFormat, count: u32, .. }
 fn git.pack.parse_idx(fmt: git.ObjectFormat, bytes: [u8]) -> Index fails { git.Error }
 fn git.pack.parse_idx_options(fmt: git.ObjectFormat, bytes: [u8], verify_checksum: bool) -> Index fails { git.Error }
@@ -3717,7 +3657,7 @@ fn git.pack.Set.append_dir(mut ps: Set, packs_dir: str) needs { std.sys.Fs } fai
 fn git.pack.Set.pack_count(ps: Set) -> u64
 fn git.pack.Set.locate(ps: Set, oid: git.Oid) -> Option<(u64, u64)>
 fn git.pack.Set.find_prefix(ps: Set, hex_prefix: [u8], limit: u64, mut out: Vec<git.Oid>)
-fn git.pack.Set.read(mut ps: Set, oid: git.Oid) -> RawObject needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
+fn git.pack.Set.read(mut ps: Set, oid: git.Oid) -> git.object.Object needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 fn git.pack.Set.read_header(mut ps: Set, oid: git.Oid) -> (git.ObjectKind, u64) needs { std.sys.Fs } fails { git.Error, std.sys.IoError }
 enum git.refs.RefTarget { Direct { oid: git.Oid } Symbolic { target: str } }
 struct git.refs.Ref { name: str, target: RefTarget, peeled: Option<git.Oid> = .None }
@@ -4293,28 +4233,28 @@ fn grpc.ChannelConfig.with_envelope_limits(move c: ChannelConfig, limits: Envelo
 fn grpc.ChannelConfig.with_queue_limits(move c: ChannelConfig, max_messages: u64, max_bytes: u64) -> ChannelConfig
 struct grpc.Channel { .. }
 fn grpc.Channel.max_recv_bytes(ch: Channel) -> u64
-fn grpc.Channel.open(move config: ChannelConfig) -> Channel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup } fails { Status }
-fn grpc.Channel.close(move ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Channel.open(move config: ChannelConfig) -> Channel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, http.HostLookup, tls.Tls } fails { Status }
+fn grpc.Channel.close(move ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Channel.failure(ch: Channel) -> Option<Status>
-fn grpc.Channel.open_call(mut ch: Channel, path: str, move options: CallOptions, request: RequestState) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.send(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.send_last(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.half_close(mut ch: Channel, sender: CallSender) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.recv(mut ch: Channel, receiver: CallReceiver) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.cancel(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn grpc.Channel.release(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Channel.open_call(mut ch: Channel, path: str, move options: CallOptions, request: RequestState) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.send(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.send_last(mut ch: Channel, sender: CallSender, payload: [u8]) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.half_close(mut ch: Channel, sender: CallSender) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.recv(mut ch: Channel, receiver: CallReceiver) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.cancel(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn grpc.Channel.release(mut ch: Channel, receiver: CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Channel.headers(ch: Channel, receiver: CallReceiver) -> Option<Metadata>
 fn grpc.Channel.trailers(ch: Channel, receiver: CallReceiver) -> Metadata
-fn grpc.Channel.unary(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> UnaryReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.server_stream(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> CallReceiver needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.client_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Channel.bidi_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-enum grpc.Compression { Identity, Gzip }
-enum grpc.AcceptedEncodings { IdentityOnly, IdentityOrGzip }
+fn grpc.Channel.unary(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> UnaryReply needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.server_stream(mut ch: Channel, path: str, request: [u8], move opts: CallOptions) -> CallReceiver needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.client_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Channel.bidi_stream(mut ch: Channel, path: str, move opts: CallOptions) -> (CallSender, CallReceiver) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+enum grpc.Compression { Identity, Gzip, Deflate, Zstd }
+struct grpc.AcceptedEncodings { gzip: bool = false, deflate: bool = false, zstd: bool = false }
 fn grpc.Compression.wire_name(c: Compression) -> str
 fn grpc.Compression.from_wire(raw: [u8]) -> Option<Compression>
 fn grpc.accept_encoding_wire() -> str
-fn grpc.peer_accepts_gzip(fields: Vec<http.H2Field>) -> bool
+fn grpc.accepted_encodings(fields: [http.H2Field]) -> AcceptedEncodings
 fn grpc.negotiate_accepts(preferred: Compression, accepted: AcceptedEncodings) -> Compression
 fn grpc.negotiate_compression(preferred: Compression, peer_fields: Vec<http.H2Field>) -> Compression
 fn grpc.parse_encoding(fields: Vec<http.H2Field>) -> Compression fails { Status }
@@ -4333,20 +4273,20 @@ fn grpc.ReceiverMismatch.call(e: ReceiverMismatch) -> CallReceiver
 fn grpc.ReceiverMismatch.limit(e: ReceiverMismatch) -> TakeLimit
 fn grpc.Receiver.new<T, D>(call: CallReceiver, move decoder: D) -> Receiver<T, D>
 fn grpc.Receiver.recover<T, D>(e: ReceiverMismatch, move decoder: D) -> Receiver<T, D>
-fn grpc.Receiver.server_stream<T, D: Decoder<T>>(mut ch: Channel, path: str, request: [u8], move opts: CallOptions, move decoder: D,) -> Receiver<T, D> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Receiver.close<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn grpc.Receiver.close_checked<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.Receiver.server_stream<T, D: Decoder<T>>(mut ch: Channel, path: str, request: [u8], move opts: CallOptions, move decoder: D,) -> Receiver<T, D> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Receiver.close<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn grpc.Receiver.close_checked<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
 fn grpc.Receiver.stream_id<T, D>(r: Receiver<T, D>) -> u32
 fn grpc.Receiver.limit<T, D>(r: Receiver<T, D>) -> TakeLimit
 fn grpc.Receiver.headers<T, D>(r: Receiver<T, D>, ch: Channel) -> Option<Metadata>
 fn grpc.Receiver.trailers<T, D>(r: Receiver<T, D>, ch: Channel) -> Metadata
-fn grpc.Receiver.cancel<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.Receiver.cancel<T, D>(mut r: Receiver<T, D>, mut ch: Channel) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn grpc.Receiver.take<T, D>(move r: Receiver<T, D>, n: u64) -> Receiver<T, D>
-fn grpc.Receiver.recv<T, D: Decoder<T>>(mut r: Receiver<T, D>, mut ch: Channel) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: T -> bool fails E, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.fold<T, D: Decoder<T>, Acc>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: (move Acc, move T) -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
-fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: T -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.recv<T, D: Decoder<T>>(mut r: Receiver<T, D>, mut ch: Channel) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.Receiver.for_each<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.for_each_if<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, keep: T -> bool fails E, f: T -> () fails E,) -> () needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.fold<T: std.Storable, D: Decoder<T>, Acc: std.Storable>(move r: Receiver<T, D>, mut ch: Channel, move init: Acc, f: (move Acc, move T) -> Acc fails E,) -> Acc needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
+fn grpc.Receiver.find<T, D: Decoder<T>>(move r: Receiver<T, D>, mut ch: Channel, pred: T -> bool fails E,) -> Option<T> from {} needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status, E, ReceiverMismatch }
 struct grpc.EnvelopeLimits { max_recv_message_bytes: u64 = 4_194_304, max_send_message_bytes: u64 = 4_194_304 }
 fn grpc.EnvelopeLimits.default() -> EnvelopeLimits
 fn grpc.frame_message(payload: [u8], encoding: Compression, limits: EnvelopeLimits) -> Vec<u8> fails { Status }
@@ -4383,8 +4323,6 @@ fn grpc.format_timeout_wire(ns: u64) -> str
 fn grpc.parse_timeout_wire(raw: str) -> Option<u64>
 const grpc.CONTENT_TYPE_GRPC: str = "application/grpc"
 const grpc.CONTENT_TYPE_PROTO: str = "application/grpc+proto"
-enum grpc.ContentType { Grpc, GrpcProto, Unsupported }
-fn grpc.ContentType.is_grpc(c: ContentType) -> bool
 fn grpc.request_headers(method_path: str, scheme: str, authority: str, move options: CallOptions, now_unix_ns: u64) -> Vec<http.H2Field> fails { Status }
 fn grpc.response_headers(encoding: Compression, move metadata: Metadata) -> Vec<http.H2Field>
 fn grpc.response_trailers(status: Status, move metadata: Metadata) -> Vec<http.H2Field>
@@ -4393,18 +4331,18 @@ struct grpc.Trailers { status: Option<Status>, metadata: Metadata }
 fn grpc.parse_trailers(fields: Vec<http.H2Field>) -> Trailers fails { Status }
 fn grpc.Trailers.status_or_fallback(t: Trailers, http_status: u16) -> Status
 fn grpc.Trailers.require_status(t: Trailers, http_status: u16) -> Status fails { Status }
-struct grpc.ResponseHead { http_status: u16, content_type: ContentType, encoding: Compression, metadata: Metadata }
+struct grpc.ResponseHead { http_status: u16, content_type: http.h2.GrpcContentType, encoding: Compression, metadata: Metadata }
 fn grpc.parse_response_headers(fields: Vec<http.H2Field>) -> ResponseHead fails { Status }
 fn grpc.ResponseHead.finish(head: ResponseHead, trailers: Trailers) -> Status fails { Status }
-struct grpc.TrailersOnly { http_status: u16, content_type: ContentType, trailers: Trailers }
+struct grpc.TrailersOnly { http_status: u16, content_type: http.h2.GrpcContentType, trailers: Trailers }
 fn grpc.parse_trailers_only(fields: Vec<http.H2Field>) -> TrailersOnly fails { Status }
 fn grpc.TrailersOnly.finish(t: TrailersOnly) -> Status fails { Status }
-struct grpc.RequestHead { path: str, content_type: ContentType, encoding: Compression, timeout_ns: Option<u64>, accepts_gzip: bool, metadata: Metadata }
+struct grpc.RequestHead { path: str, content_type: http.h2.GrpcContentType, encoding: Compression, timeout_ns: Option<u64>, accepted_encodings: AcceptedEncodings, metadata: Metadata }
 fn grpc.parse_request_headers(fields: Vec<http.H2Field>) -> RequestHead fails { Status }
 trait grpc.FastUnaryHandler
 fn grpc.FastUnaryHandler.handle_unary_into(mut h: Self, path: str, payload: [u8], mut out: std.bytes.Bytes) -> Option<Status>
-fn grpc.serve_reactor<H: ServerHandler>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
-fn grpc.serve_unary_reactor<H: FastUnaryHandler>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+fn grpc.serve_reactor<H: ServerHandler + std.Storable>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+fn grpc.serve_unary_reactor<H: FastUnaryHandler + std.Storable>(addr: u32, port: u16, workers: u64, make_handler: u64 -> H from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ReactorSlot<H>
 enum grpc.ServerAction { InitialMetadata { metadata: Metadata } Message { payload: Vec<u8> } Trailers { status: Status, metadata: Metadata } }
 enum grpc.CancelCause { Reset { code: u32 } DeadlineExceeded ConnectionClosed ProtocolError }
@@ -4418,9 +4356,9 @@ fn grpc.ServerCall.is_trailing_metadata_empty(c: ServerCall) -> bool
 fn grpc.ServerCall.trailing_metadata(c: ServerCall) -> Metadata
 fn grpc.ServerCall.metadata(c: ServerCall) -> Metadata
 fn grpc.ServerCall.encoding(c: ServerCall) -> Compression
-fn grpc.ServerCall.negotiate_response_encoding(mut c: ServerCall, accepted: AcceptedEncodings)
-fn grpc.ServerCall.peer_accepts_gzip(c: ServerCall) -> bool
-fn grpc.ServerCall.enable_gzip_response(mut c: ServerCall) -> bool
+fn grpc.ServerCall.negotiate_response_encoding(mut c: ServerCall, preferred: Compression, accepted: AcceptedEncodings,)
+fn grpc.ServerCall.accepted_encodings(c: ServerCall) -> AcceptedEncodings
+fn grpc.ServerCall.enable_response_encoding(mut c: ServerCall, encoding: Compression) -> bool
 fn grpc.ServerCall.response_encoding(c: ServerCall) -> Compression
 fn grpc.ServerCall.deadline_ns(c: ServerCall) -> Option<u64>
 fn grpc.ServerCall.is_closed(c: ServerCall) -> bool
@@ -4446,10 +4384,10 @@ struct grpc.ServerConnection<H: ServerHandler> { .. }
 fn grpc.ServerConnection.new<H: ServerHandler>(move socket: http.H2Socket, move handler: H) -> ServerConnection<H>
 fn grpc.ServerConnection.new_with_limits<H: ServerHandler>(move socket: http.H2Socket, move handler: H, limits: EnvelopeLimits,) -> ServerConnection<H>
 fn grpc.ServerConnection.is_closed<H: ServerHandler>(c: ServerConnection<H>) -> bool
-fn grpc.ServerConnection.close<H: ServerHandler>(move c: ServerConnection<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.ServerConnection.close<H: ServerHandler>(move c: ServerConnection<H>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 impl<H: ServerHandler> grpc.ServerResponseSink for grpc.ServerConnection<H>
 fn grpc.ServerConnection.apply_call_actions<H: ServerHandler>(mut c: ServerConnection<H>, mut call: ServerCall)
-fn grpc.ServerConnection.poll<H: ServerHandler>(mut c: ServerConnection<H>, wait_until: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn grpc.ServerConnection.poll<H: ServerHandler>(mut c: ServerConnection<H>, wait_until: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 enum grpc.Code { Ok, Cancelled, Unknown, InvalidArgument, DeadlineExceeded, NotFound, AlreadyExists, PermissionDenied, ResourceExhausted, FailedPrecondition, Aborted, OutOfRange, Unimplemented, Internal, Unavailable, DataLoss, Unauthenticated }
 const grpc.CODE_COUNT: u64 = 17
 fn grpc.Code.to_u8(code: Code) -> u8
@@ -4486,6 +4424,26 @@ fn grpc.Code.from_h2_reset(reset_code: u32) -> Code
 fn grpc.Status.h2_reset(reset_code: u32) -> Status
 fn grpc.encode_status_message(message: str) -> str
 fn grpc.decode_status_message(raw: [u8]) -> str
+const grpc.MAX_STATUS_DETAILS_BYTES: u64 = 65_536
+const grpc.ERROR_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.ErrorInfo"
+const grpc.RETRY_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.RetryInfo"
+const grpc.BAD_REQUEST_TYPE_URL: str = "type.googleapis.com/google.rpc.BadRequest"
+const grpc.DEBUG_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.DebugInfo"
+const grpc.QUOTA_FAILURE_TYPE_URL: str = "type.googleapis.com/google.rpc.QuotaFailure"
+const grpc.PRECONDITION_FAILURE_TYPE_URL: str = "type.googleapis.com/google.rpc.PreconditionFailure"
+const grpc.RESOURCE_INFO_TYPE_URL: str = "type.googleapis.com/google.rpc.ResourceInfo"
+const grpc.HELP_TYPE_URL: str = "type.googleapis.com/google.rpc.Help"
+const grpc.LOCALIZED_MESSAGE_TYPE_URL: str = "type.googleapis.com/google.rpc.LocalizedMessage"
+struct grpc.Status.Detail { type_url: str = "", value: Vec<u8> = [] }
+struct grpc.Status.Details { code: i32 = 0, message: str = "", details: Vec<Status.Detail> = [] }
+fn grpc.Status.Detail.write(detail: Status.Detail, mut w: proto.Writer)
+fn grpc.Status.Detail.encode(detail: Status.Detail) -> Vec<u8>
+fn grpc.Status.Detail.decode(data: [u8], options: proto.Options = proto.Options { max_message_bytes: MAX_STATUS_DETAILS_BYTES, max_fields: MAX_STATUS_DETAILS_BYTES, max_unknown_bytes: 0, discard_unknown: true, },) -> Status.Detail fails { proto.Error }
+fn grpc.Status.Details.write(details: Status.Details, mut w: proto.Writer)
+fn grpc.Status.Details.encode(details: Status.Details) -> Vec<u8>
+fn grpc.Status.Details.decode(data: [u8], options: proto.Options = proto.Options { max_message_bytes: MAX_STATUS_DETAILS_BYTES, max_fields: MAX_STATUS_DETAILS_BYTES, max_unknown_bytes: 0, discard_unknown: true, },) -> Status.Details fails { proto.Error }
+fn grpc.Status.with_details(move status: Status, details: Status.Details) -> Status fails { Status }
+fn grpc.Status.details(status: Status) -> Option<Status.Details>
 struct grpc.CallSender { .. }
 struct grpc.CallReceiver { .. }
 fn grpc.CallSender.stream_id(s: CallSender) -> u32
@@ -4493,7 +4451,7 @@ fn grpc.CallReceiver.stream_id(r: CallReceiver) -> u32
 struct grpc.UnaryReply { payload: Vec<u8>, headers: Metadata, trailers: Metadata }
 enum grpc.CallPhase { Open, Finished, Cancelled }
 enum grpc.RequestState { Open, HalfClosed }
-struct grpc.CallState { id: u32, deadline: u64, send_open: bool, request_end_sent: bool, phase: CallPhase, wire_reset_sent: bool = false, have_headers: bool, http_status: u16, content_type: ContentType = .Unsupported, response_encoding: Compression = .Identity, headers: Metadata, trailers: Metadata, status: Option<Status> = .None, deframer: Deframer, max_messages: u64, max_bytes: u64, limits: EnvelopeLimits, request_encoding: Compression, .. }
+struct grpc.CallState { id: u32, deadline: u64, send_open: bool, request_end_sent: bool, phase: CallPhase, wire_reset_sent: bool = false, have_headers: bool, http_status: u16, content_type: http.h2.GrpcContentType = .Unsupported, response_encoding: Compression = .Identity, headers: Metadata, trailers: Metadata, status: Option<Status> = .None, deframer: Deframer, max_messages: u64, max_bytes: u64, limits: EnvelopeLimits, request_encoding: Compression, .. }
 fn grpc.CallState.new(id: u32, deadline: u64, request_encoding: Compression, limits: EnvelopeLimits, max_messages: u64, max_bytes: u64) -> CallState
 fn grpc.CallState.stream_id(c: CallState) -> u32
 fn grpc.CallState.deadline(c: CallState) -> u64
@@ -4518,9 +4476,9 @@ fn grpc.CallState.headers(c: CallState) -> Option<Metadata>
 fn grpc.CallState.trailers(c: CallState) -> Metadata
 fn grpc.UnaryReply.headers_copy(reply: UnaryReply) -> Metadata
 struct grpc.TypedUnary<T> { value: T, headers: Metadata, trailers: Metadata }
-fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
-fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Status }
+fn grpc.internal.typed_unary<Resp>(mut ch: Channel, path: str, payload: [u8], move opts: CallOptions, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.internal.typed_recv<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> Option<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
+fn grpc.internal.typed_recv_one<Resp>(mut ch: Channel, rx: CallReceiver, decode: ([u8], u64) -> Result<Resp, Status> from {},) -> TypedUnary<Resp> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Status }
 const grpc.SERVER_SINK_DEFAULT_MAX_MESSAGES: u64 = 64
 struct grpc.ServerContext { .. }
 fn grpc.internal.server_context_from_call(c: ServerCall) -> ServerContext
@@ -4545,6 +4503,24 @@ fn grpc.internal.typed_server_complete(mut call: ServerCall, move ctx: ServerCon
 fn grpc.internal.typed_server_step(mut call: ServerCall, move ctx: ServerContext, move payloads: Vec<Vec<u8>>, move outcome: Result<(), Status>,) -> bool fails { Status }
 fn grpc.internal.typed_server_complete_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> () fails { Status }
 fn grpc.internal.typed_server_step_sink<T>(mut call: ServerCall, move ctx: ServerContext, move sink: ServerSink<T>, encode: T -> Vec<u8> from {}, move outcome: Result<(), Status>,) -> bool fails { Status }
+const grpc.CONTENT_TYPE_WEB: str = "application/grpc-web"
+const grpc.CONTENT_TYPE_WEB_PROTO: str = "application/grpc-web+proto"
+const grpc.CONTENT_TYPE_WEB_TEXT: str = "application/grpc-web-text"
+const grpc.CONTENT_TYPE_WEB_TEXT_PROTO: str = "application/grpc-web-text+proto"
+const grpc.WEB_FRAME_DATA: u8 = 0x00
+const grpc.WEB_FRAME_COMPRESSED_DATA: u8 = 0x01
+const grpc.WEB_FRAME_TRAILERS: u8 = 0x80
+const grpc.WEB_FRAME_COMPRESSED_TRAILERS: u8 = 0x81
+enum grpc.WebMode { Binary, Text }
+enum grpc.WebFrame.Kind { Data, CompressedData, Trailers, CompressedTrailers }
+struct grpc.WebFrame { kind: WebFrame.Kind, payload: Vec<u8> }
+fn grpc.parse_web_content_type(content_type: str) -> Option<WebMode>
+fn grpc.encode_web_data(payload: [u8]) -> Vec<u8> fails { Status }
+fn grpc.encode_web_trailers(status: Status, move metadata: Metadata) -> Vec<u8> fails { Status }
+fn grpc.decode_web_frames(bytes: [u8], max_frame_bytes: Option<u64>, max_frames: u64,) -> Vec<WebFrame> fails { Status }
+fn grpc.parse_web_trailers(payload: [u8]) -> Trailers fails { Status }
+fn grpc.encode_web_text(bytes: [u8]) -> str
+fn grpc.decode_web_text(text: [u8]) -> Vec<u8> fails { Status }
 struct html.Attr { .. }
 fn html.attr(name: str, value: str) -> Attr
 fn html.attr_strict(name: str, value: str) -> Attr fails { Error }
@@ -5130,7 +5106,7 @@ trait http.TickHook
 fn http.TickHook.on_tick(mut h: Self, now_ms: u64) -> TickAction
 struct http.NoTick {}
 impl http.TickHook for http.NoTick
-fn http.serve_sharded_until<H: Handler + ?Discard>(listeners: [std.os.BorrowedFd], stop: std.sync.Atomic<bool>, idle_poll_ms: u64, make_handler: u64 -> H from {}, close_handler: (move H) -> () from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
+fn http.serve_sharded_until<H: Handler + std.Storable + ?Discard>(listeners: [std.os.BorrowedFd], stop: std.sync.Atomic<bool>, idle_poll_ms: u64, make_handler: u64 -> H from {}, close_handler: (move H) -> () from {},) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
 struct http.SignalCycle { sig_fd: Option<std.os.BorrowedFd>, eff_tick: Option<u64>, next_tick_ms: u64, drain_ms: u64, date: DateCache }
 fn http.SignalCycle.open(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions) -> (SignalCycle, Reactor, SocketTransport) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError }
 fn http.SignalCycle.close(c: SignalCycle, mut r: Reactor) needs { std.sys.Poll }
@@ -5269,10 +5245,12 @@ enum http.InvalidHeader { EmptyName, BadNameByte { name: str, at: u64, byte: u8 
 impl http.Status for http.InvalidHeader
 struct http.ClientHeader { name: str, value: Vec<u8> }
 struct http.ClientHeaders { .. }
+impl std.Eq for http.ClientHeaders
 fn http.validate_header_name(name: str) fails { InvalidHeader }
 fn http.validate_header_value(name: str, value: [u8]) fails { InvalidHeader }
 fn http.is_valid_header_bytes(name: str, value: [u8]) -> bool
 fn http.is_valid_header(name: str, value: str) -> bool
+fn http.is_valid_request_header(name: str, value: str) -> bool
 fn http.ClientHeaders.new() -> ClientHeaders
 fn http.ClientHeaders.len(h: ClientHeaders) -> u64
 fn http.ClientHeaders.is_empty(h: ClientHeaders) -> bool
@@ -5299,8 +5277,8 @@ fn http.ClientFetchConfig.with_allow_http(config: ClientFetchConfig, allow_http:
 service http.ClientFetchCtrl
 fn http.ClientFetchCtrl.open_body_count() -> u64
 fn http.ClientFetchCtrl.issuer_id() -> u64
-layer http.ClientFetch(config: ClientFetchConfig): Client, ClientFetchCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
-layer http.Client.Live: Client needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+layer http.ClientFetch(config: ClientFetchConfig): Client, ClientFetchCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
+layer http.Client.Live: Client needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls }
 bundle http.Client.Host = { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Live }
 struct http.RedirectConfig { max_redirects: u32 = 10u32, strip_sensitive_cross_origin: bool = true, allow_https_downgrade: bool = false }
 fn http.execute_with_redirects(req: ClientRequest, config: RedirectConfig,) -> ClientResponse needs { http.Client } fails { ClientError }
@@ -5349,6 +5327,7 @@ fn http.is_idempotent_method(m: Method) -> bool
 fn http.is_retryable_status(status: u16) -> bool
 fn http.is_retryable_error(err: ClientError) -> bool
 fn http.parse_retry_after_secs(raw: str) -> Option<u64>
+fn http.parse_retry_after_ns(raw: str) -> Option<u64> needs { std.sys.Clock }
 fn http.execute_with_retry(req: ClientRequest, move config: RetryConfig,) -> ClientResponse needs { http.Client, std.sys.Clock } fails { ClientError }
 struct http.RetryPolicy { max_attempts: u32 = 3, base_delay_ms: u64 = 200, max_delay_ms: u64 = 5_000 }
 fn http.RetryPolicy.default() -> RetryPolicy
@@ -5469,19 +5448,19 @@ enum http.WsConnError { Protocol(WsError), Transport(FetchError) }
 impl std.Show for http.WsConnError
 fn http.ws_parse_url(url: str) -> http.Url fails { WsError }
 struct http.WsConn { .. }
-fn http.WsConn.from_socket(move sock: Socket, move client: WsClient, deadline: u64) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.connect_with_roots(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig, roots: tls.TrustStore,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup } fails { WsConnError }
-fn http.WsConn.connect(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, HostLookup } fails { WsConnError }
+fn http.WsConn.from_socket(move sock: Socket, move client: WsClient, deadline: u64) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.connect_with_roots(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig, roots: tls.TrustStore,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup, tls.Tls } fails { WsConnError }
+fn http.WsConn.connect(url: str, extra_headers: [(str, str)], protocol: Option<str>, config: WsDialConfig,) -> WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, HostLookup, tls.Tls } fails { WsConnError }
 fn http.WsConn.protocol_cloned(c: WsConn) -> Option<str>
 fn http.WsConn.phase(c: WsConn) -> WsPhase
 fn http.WsConn.is_tls(c: WsConn) -> bool
-fn http.WsConn.next_event(mut c: WsConn, deadline: u64) -> Option<WsEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_text(mut c: WsConn, text: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_binary(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_ping(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.send_pong(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { WsConnError }
-fn http.WsConn.close(move c: WsConn, close: WsClose, timeout_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.WsConn.abort(move c: WsConn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.WsConn.next_event(mut c: WsConn, deadline: u64) -> Option<WsEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_text(mut c: WsConn, text: str, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_binary(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_ping(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.send_pong(mut c: WsConn, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { WsConnError }
+fn http.WsConn.close(move c: WsConn, close: WsClose, timeout_ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.WsConn.abort(move c: WsConn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn http.parse_date_at(s: str, now: std.time.Timestamp) -> Option<std.time.Timestamp>
 fn http.parse_date(s: str) -> Option<std.time.Timestamp>
 fn http.write_sse_event(mut out: std.bytes.Bytes, event: Option<str>, id: Option<str>, data: str, retry_ms: Option<u64>,)
@@ -5510,6 +5489,35 @@ fn http.ChunkedDecoder.feed_bounded_line(mut d: ChunkedDecoder, src: [u8], mut o
 fn http.ChunkedDecoder.feed(mut d: ChunkedDecoder, src: [u8], mut out: std.bytes.Bytes) -> u64 fails { BadReply }
 fn http.ChunkedDecoder.feed_in_place(mut d: ChunkedDecoder, mut rx: std.bytes.Bytes, body_at: u64, mut out_len: u64, max_body: u64, max_wire: u64,) -> u64 fails { BadReply, BodyTooLarge }
 fn http.is_forbidden_trailer(name: [u8]) -> bool
+struct http.ReactorTlsHandshake { .. }
+fn http.ReactorTlsHandshake.open(server_name: tls.ServerName, alpn: [str], roots: std.sync.Shared<tls.TrustStore>, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> ReactorTlsHandshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn http.ReactorTlsHandshake.borrow_fd(hs: ReactorTlsHandshake) -> std.os.BorrowedFd from { hs }
+fn http.ReactorTlsHandshake.wants_write(hs: ReactorTlsHandshake) -> bool
+fn http.ReactorTlsHandshake.pending_write(hs: ReactorTlsHandshake) -> u64
+fn http.ReactorTlsHandshake.buffered_read(hs: ReactorTlsHandshake) -> u64
+fn http.ReactorTlsHandshake.close(move hs: ReactorTlsHandshake) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsHandshake.advance(move hs: ReactorTlsHandshake, mut scratch: std.bytes.Bytes) -> ReactorTlsDrive needs { std.sys.Net, tls.Tls } fails { tls.Error }
+struct http.ReactorTlsStream { .. }
+fn http.ReactorTlsStream.borrow_fd(s: ReactorTlsStream) -> std.os.BorrowedFd from { s }
+fn http.ReactorTlsStream.wants_write(s: ReactorTlsStream) -> bool
+fn http.ReactorTlsStream.pending_write(s: ReactorTlsStream) -> u64
+fn http.ReactorTlsStream.buffered_read(s: ReactorTlsStream) -> u64
+fn http.ReactorTlsStream.needs_recv(s: ReactorTlsStream) -> bool
+fn http.ReactorTlsStream.is_alive(s: ReactorTlsStream) -> bool
+fn http.ReactorTlsStream.peer_closed(s: ReactorTlsStream) -> bool
+fn http.ReactorTlsStream.alpn(s: ReactorTlsStream) -> Option<str>
+fn http.ReactorTlsStream.readable(s: ReactorTlsStream) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
+fn http.ReactorTlsStream.read(move s: ReactorTlsStream, mut plain: std.bytes.Bytes, mut scratch: std.bytes.Bytes,) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.read_buffered(move s: ReactorTlsStream, mut plain: std.bytes.Bytes) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.write(move s: ReactorTlsStream, data: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.write_pair(move s: ReactorTlsStream, head: [u8], body: [u8]) -> (ReactorTlsStream, tls.io.Flow) needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.flush(mut s: ReactorTlsStream) -> tls.io.Flush needs { std.sys.Net }
+struct http.ReactorTlsClosing { .. }
+fn http.ReactorTlsClosing.borrow(c: ReactorTlsClosing) -> std.os.BorrowedFd from { c }
+fn http.ReactorTlsClosing.close(move c: ReactorTlsClosing) needs { std.sys.Net }
+fn http.ReactorTlsClosing.finish(move c: ReactorTlsClosing) -> ReactorTlsShutdown needs { std.sys.Net }
+fn http.ReactorTlsStream.shutdown_write(move s: ReactorTlsStream) -> ReactorTlsShutdown needs { std.sys.Net, tls.Tls }
+fn http.ReactorTlsStream.close(move s: ReactorTlsStream) needs { std.sys.Net, tls.Tls }
 struct http.Config { max_body: u64 = 1048576, max_chunked_wire: u64 = 0, max_head: u64 = MAX_HEAD, max_headers: u64 = MAX_HEADERS, idle_ms: u64 = 60000, read_progress_ms: u64 = 0, write_ms: u64 = 30000, linger_ms: u64 = 2000, linger_max_bytes: u64 = 0, max_requests: u64 = 0, queue_at_cap: bool = false }
 trait http.Handler
 fn http.Handler.check_head(mut h: Self, head: RequestHead, rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool
@@ -5556,7 +5564,7 @@ fn http.ClientReactorCtrl.reuses() -> u64
 fn http.ClientReactorCtrl.close_idle()
 fn http.ClientReactorCtrl.cancel_all()
 fn http.ClientReactorCtrl.close()
-layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks }
+layer http.Client.Reactor(config: ClientReactorConfig): Client, ClientReactorCtrl needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, std.tasks.Tasks, tls.Tls }
 const http.FETCH_MAX_BYTES: u64 = 8388608
 enum http.FetchError { BadUrl { url: str }, Insecure { url: str }, BadRedirect { why: str }, NoAddress { host: str }, BadAddress { addr: str }, UnsupportedAddress { addr: str }, PrivateAddress { host: str, addr: str }, Timeout {}, Cancelled {}, Network { err: std.sys.IoError }, Tls { err: tls.Error }, Reply { err: http.BadReply }, TooLarge { err: http.BodyTooLarge }, Short {} }
 impl std.Show for http.FetchError
@@ -5590,7 +5598,7 @@ const http.CLIENT_REACTOR_RX_POOL_CAP: u64 = 64u64
 const http.CLIENT_REACTOR_DEFAULT_IDLE_PER_HOST: u64 = 8u64
 const http.CLIENT_REACTOR_DEFAULT_IDLE_TOTAL: u64 = 64u64
 const http.CLIENT_REACTOR_DEFAULT_IDLE_MS: u64 = 30_000u64
-struct http.ClientReactorConfig { allow_http: bool = false, allow_private_ips: bool = false, max_idle_per_host: u64 = CLIENT_REACTOR_DEFAULT_IDLE_PER_HOST, max_idle_total: u64 = CLIENT_REACTOR_DEFAULT_IDLE_TOTAL, idle_pool_timeout_ms: u64 = CLIENT_REACTOR_DEFAULT_IDLE_MS, max_conns_per_host: u64 = 0u64, read_chunk_bytes: u64 = CLIENT_REACTOR_READ_CHUNK, max_head_bytes: u64 = http.MAX_REPLY_HEAD, max_stream_body_bytes: Option<u64> = .None }
+struct http.ClientReactorConfig { allow_http: bool = false, allow_private_ips: bool = false, max_idle_per_host: u64 = CLIENT_REACTOR_DEFAULT_IDLE_PER_HOST, max_idle_total: u64 = CLIENT_REACTOR_DEFAULT_IDLE_TOTAL, idle_pool_timeout_ms: u64 = CLIENT_REACTOR_DEFAULT_IDLE_MS, max_conns_per_host: u64 = 0u64, read_chunk_bytes: u64 = CLIENT_REACTOR_READ_CHUNK, max_head_bytes: u64 = http.MAX_REPLY_HEAD, max_stream_body_bytes: Option<u64> = .None, max_in_flight: Option<u64> = .None }
 fn http.ClientReactorConfig.default() -> ClientReactorConfig
 fn http.ClientReactorConfig.with_allow_http(config: ClientReactorConfig, allow_http: bool) -> ClientReactorConfig
 fn http.ClientReactorConfig.with_allow_private_ips(config: ClientReactorConfig, allow_private_ips: bool) -> ClientReactorConfig
@@ -5601,11 +5609,15 @@ fn http.ClientReactorConfig.with_max_conns_per_host(config: ClientReactorConfig,
 fn http.ClientReactorConfig.with_read_chunk_bytes(config: ClientReactorConfig, n: u64) -> ClientReactorConfig
 fn http.ClientReactorConfig.with_max_head_bytes(config: ClientReactorConfig, n: u64) -> ClientReactorConfig
 fn http.ClientReactorConfig.with_max_stream_body_bytes(config: ClientReactorConfig, cap: Option<u64>) -> ClientReactorConfig
+fn http.ClientReactorConfig.with_max_in_flight(config: ClientReactorConfig, max_in_flight: Option<u64>,) -> ClientReactorConfig
 struct http.ReactorTicket { slot: u32, gen: u32 }
 enum http.ReactorEvent { Opened { slot: u32, gen: u32, response: OpenedResponse }, OpenFailed { slot: u32, gen: u32, err: ClientError, retryable_stale: bool }, ReadDone { slot: u32, gen: u32, chunk: ClientBodyChunk }, ReadFailed { slot: u32, gen: u32, err: ClientError }, Closed { slot: u32, gen: u32 } }
 struct http.PreparedOpen { .. }
 fn http.PreparedOpen.zeroize(move prep: PreparedOpen)
 struct http.ClientReactorCore { .. }
+enum http.ClientReactorCore.CloseMode { Graceful, Abort }
+enum http.ClientReactorCore.Close { Closed, Draining { ticket: ReactorTicket } }
+enum http.ClientReactorCore.Cancel { Missed, Cancelled, BodyAborted }
 fn http.ClientReactorConfig.prepare_request(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<tls.TrustStore>, raw_addrs: Vec<str>,) -> PreparedOpen fails { ClientError }
 fn http.ClientReactorConfig.prepare_request_shared(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<std.sync.Shared<tls.TrustStore>>, raw_addrs: Vec<str>,) -> PreparedOpen fails { ClientError }
 fn http.ClientReactorConfig.resolve_request(config: ClientReactorConfig, move req: ClientRequest, move roots: Option<tls.TrustStore>,) -> PreparedOpen needs { http.HostLookup } fails { ClientError }
@@ -5625,17 +5637,17 @@ fn http.ClientReactorCore.has_events(c: ClientReactorCore) -> bool
 fn http.ClientReactorCore.slot_watched(c: ClientReactorCore, slot: u32) -> std.sys.Interest
 fn http.ClientReactorCore.slot_rx_cap(c: ClientReactorCore, slot: u32) -> u64
 fn http.ClientReactorCore.take_events(mut c: ClientReactorCore) -> Vec<ReactorEvent>
-fn http.ClientReactorCore.submit_open(mut c: ClientReactorCore, move prep: PreparedOpen, now_ns: u64,) -> ReactorTicket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.submit_read(mut c: ClientReactorCore, handle: BodyHandle, max_bytes: u64, now_ns: u64,) -> Result<(), ClientError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.submit_close(mut c: ClientReactorCore, move handle: BodyHandle, abort: bool, now_ns: u64,) -> Result<(ReactorTicket, bool), ClientError> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.submit_cancel(mut c: ClientReactorCore, ticket: ReactorTicket, now_ns: u64,) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.cancel_all(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+fn http.ClientReactorCore.submit_open(mut c: ClientReactorCore, move prep: PreparedOpen, now_ns: u64,) -> ReactorTicket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_read(mut c: ClientReactorCore, handle: BodyHandle, max_bytes: u64, now_ns: u64,) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_close(mut c: ClientReactorCore, move handle: BodyHandle, mode: ClientReactorCore.CloseMode, now_ns: u64,) -> ClientReactorCore.Close needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { ClientError }
+fn http.ClientReactorCore.submit_cancel(mut c: ClientReactorCore, ticket: ReactorTicket, now_ns: u64,) -> ClientReactorCore.Cancel needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.ClientReactorCore.cancel_all(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
 fn http.ClientReactorCore.wait_poll(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
-fn http.ClientReactorCore.dispatch_ready(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn http.ClientReactorCore.poll_once(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
-fn http.ClientReactorCore.shutdown(move c: ClientReactorCore) needs { std.sys.Net, std.sys.Poll }
-fn http.ClientReactorCore.prune_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll }
-fn http.ClientReactorCore.close_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll }
+fn http.ClientReactorCore.dispatch_ready(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn http.ClientReactorCore.poll_once(mut c: ClientReactorCore, timeout_ns: Option<u64>) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { std.sys.IoError }
+fn http.ClientReactorCore.shutdown(move c: ClientReactorCore) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn http.ClientReactorCore.prune_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn http.ClientReactorCore.close_idle(mut c: ClientReactorCore, now_ns: u64) needs { std.sys.Net, std.sys.Poll, tls.Tls }
 fn http.status_line(status: u16) -> str
 fn http.reason(status: u16) -> str
 fn http.date_header(t: std.time.Timestamp) -> [u8; 37]
@@ -5687,23 +5699,23 @@ fn http.poll.wait_once(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEve
 fn http.poll.wait_until(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, deadline_ns: Option<u64>, max_slice_ns: Option<u64> = .None,) -> http.poll.Wait needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError }
 struct http.Socket { .. }
 fn http.Socket.from_fd(move fd: std.os.Fd) -> Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
-fn http.Socket.from_tls(move stream: tls.io.Stream) -> Socket needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
-fn http.Socket.handshake(move hs: tls.io.Handshake, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
+fn http.Socket.from_tls(move stream: tls.io.Stream) -> Socket needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { std.sys.IoError }
+fn http.Socket.handshake(move hs: tls.io.Handshake, deadline: u64) -> Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
 fn http.Socket.is_tls(s: Socket) -> bool
 fn http.Socket.alpn(s: Socket) -> Option<str>
 fn http.Socket.buffered(s: Socket) -> u64
-fn http.Socket.read(mut s: Socket, mut dst: std.bytes.Bytes, max_bytes: u64, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.read_line(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong }
-fn http.Socket.read_line_str(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
-fn http.Socket.write_all(mut s: Socket, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.flush(mut s: Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, tls.Error }
-fn http.Socket.close(move s: Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn http.Socket.close_before(move s: Socket, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.Socket.read(mut s: Socket, mut dst: std.bytes.Bytes, max_bytes: u64, deadline: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.read_line(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong }
+fn http.Socket.read_line_str(mut s: Socket, max_bytes: u64, deadline: u64) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error, std.io.TooLong, std.Malformed }
+fn http.Socket.write_all(mut s: Socket, data: [u8], deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.flush(mut s: Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError, tls.Error }
+fn http.Socket.close(move s: Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn http.Socket.close_before(move s: Socket, until: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 enum http.Negotiated { Http1 { peer: H1Server }, Http2 { peer: H2Socket } }
 struct http.H1Server { .. }
-fn http.accept_tls(move fd: std.os.Fd, server: tls.TlsServer, config: H2Config, deadline: u64) -> Negotiated needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { FetchError }
-fn http.H1Server.close(move peer: H1Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn http.H1Server.serve<H: Handler + ?Discard>(move peer: H1Server, mut h: H, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError }
+fn http.accept_tls(move fd: std.os.Fd, server: tls.Server, config: H2Config, deadline: u64) -> Negotiated needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { FetchError }
+fn http.H1Server.close(move peer: H1Server) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn http.H1Server.serve<H: Handler + ?Discard>(move peer: H1Server, mut h: H, config: Config) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError }
 fn http.sockaddr_in6_for(os: u8, port: u16, hi: u64, lo: u64) -> std.os.SockAddrIn
 const http.STREAM_READ_CHUNK_BYTES: u64 = CLIENT_READ_CHUNK_BYTES
 const http.STREAM_MAX_READ_CHUNK_BYTES: u64 = 1_048_576u64
@@ -5755,12 +5767,12 @@ fn http.H2Message.request(method: Method, url: Url) -> H2Message fails { BadUrl 
 fn http.H2Message.response(status: u16, body: [u8]) -> H2Message
 fn http.h2.parse_status_bytes(value: [u8]) -> Option<u16>
 fn http.h2.grpc_path_bytes_ok(path: [u8]) -> bool
-enum http.h2.GrpcContentTypeMode { AllowBaseSemiOws, StrictBaseSemi }
 enum http.h2.GrpcContentType { Unsupported, Grpc, GrpcProto }
-enum http.h2.GrpcEncoding { Identity, Gzip, Unsupported }
-fn http.h2.grpc_content_type(value: [u8], mode: http.h2.GrpcContentTypeMode) -> http.h2.GrpcContentType
+fn http.h2.GrpcContentType.is_grpc(c: http.h2.GrpcContentType) -> bool
+enum http.h2.GrpcEncoding { Identity, Gzip, Deflate, Zstd, Unsupported }
+fn http.h2.grpc_content_type(value: [u8]) -> http.h2.GrpcContentType
 fn http.h2.grpc_encoding(raw: [u8]) -> http.h2.GrpcEncoding
-fn http.h2.grpc_accepts_gzip(value: [u8]) -> bool
+fn http.h2.grpc_accepts_encoding(value: [u8], encoding: http.h2.GrpcEncoding) -> bool
 fn http.h2.grpc_timeout_ns(raw: [u8]) -> Option<u64>
 const http.H2_PREFACE: str = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 enum http.H2FrameKind { Data, Headers, Priority, RstStream, Settings, PushPromise, Ping, GoAway, WindowUpdate, Continuation }
@@ -5879,7 +5891,7 @@ fn http.H2Conn.abort_grpc_unary(mut c: H2Conn, id: u32, frame_pos: u64, mut out:
 enum http.H2Poll { Event(H2StreamEvent), Progress, Timeout, Eof }
 struct http.H2Policy { allow_http: bool = false, allow_private_ips: bool = false }
 struct http.H2Socket { .. }
-fn http.H2Socket.connect(url: Url, policy: H2Policy, roots: tls.TrustStore, config: H2Config, deadline: u64) -> H2Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup } fails { FetchError }
+fn http.H2Socket.connect(url: Url, policy: H2Policy, roots: tls.TrustStore, config: H2Config, deadline: u64) -> H2Socket needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, HostLookup, tls.Tls } fails { FetchError }
 fn http.H2Socket.accept(move fd: std.os.Fd, config: H2Config) -> H2Socket needs { std.sys.Net, std.sys.Poll } fails { FetchError }
 fn http.H2Socket.active(socket: H2Socket) -> u64
 fn http.H2Socket.draining(socket: H2Socket) -> bool
@@ -5900,11 +5912,11 @@ fn http.H2Socket.send_grpc_ok(mut socket: H2Socket, id: u32, payload: [u8]) -> b
 fn http.H2Socket.release_stream_capacity(mut socket: H2Socket, id: u32, consumed: u64) fails { H2Error }
 fn http.H2Socket.drop_queued_data(mut socket: H2Socket, id: u32)
 fn http.H2Socket.has_stream(socket: H2Socket, id: u32) -> bool
-fn http.H2Socket.flush(mut socket: H2Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError }
-fn http.H2Socket.next(mut s: H2Socket, deadline: u64) -> Option<H2Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { FetchError, H2Error }
-fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn http.H2Socket.flush(mut socket: H2Socket, deadline: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError }
+fn http.H2Socket.next(mut s: H2Socket, deadline: u64) -> Option<H2Event> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.poll_stream(mut s: H2Socket, deadline: u64) -> H2Poll needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.next_stream(mut s: H2Socket, deadline: u64) -> Option<H2StreamEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { FetchError, H2Error }
+fn http.H2Socket.close(move socket: H2Socket) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 linear struct http.h3.Connection { .. }
 fn http.h3.Connection.client_with_tls(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64,) -> Connection needs { quic.Native, std.sys.Random } fails { Error }
 fn http.h3.Connection.client_with_tls_and_key(tls: quic.ClientTlsCtx, server_name: str, transport: quic.TransportConfig, h3_config: Config, local_addr: std.sys.SocketAddr, remote_addr: std.sys.SocketAddr, now_ns: u64, key: std.crypto.SipKey,) -> Connection needs { quic.Native } fails { Error }
@@ -6348,9 +6360,8 @@ fn http.serve_on(listener: std.os.Fd, options: ServeOptions, on_tick: u64 -> Tic
 fn http.serve_on_signals(listener: std.os.Fd, signals: std.sys.SignalWatcher, options: ServeOptions, on_tick: u64 -> TickAction,) needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
 enum http.DuplexError { Io { error: std.sys.IoError }, Tls { error: tls.Error } }
 enum http.DuplexFlow { Moved { n: u64 }, Blocked, Ended, Failed { error: DuplexError } }
-enum http.DuplexFlush { Done, Pending, Failed { error: tls.Error } }
 linear enum http.DuplexShutdown { Plain { duplex: Duplex }, TlsDone, TlsPending { closing: tls.io.Closing }, PlainFailed { duplex: Duplex, error: std.sys.IoError }, TlsFailed { error: tls.Error } }
-fn http.DuplexShutdown.close(move s: DuplexShutdown) needs { std.sys.Net }
+fn http.DuplexShutdown.close(move s: DuplexShutdown) needs { std.sys.Net, tls.Tls }
 linear struct http.Duplex { .. }
 fn http.Duplex.from_detached(move d: DetachedConn) -> Duplex
 fn http.Duplex.from_fd(id: ConnId, move fd: std.os.Fd, move buffered: std.bytes.Bytes) -> Duplex
@@ -6363,12 +6374,12 @@ fn http.Duplex.wants_write(d: Duplex) -> bool
 fn http.Duplex.needs_recv(d: Duplex) -> bool
 fn http.Duplex.buffered_view(d: Duplex) -> [u8] from { d }
 fn http.Duplex.buffered_len(d: Duplex) -> u64
-fn http.Duplex.read(move d: Duplex, mut into: std.bytes.Bytes, max_bytes: u64) -> (Duplex, DuplexFlow) needs { std.sys.Net }
-fn http.Duplex.write(move d: Duplex, data: [u8]) -> (Duplex, DuplexFlow) needs { std.sys.Net }
-fn http.Duplex.flush(move d: Duplex) -> (Duplex, DuplexFlush) needs { std.sys.Net }
-fn http.Duplex.shutdown_write(move d: Duplex) -> DuplexShutdown needs { std.sys.Net }
-fn http.Duplex.into_fd(move d: Duplex) -> (std.os.Fd, std.bytes.Bytes)
-fn http.Duplex.close(move d: Duplex) needs { std.sys.Net }
+fn http.Duplex.read(move d: Duplex, mut into: std.bytes.Bytes, max_bytes: u64) -> (Duplex, DuplexFlow) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.write(move d: Duplex, data: [u8]) -> (Duplex, DuplexFlow) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.flush(move d: Duplex) -> (Duplex, tls.io.Flush) needs { std.sys.Net, tls.Tls }
+fn http.Duplex.shutdown_write(move d: Duplex) -> DuplexShutdown needs { std.sys.Net, tls.Tls }
+fn http.Duplex.into_fd(move d: Duplex) -> (std.os.Fd, std.bytes.Bytes) needs { tls.Tls }
+fn http.Duplex.close(move d: Duplex) needs { std.sys.Net, tls.Tls }
 struct http.FlightId { .. }
 fn http.FlightId.new(raw: u64 = 0u64) -> FlightId
 fn http.FlightId.raw(id: FlightId) -> u64
@@ -6468,7 +6479,7 @@ fn http.PipeLane.step(reactor_id: u64, mut poll: std.sys.Poller, ready: [std.sys
 fn http.PipeLane.refill(reactor_id: u64, mut poll: std.sys.Poller, ready_conns: [ConnId], now_ns: u64, mut aborts: Vec<ConnId>) -> bool
 fn http.PipeLane.finish_conn(reactor_id: u64, mut poll: std.sys.Poller, conn: ConnId, abort: bool, now_ns: u64)
 layer http.PipeLane.None: PipeLane
-layer http.PipeLane.Live(config: PipeConfig): PipeLane needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup }
+layer http.PipeLane.Live(config: PipeConfig): PipeLane needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls }
 trait http.Transport
 fn http.Transport.accept(mut t: Self) -> Accepted
 fn http.Transport.read(mut t: Self, fd: i32, mut rx: std.bytes.Bytes) -> Flow
@@ -6568,8 +6579,8 @@ fn http.BoundServer.run(move s: BoundServer) needs { Exchange, Ticker, SseHub, W
 fn http.BoundServer.run_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
 fn http.BoundServer.run_unix(move s: BoundServer) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, RouteConflict }
 fn http.BoundServer.run_unix_on_signals(move s: BoundServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
-fn http.BoundServer.run_tls(move s: BoundServer, move server: tls.TlsServer) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, RouteConflict }
-fn http.BoundServer.run_tls_on_signals(move s: BoundServer, move server: tls.TlsServer, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals } fails { std.sys.IoError, RouteConflict }
+fn http.BoundServer.run_tls(move s: BoundServer, move server: tls.Server) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { std.sys.IoError, RouteConflict }
+fn http.BoundServer.run_tls_on_signals(move s: BoundServer, move server: tls.Server, signals: std.sys.SignalWatcher) needs { Exchange, Ticker, SseHub, WorkerLane, PipeLane, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Signals, tls.Tls } fails { std.sys.IoError, RouteConflict }
 const http.DEFAULT_SSE_HUB_MAX_PENDING: u64 = 256u64
 const http.DEFAULT_SSE_HUB_MAX_TOPICS: u64 = 4096u64
 const http.DEFAULT_SSE_HUB_MAX_TOPICS_PER_CONN: u64 = 64u64
@@ -6598,7 +6609,8 @@ struct http.ByteRange { start: u64, end: u64 }
 fn http.ByteRange.len(r: ByteRange) -> u64
 enum http.ByteRangeResult { None, Satisfied(ByteRange), Unsatisfiable, Ignore }
 enum http.SymlinkPolicy { Forbid, WithinRoot }
-struct http.FileOptions { index: Option<str> = .Some("index.html"), cache_control: Option<str> = .None, symlinks: SymlinkPolicy = .Forbid, redirect_trailing_slash: bool = true, max_buffered_bytes: u64 = 16_777_216u64, nosniff: bool = true, sniff_content_type: bool = true }
+enum http.DotfilePolicy { Forbid, WellKnown, Allow }
+struct http.FileOptions { index: Option<str> = .Some("index.html"), cache_control: Option<str> = .None, symlinks: SymlinkPolicy = .Forbid, dotfiles: DotfilePolicy = .Forbid, redirect_trailing_slash: bool = true, max_buffered_bytes: u64 = 16_777_216u64, nosniff: bool = true, sniff_content_type: bool = true }
 struct http.FileHead { status: u16, content_type: str, etag: str, last_modified: str, total_len: u64, range: Option<ByteRange>, cache_control: Option<str>, nosniff: bool, is_head: bool }
 enum http.StaticReply { Reply(Response), File { head: FileHead, file: std.os.Fd, offset: u64, len: u64 } }
 fn http.format_date(t: std.time.Timestamp) -> str
@@ -6708,7 +6720,7 @@ fn http.begin_event_stream(mut tx: std.bytes.Bytes, status: u16, date: [u8])
 fn http.sse_event(mut out: std.bytes.Bytes, event: str, id: str, data: str)
 fn http.sse_patch_elements(mut out: std.bytes.Bytes, markup: html.Html)
 fn http.sse_keepalive(mut out: std.bytes.Bytes)
-layer http.tls.Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+layer http.tls.Live: http.Tls needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls }
 struct http.TlsMintCap { .. }
 fn http.TlsMintCap.id(cap: TlsMintCap) -> u64
 struct http.TlsIssuer {}
@@ -6751,6 +6763,7 @@ const image.abi.SIZE_ERROR: i32 = 3
 const image.abi.OUTPUT_TOO_SMALL: i32 = 4
 fn image.abi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.abi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
+fn image.bmp_decode_dib(dib: [u8], caps: Caps) -> Image fails { Error }
 fn image.bmp_encode(source: view Image) -> Vec<u8> fails { Error }
 fn image.cabi.c_probe(bytes: [u8], max_pixels: u32, mut out: [u8]) -> i32
 fn image.cabi.c_normalize(bytes: [u8], max_width: u32, max_height: u32, max_base64_bytes: u64, max_pixels: u32, auto_resize: bool, background: u32, mut out: [u8],) -> i64
@@ -6771,7 +6784,7 @@ fn image.DiffReport.passed(r: DiffReport) -> bool
 fn image.diff(expected: view Image, actual: view Image, options: DiffOptions) -> DiffReport fails { Error }
 struct image.entropy.Codes { words: [u32; 280], single: Option<u32> }
 fn image.entropy.reverse_code(bits: u32, length: u32) -> u32
-fn image.entropy.canonical(freq: [u32], limit: u32) -> Codes requires freq.len() <= 280 && limit >= 1 && limit <= 15
+fn image.entropy.canonical(freq: [u32], limit: u32) -> Option<Codes>
 struct image.entropy.Writer { .. }
 fn image.entropy.Writer.new(capacity: u64) -> Writer
 fn image.entropy.Writer.push_bytes(mut w: Writer, data: [u8]) requires w.used == 0
@@ -6878,7 +6891,7 @@ struct image.jpeg.Segment { start: u64, end: u64 }
 struct image.jpeg.Scan { components: Vec<ScanComponent>, ss: u32, se: u32, ah: u32, al: u32 }
 struct image.jpeg.Bits { at: u64, buffer: u64, count: u64 }
 fn image.jpeg.ceil_div(value: u32, divisor: u32) -> u32
-fn image.jpeg.scaled_dimension(value: u32, scale: u32) -> u32
+fn image.jpeg.scaled_dimension(value: u32, scale: u32) -> u32 fails { std.Overflow }
 const image.LOD_EDGES: [u32; 6] = [128, 256, 512, 1024, 2048, 4096]
 enum image.Lod { Natural, Edge(u32) }
 fn image.lod_for(w: u32, h: u32, target_w: u32, target_h: u32) -> Lod
@@ -6897,7 +6910,6 @@ fn image.LodCache.len(c: LodCache) -> u64
 fn image.LodCache.get_view(c: LodCache, key: LodKey) -> Option<view Image>
 fn image.LodCache.load(mut c: LodCache, bytes: [u8], target_w: u32, target_h: u32, caps: Caps) -> LodKey fails { Error }
 fn image.lod_evict(mut c: LodCache, incoming: u64)
-fn image.base64_len(byte_len: u64) -> u64
 struct image.CandidateSize { w: u32, h: u32 }
 fn image.next_candidate_size(previous: CandidateSize) -> CandidateSize
 fn image.normalize(bytes: [u8], limits: Limits) -> NormalizeResult
@@ -6917,6 +6929,8 @@ enum image.PngConversion { Libpng, Pillow }
 const image.ADAM7: [PngPass; 7]
 fn image.png_expand_rgb_to_rgba_inplace(mut b: [u8], npix: u64)
 fn image.png_decode(data: [u8], caps: Caps, conversion: PngConversion) -> Image fails { Error }
+fn image.png_decode_16(data: [u8], caps: Caps) -> Image16 fails { Error }
+fn image.png_encode_16(source: view Image16) -> Vec<u8> fails { Error }
 fn image.png.encode(source: view image.Image) -> Vec<u8> fails { image.Error }
 fn image.png.paeth16(left: simd<u8, 16>, up: simd<u8, 16>, diag: simd<u8, 16>) -> simd<u8, 16>
 fn image.png.paeth32(left: simd<u8, 32>, up: simd<u8, 32>, diag: simd<u8, 32>) -> simd<u8, 32>
@@ -6965,7 +6979,6 @@ fn image.png_wave4_rgb(mut raw: [u8], r0: u64, prev: u64, stride: u64, row_bytes
 fn image.load_pair_u64_u8x16(raw: [u8], a: u64, b: u64) -> simd<u8, 16>
 fn image.store_pair_u64_u8x16(mut raw: [u8], a: u64, b: u64, v: simd<u8, 16>)
 fn image.png_wave8_bpp1(mut raw: [u8], r0: u64, prev: u64, stride: u64, row_bytes: u64, filter: u8)
-fn image.png.crc32_from(seed: u32, bytes: [u8]) -> u32
 struct image.png.FastBits { at: u64, buf: u64, cnt: u64 }
 fn image.png.build_fast_tables_soa(mut base: [u16], mut bits_tbl: [u8], mut vals_tbl: [u32], lengths: [u8; 257]) -> bool
 fn image.png.lengths_eq257(a: [u8; 257], b: [u8; 257]) -> bool
@@ -6973,7 +6986,6 @@ fn image.png.decode_lit_block_soa(body: [u8], base: [u16], bits_tbl: [u8], vals_
 fn image.png.photo_residuals(raw: [u8]) -> bool
 struct image.png.FastWriter { pos: u64, acc: u64, used: u64 }
 fn image.png.fast_align(mut w: FastWriter, mut out: [u8])
-fn image.png.adler32_update(a0: u32, b0: u32, bytes: [u8]) -> (u32, u32)
 struct image.png.HuffScratch { .. }
 fn image.png.HuffScratch.new() -> HuffScratch
 fn image.png.build_literal_table_fast(block: [u8], mut s: HuffScratch) -> (u64, u8)
@@ -7013,7 +7025,7 @@ fn image.ppm_encode(source: view Image) -> Vec<u8> fails { Error }
 fn image.new_header(format: Format, w: u32, h: u32, channels: u8, has_alpha: bool, caps: Caps) -> Header fails { Error }
 fn image.probe(bytes: [u8], caps: Caps) -> Option<Header>
 struct image.WebpFrame { .. }
-enum image.Raster { Png(PngFrame), Jpeg(jpeg.Frame), Bmp, Qoi, Gif, Vp8(WebpFrame), Vp8L(WebpFrame), Ppm { maxval: u32, cursor: PpmCursor } }
+enum image.Raster { Png(PngFrame), Jpeg(jpeg.Frame), Bmp, Qoi, Gif, Vp8(WebpFrame), Vp8L(WebpFrame), Ppm { maxval: u32, cursor: PpmCursor }, Tga, Tiff }
 struct image.Source { .. }
 fn image.inspect(bytes: [u8], caps: Caps) -> Header fails { Error }
 fn image.image_source(bytes: [u8], caps: Caps) -> Source fails { Error }
@@ -7032,6 +7044,8 @@ fn image.qoi_sample_mode(data: [u8], p_in: u64, chunks_end: u64, eager_only: boo
 fn image.qoi_encode(source: view Image) -> Vec<u8> fails { Error }
 enum image.Filter { Nearest, Box, Bilinear, Hamming, Bicubic, Lanczos, Mks2013, Mks2021 }
 fn image.resample(source: view Image, w: u32, h: u32, filter: Filter) -> Image fails { Error }
+fn image.crop(source: view Image, rect: Rect) -> Image fails { Error }
+fn image.resample_region(source: view Image, rect: Rect, w: u32, h: u32, filter: Filter,) -> Image fails { Error }
 fn image.horiz_8rows_pairs(src: [u8], s0_off: u64, src_stride: u64, row_bytes: u64, windows: [Window], weights: [i32], pw: [i32], po: [u32], mut dst: [u8], d_offs: [u64; 8],)
 fn image.horiz_2x_sym4_q14(s_all: [u8], ws: [u8], groups: u64, mut dst: [u8], d_off: u64) -> bool
 fn image.horiz_2x_sym8_q14(s_all: [u8], ws: [u8], groups: u64, mut dst: [u8], d_off: u64) -> bool
@@ -7049,7 +7063,6 @@ enum image.KernelPack { None, Quads16 }
 fn image.kernel(src: u32, dst: u32, w: u32, h: u32, pack: KernelPack) -> Kernel fails { Error }
 fn image.resize(source: view Image, out_w: u32, out_h: u32) -> Image fails { Error }
 fn image.resize_with_cap(source: view Image, out_w: u32, out_h: u32, max_pixels: u64) -> Image fails { Error }
-fn image.resize_test_i64(source: view Image, w: u32, h: u32) -> Image fails { Error }
 fn image.vertical_6pair_alpha_fill_planar(s0: [u8], s1: [u8], s2: [u8], s3: [u8], s4: [u8], s5: [u8], ws: [u8], blk: u64, mut pr: [i32], mut pg: [i32], mut pb: [i32], mut pa: [i32],)
 fn image.vi16_mul16(a: simd<i16, 16>, b: simd<i16, 16>) -> simd<i16, 16>
 fn image.i16x16_to_u8x32(v: simd<i16, 16>) -> simd<u8, 32>
@@ -7112,11 +7125,28 @@ fn image.vert_i16_acc6_store(pm: [u8], o0: u64, o1: u64, o2: u64, o3: u64, o4: u
 fn image.vert_i16_acc4_store(pm: [u8], o0: u64, o1: u64, o2: u64, o3: u64, w01: simd<i16, 16>, w23: simd<i16, 16>, ng: u64, first: bool, acc: [i32], mut dst_lo: [u8], mut dst_hi: [u8],)
 fn image.vert_i16_acc2_store(pm: [u8], o0: u64, o1: u64, w01: simd<i16, 16>, ng: u64, first: bool, acc: [i32], mut dst_lo: [u8], mut dst_hi: [u8],)
 fn image.vert_i16_acc2(pm: [u8], o0: u64, o1: u64, w01: simd<i16, 16>, ng: u64, first: bool, mut acc: [i32],)
+enum image.TgaColor { Gray, Rgb, Rgba }
+enum image.TgaCompression { Uncompressed, Rle }
+enum image.TgaOrigin { BottomLeft, TopLeft }
+struct image.TgaEncodeOptions { color: TgaColor = .Rgba, compression: TgaCompression = .Uncompressed, origin: TgaOrigin = .BottomLeft }
+fn image.tga_inspect(data: [u8], caps: Caps) -> Header fails { Error }
+fn image.tga_decode(data: [u8], caps: Caps) -> Image fails { Error }
+fn image.tga_encode(source: view Image, options: TgaEncodeOptions = TgaEncodeOptions {}) -> Vec<u8> fails { Error }
+enum image.TiffByteOrder { Little, Big }
+enum image.TiffCompression { Uncompressed, PackBits, Deflate }
+enum image.TiffPlanar { Chunky, Planar }
+struct image.TiffEncodeOptions { byte_order: TiffByteOrder = .Little, compression: TiffCompression = .Deflate, planar: TiffPlanar = .Chunky }
+fn image.tiff_inspect(data: [u8], caps: Caps) -> Header fails { Error }
+fn image.tiff_decode_16(data: [u8], caps: Caps) -> Image16 fails { Error }
+fn image.tiff_decode(data: [u8], caps: Caps) -> Image fails { Error }
+fn image.tiff_encode(source: view Image, color: ColorType = .Rgba, options: TiffEncodeOptions = TiffEncodeOptions {},) -> Vec<u8> fails { Error }
+fn image.tiff_encode_16(source: view Image16, options: TiffEncodeOptions = TiffEncodeOptions {},) -> Vec<u8> fails { Error }
 const image.DEFAULT_MAX_PIXELS: u64 = 32_000_000
 const image.MAX_RASTER_PIXELS: u64 = 268_435_456 / 4
+const image.MAX_RASTER_SAMPLES16: u64 = 268_435_456 / 2
 const image.DEFAULT_MAX_CHUNKS: u64 = 4096
 const image.ABI_HEADER_BYTES: u64 = 16
-enum image.Format { Png, Jpeg, Gif, Webp, Bmp, Qoi, Ppm }
+enum image.Format { Png, Jpeg, Gif, Webp, Bmp, Qoi, Ppm, Tga, Tiff }
 fn image.Format.mime(f: Format) -> str
 struct image.Header { format: Format, w: u32, h: u32, channels: u8, has_alpha: bool }
 struct image.Caps { max_pixels: u64 = DEFAULT_MAX_PIXELS, max_chunks: u64 = DEFAULT_MAX_CHUNKS }
@@ -7125,6 +7155,13 @@ enum image.Error { Malformed, Unsupported, PixelLimit { w: u32, h: u32 } }
 struct image.Limits { max_width: u32 = 2000, max_height: u32 = 2000, max_base64_bytes: u64 = 5_242_880, auto_resize: bool = true, background: u32 = 0x00ff_ffff, max_pixels: u64 = DEFAULT_MAX_PIXELS, max_chunks: u64 = DEFAULT_MAX_CHUNKS }
 fn image.Limits.default() -> Limits
 struct image.Image { w: u32, h: u32, pixels: Vec<u8> }
+enum image.ColorType { Gray, GrayAlpha, Rgb, Rgba }
+fn image.ColorType.channels(c: ColorType) -> u8
+fn image.ColorType.has_alpha(c: ColorType) -> bool
+struct image.Image16 { width: u32, height: u32, color: ColorType, samples: Vec<u16> }
+fn image.pixel_samples16(width: u32, height: u32, color: ColorType, limit: u64) -> u64 fails { Error }
+fn image.Image16.validate(source: view Image16, limit: u64) -> u64 fails { Error }
+fn image.Image16.to_rgba8(source: view Image16) -> Image fails { Error }
 enum image.NormalizeResult { Unchanged, Content { bytes: Vec<u8>, mime: str }, SizeError { w: u32, h: u32, input_base64_bytes: u64 }, DecodeError, Unsupported }
 enum image.Vp8Rendering { Fancy, Point, ImageRs }
 fn image.vp8_decode_container_image_rs(data: [u8], header: Header, caps: Caps) -> Image fails { Error }
@@ -7503,12 +7540,12 @@ fn jsonrpc.ResponseView.to_rpc_error(v: ResponseView) -> RpcError fails { Error 
 fn jsonrpc.ResponseView.to_response(v: ResponseView) -> Response fails { Error }
 impl std.Json for jsonrpc.Id
 impl std.Json for jsonrpc.RpcError
-fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) fails { Error }
-fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str fails { Error }
-fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) fails { Error }
-fn jwt.sign_typed<T: std.Json>(header: Header, payload: T, key: SigningKey) -> str fails { Error }
-fn jwt.sign_raw_payload_into(header: Header, payload_json: [u8], key: SigningKey, mut out: std.bytes.Bytes,) fails { Error }
-fn jwt.sign_raw_payload(header: Header, payload_json: [u8], key: SigningKey) -> str fails { Error }
+fn jwt.sign_into(header: Header, claims: Claims, key: SigningKey, mut out: std.bytes.Bytes) needs { crypto.Crypto } fails { Error }
+fn jwt.sign(header: Header, claims: Claims, key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
+fn jwt.sign_typed_into<T: std.Json>(header: Header, payload: T, key: SigningKey, mut out: std.bytes.Bytes,) needs { crypto.Crypto } fails { Error }
+fn jwt.sign_typed<T: std.Json>(header: Header, payload: T, key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
+fn jwt.sign_raw_payload_into(header: Header, payload_json: [u8], key: SigningKey, mut out: std.bytes.Bytes,) needs { crypto.Crypto } fails { Error }
+fn jwt.sign_raw_payload(header: Header, payload_json: [u8], key: SigningKey) -> str needs { crypto.Crypto } fails { Error }
 struct jwt.SigningKey { .. }
 fn jwt.SigningKey.hs256(secret: [u8]) -> SigningKey fails { Error }
 fn jwt.SigningKey.hs384(secret: [u8]) -> SigningKey fails { Error }
@@ -7518,7 +7555,7 @@ fn jwt.SigningKey.ed25519_from_array(seed: [u8; 32]) -> SigningKey
 fn jwt.SigningKey.algorithm(k: SigningKey) -> Algorithm
 fn jwt.SigningKey.is_wiped(k: SigningKey) -> bool
 fn jwt.SigningKey.wipe(mut k: SigningKey)
-fn jwt.SigningKey.verifying_key(k: SigningKey) -> VerifyingKey fails { Error }
+fn jwt.SigningKey.verifying_key(k: SigningKey) -> VerifyingKey needs { crypto.Crypto } fails { Error }
 impl std.Show for jwt.SigningKey
 impl std.crypto.Wipe for jwt.SigningKey
 struct jwt.VerifyingKey { .. }
@@ -7548,7 +7585,7 @@ fn jwt.AlgorithmSet.len(set: AlgorithmSet) -> u64
 enum jwt.Segment { Header, Payload, Signature }
 enum jwt.ClaimName { Iss, Sub, Aud, Exp, Nbf, Iat, Jti }
 fn jwt.ClaimName.as_str(c: ClaimName) -> str
-enum jwt.Error { MalformedToken, TokenTooLarge { max: u64, actual: u64 }, InvalidBase64 { segment: Segment }, InvalidJson { segment: Segment, at: u64 }, DuplicateKey { segment: Segment }, InvalidHeader, UnsupportedHeaderParam, UnsupportedAlgorithm, EmptyAlgorithmPolicy, AlgorithmNotAllowed { actual: Algorithm }, KeyAlgorithmMismatch { key: Algorithm, token: Algorithm }, InvalidKeyLength { expected_min: u64, actual: u64 }, KeyWiped, InvalidSignature, InvalidType, InvalidClaimType { claim: ClaimName }, MissingClaim { claim: ClaimName }, Expired { exp: i64, now: i64 }, NotYetValid { nbf: i64, now: i64 }, IssuedInFuture { iat: i64, now: i64 }, InvalidIssuer, InvalidAudience, InvalidSubject, PayloadNotObject }
+enum jwt.Error { MalformedToken, TokenTooLarge { max: u64, actual: u64 }, InvalidBase64 { segment: Segment }, InvalidJson { segment: Segment, at: u64 }, DuplicateKey { segment: Segment }, InvalidHeader, UnsupportedHeaderParam, UnsupportedAlgorithm, EmptyAlgorithmPolicy, AlgorithmNotAllowed { actual: Algorithm }, KeyAlgorithmMismatch { key: Algorithm, token: Algorithm }, InvalidKeyLength { expected_min: u64, actual: u64 }, KeyWiped, InvalidSignature, InvalidType, InvalidClaimType { claim: ClaimName }, MissingClaim { claim: ClaimName }, Expired { exp: i64, now: i64 }, NotYetValid { nbf: i64, now: i64 }, IssuedInFuture { iat: i64, now: i64 }, InvalidIssuer, InvalidAudience, InvalidSubject, PayloadNotObject, Crypto(crypto.Error) }
 const jwt.MAX_EXTERNAL_SIG_BYTES: u64 = 1024
 struct jwt.Limits { max_token_bytes: u64 = 16_384, max_header_bytes: u64 = 4_096, max_payload_bytes: u64 = 16_384, max_header_fields: u64 = 64, max_payload_fields: u64 = 256, max_audience_entries: u64 = 64 }
 fn jwt.Limits.default() -> Limits
@@ -7576,70 +7613,10 @@ fn jwt.peek_header(token: str) -> UnverifiedHeader fails { Error }
 fn jwt.peek_header_with(token: str, limits: Limits) -> UnverifiedHeader fails { Error }
 fn jwt.peek_raw_header_with(token: str, limits: Limits = Limits.default(),) -> RawHeader fails { Error }
 fn jwt.validate_claims(claims: Claims, validation: Validation) fails { Error }
-fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> VerifiedClaims fails { Error }
-fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token fails { Error }
+fn jwt.verify_claims(token: str, key: VerifyingKey, validation: Validation,) -> VerifiedClaims needs { crypto.Crypto } fails { Error }
+fn jwt.verify(token: str, key: VerifyingKey, validation: Validation) -> Token needs { crypto.Crypto } fails { Error }
 fn jwt.verify_with(token: str, allowed_algs: [str], validation: Validation, max_sig_bytes: u64, verify_sig: (RawHeader, [u8], [u8]) -> bool,) -> RawToken fails { Error }
-fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> fails { Error }
-struct kmeans.Block { lo: u64, hi: u64, labels: Vec<u32>, dists: Vec<f64>, sums: Vec<f64>, counts: Vec<u64>, const_val: Vec<f64>, const_left: Vec<u64>, inertia: f64 }
-struct kmeans.Blocks { rows_per: u64, group: u64, serial: bool, items: Vec<Block> }
-fn kmeans.Blocks.plan(n: u64, k: u64, d: u64, threads: u64) -> Blocks
-fn kmeans.Blocks.label(b: Blocks, i: u64) -> u32
-fn kmeans.Blocks.dist(b: Blocks, i: u64) -> f64
-fn kmeans.Blocks.set(mut b: Blocks, i: u64, label: u32, dist: f64)
-fn kmeans.Blocks.labels(b: Blocks) -> Vec<u32>
-fn kmeans.Blocks.dists(b: Blocks) -> Vec<f64>
-fn kmeans.Blocks.inertia(b: Blocks) -> f64
-fn kmeans.Blocks.recompute_inertia(mut b: Blocks) -> f64
-fn kmeans.Blocks.to_assignment(b: Blocks) -> Assignment
-struct kmeans.Totals { sums: Vec<f64>, counts: Vec<u64>, distsum: f64, const_val: Vec<f64> = [] }
-fn kmeans.Blocks.reduce(b: Blocks, k: u64, d: u64) -> Totals
-struct kmeans.Move { row: u64, from: u32, to: u32 }
-fn kmeans.recover_empty(mut b: Blocks, mut t: Totals, n: u64) -> Vec<Move>
-fn kmeans.means_into(t: Totals, d: u64, narrow: bool, mut cent: Vec<f64>, iteration: u64) fails { Error }
-struct kmeans.StopState { prev: f64 = std.f64.INFINITY, misses: u64 = 0 }
-fn kmeans.StopState.next(mut s: StopState, rule: Stop, err: f64) -> bool
-struct kmeans.Start { rows: Vec<f64>, counts: Vec<u64> }
-enum kmeans.Starts { Drawn { seed: u64 } Replayed { at: Vec<u64> } }
-struct kmeans.Schedule { batch: u64, order: Vec<u32>, starts: Starts }
-fn kmeans.stream(seed: u64, tag: u64) -> std.rand.Rng
-fn kmeans.Schedule.seeded(n: u64, batch: u64, opts: Options) -> Schedule
-fn kmeans.Schedule.replay(n: u64, order: [u32], starts: [u64], opts: Options) -> Schedule fails { Error }
-fn kmeans.Schedule.next_start(s: Schedule, n: u64, it: u64) -> Option<u64>
-fn kmeans.count_labels(labels: [u32], k: u64) -> Vec<u64>
-fn kmeans.hist_pad(metric: Metric, d: u64) -> u64
-fn kmeans.sample_rows(n: u64, k: u64, mut rng: std.rand.Rng) -> Vec<u64>
-fn kmeans.partition_labels(n: u64, k: u64, mut rng: std.rand.Rng) -> Vec<u32>
-fn kmeans.weighted_row(bs: Blocks, n: u64, mut rng: std.rand.Rng) -> u64
-fn kmeans.finish(s: Shape, opts: Options, precision: Precision, move cent: Vec<f64>, move counts: Vec<u64>, bs: Blocks, move history: Vec<f64>, stopped: Stopped) -> Model fails { Error }
-fn kmeans.umin(a: u64, b: u64) -> u64
-fn kmeans.umax(a: u64, b: u64) -> u64
-struct kmeans.Hit { label: u32, dist: f64 }
-struct kmeans.RunningSum { total: f64, dropped: f64 = 0.0, edits: u64 = 0 }
-fn kmeans.RunningSum.apply(mut s: RunningSum, mut bs: Blocks, w: u64, hits: [Hit], n: u64) -> f64
-const kmeans.WINDOW_PAR_WORK: u64 = 131_072
-const kmeans.WINDOW_ROWS: u64 = 256
-struct kmeans.Cent32 { k: u64, d: u64, rows: Vec<f32>, cols: Vec<f32>, kp: u64, metric: Metric, pad: u64, screen: Vec<f32> = [], guard: f32 = 0.0, radii: Vec<f32> }
-fn kmeans.Cent32.from(rows: [f64], k: u64, d: u64, metric: Metric, iteration: u64) -> Cent32 fails { Error }
-const kmeans.NARROW_DIMS_F32: u64 = 32
-fn kmeans.sq_f32(xr: [f32], cr: [f32]) -> f32 requires cr.len() == xr.len()
-fn kmeans.nearest_f32(xr: [f32], c: Cent32) -> (u32, f32)
-fn kmeans.interiors(c: Cent32, prev: f64, n: u64) -> Vec<f32>
-fn kmeans.reassign(xr: [f32], c: Cent32, old: u32) -> (u32, f32)
-fn kmeans.magnitude(x: [f32]) -> f32
-fn kmeans.prepare_screen(mut c: Cent32, peak: f32, prev: f64, n: u64)
-fn kmeans.assign_all_f32(x: [f32], s: Shape, c: Cent32, mut bs: Blocks, acc: bool) needs { std.tasks.Tasks }
-fn kmeans.start_rows_f32(x: [f32], given: [f32], s: Shape, opts: Options) -> Start needs { std.tasks.Tasks } fails { Error }
-fn kmeans.lloyd_f32(x: [f32], s: Shape, move start: Start, opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
-fn kmeans.minibatch_f32(x: [f32], s: Shape, move start: Start, move sched: Schedule, opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
-struct kmeans.Cent64 { k: u64, d: u64, rows: Vec<f64>, cols: Vec<f64>, kp: u64, metric: Metric, pad: u64, .. }
-const kmeans.NARROW_DIMS_F64: u64 = 24
-fn kmeans.Cent64.from(rows: [f64], k: u64, d: u64, metric: Metric, iteration: u64) -> Cent64 fails { Error }
-fn kmeans.sq_f64(xr: [f64], cr: [f64]) -> f64 requires cr.len() == xr.len()
-fn kmeans.nearest_f64(xr: [f64], c: Cent64) -> (u32, f64)
-fn kmeans.assign_all_f64(x: [f64], s: Shape, c: Cent64, mut bs: Blocks, acc: bool) needs { std.tasks.Tasks }
-fn kmeans.start_rows_f64(x: [f64], given: [f64], s: Shape, opts: Options) -> Start needs { std.tasks.Tasks } fails { Error }
-fn kmeans.lloyd_f64(x: [f64], s: Shape, move start: Start, opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
-fn kmeans.minibatch_f64(x: [f64], s: Shape, move start: Start, move sched: Schedule, opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
+fn jwt.verify_typed<T: std.Json>(token: str, key: VerifyingKey, validation: Validation,) -> TypedToken<T> needs { crypto.Crypto } fails { Error }
 enum kmeans.Algorithm { Lloyd MiniBatch { batch: u64 } }
 enum kmeans.Init { PlusPlus RandomSample RandomPartition Given }
 enum kmeans.Metric { Euclidean Histogram { pad_to: u64 = 1 } }
@@ -7658,11 +7635,6 @@ fn kmeans.fit_replay(values: [f64], dims: u64, centroids: [f64], order: [u32], s
 fn kmeans.fit_replay_f32(values: [f32], dims: u64, centroids: [f32], order: [u32], starts: [u64], opts: Options) -> Model needs { std.tasks.Tasks } fails { Error }
 fn kmeans.predict(m: Model, values: [f64]) -> Assignment needs { std.tasks.Tasks } fails { Error }
 fn kmeans.predict_f32(m: Model, values: [f32]) -> Assignment needs { std.tasks.Tasks } fails { Error }
-struct kmeans.Shape { n: u64, d: u64, k: u64 }
-fn kmeans.check_rows(len: u64, dims: u64) -> Shape fails { Error }
-fn kmeans.check_input(len: u64, dims: u64, opts: Options) -> Shape fails { Error }
-fn kmeans.check_finite_f64(values: [f64], base: u64) fails { Error }
-fn kmeans.check_finite_f32(values: [f32], base: u64) fails { Error }
 struct kv.BlobFileWriter { .. }
 fn kv.BlobFileWriter.open(dir: str, file_id: u32) -> BlobFileWriter needs { std.sys.Fs } fails { Error }
 fn kv.BlobFileWriter.is_empty(w: BlobFileWriter) -> bool
@@ -8015,51 +7987,6 @@ layer log.Filter.By(move spec: Filter.Spec): std.Log needs { std.Log }
 fn log.push_jsonl(mut out: std.bytes.Bytes, r: OwnedRecord)
 fn log.format_jsonl(r: OwnedRecord) -> str
 fn log.push_text(mut out: std.bytes.Bytes, r: OwnedRecord, color: bool)
-struct log.internal.SpanMeta { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, start_ns: u64 }
-fn log.internal.span_meta_unpack(move open: std.log.SpanOpen) -> SpanMeta
-fn log.internal.span_meta_pack(m: SpanMeta) -> std.log.SpanOpen
-fn log.internal.span_meta_unpack_opt(move inner: Option<std.log.SpanOpen>) -> Option<SpanMeta>
-fn log.internal.span_meta_pack_opt(m: Option<SpanMeta>) -> Option<std.log.SpanOpen>
-struct log.internal.ActiveSpan { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, start_wall_ns: i64, start_ns: u64, level: std.log.Level, target: str, name: str, fields: Vec<log.OwnedField>, .. }
-struct log.internal.IdGen { .. }
-fn log.internal.id_gen_monotonic() -> IdGen
-fn log.internal.id_gen_seeded(wall_ns: u64, mono_ns: u64) -> IdGen
-fn log.internal.resolve_span_meta(ids: IdGen, eff_parent: Option<std.log.SpanContext>, inner: Option<SpanMeta>, now_ns: u64,) -> (SpanMeta, bool)
-enum log.internal.BeginPreflight { Full, Shadow(Option<std.log.SpanContext>), Ready(Option<std.log.SpanContext>) }
-struct log.internal.SpanTracker { .. }
-fn log.internal.span_tracker_new() -> SpanTracker
-fn log.internal.span_tracker_is_full(t: SpanTracker) -> bool
-fn log.internal.span_tracker_current(t: SpanTracker) -> Option<std.log.SpanContext>
-fn log.internal.span_tracker_resolve_ctx(t: SpanTracker, ctx: Option<std.log.SpanContext>) -> Option<std.log.SpanContext>
-fn log.internal.span_tracker_begin_emitted(mut t: SpanTracker, meta: SpanMeta, level: std.log.Level, target: str, name: str, downstream_opened: bool, start_wall_ns: i64, move fields: Vec<log.OwnedField>,) -> bool
-fn log.internal.span_tracker_preflight(t: SpanTracker, enabled: bool, parent: Option<std.log.SpanContext>) -> BeginPreflight
-fn log.internal.span_tracker_enter_shadow(mut t: SpanTracker, meta: SpanMeta, level: std.log.Level)
-fn log.internal.span_tracker_demote_shadow(mut t: SpanTracker, ctx: std.log.SpanContext)
-fn log.internal.span_tracker_leave_emitted(mut t: SpanTracker, ctx: std.log.SpanContext) -> (Option<ActiveSpan>, bool)
-struct log.otlp.Header { name: str, value: std.Redacted<str> }
-enum log.otlp.ConfigError { InvalidEndpoint { endpoint: str }, UserinfoNotAllowed, InvalidHeader { name: str }, InvalidQueueCapacity, InvalidBatchSize }
-struct log.otlp.Config { endpoint: str = "http://127.0.0.1:4318", service_name: str = "blood", headers: Vec<Header> = [], gzip: bool = true, min_level: std.log.Level = .Info, max_queue: u64 = 4096u64, batch_size: u64 = 256u64, flush_ms: u64 = 1000u64, shutdown_ms: u64 = 2000u64, max_retries: u64 = 2u64 }
-fn log.otlp.Config.from_env(default_service: str = "blood") -> Config needs { std.sys.Env }
-fn log.otlp.Config.validate(config: Config) fails { ConfigError }
-fn log.otlp.traces_url(endpoint: str) -> str
-fn log.otlp.logs_url(endpoint: str) -> str
-fn log.otlp.client_fetch_config(endpoint: str) -> http.ClientFetchConfig
-fn log.otlp.encode_logs(service_name: str, records: [log.OwnedRecord]) -> Vec<u8>
-fn log.otlp.encode_traces(service_name: str, records: [log.OwnedRecord]) -> Vec<u8>
-struct log.otlp.Queue { .. }
-fn log.otlp.Queue.new(capacity: u64 = 4096u64) -> Queue
-fn log.otlp.Queue.cap(q: Queue) -> u64
-fn log.otlp.Queue.len(q: Queue) -> u64
-fn log.otlp.Queue.is_closed(q: Queue) -> bool
-fn log.otlp.Queue.dropped(q: Queue) -> u64
-fn log.otlp.Queue.failed(q: Queue) -> u64
-fn log.otlp.Queue.last_error(q: Queue) -> Option<str>
-fn log.otlp.Queue.shutdown(q: Queue)
-fn log.otlp.Queue.close(move q: Queue)
-layer log.otlp.Exporter(queue: Queue, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Clock }
-fn log.otlp.drain_once(queue: Queue, config: Config) -> u64 needs { http.Client, std.sys.Clock }
-fn log.otlp.run_worker(queue: Queue, config: Config, owner_tid: u64 = 0u64) needs { http.Client, std.sys.Clock }
-fn log.otlp.with_worker<R: ?Discard>(queue: Queue, config: Config, body: () -> R from { body } fails E) -> R needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails E
 enum log.Record.Kind { Event, SpanBegin, SpanEnd }
 enum log.OwnedValue { Str(str), Int(i64), Uint(u64), Float(f64), Bool(bool) }
 struct log.OwnedField { key: str, value: OwnedValue }
@@ -8084,6 +8011,23 @@ fn log.Ring.Buffer.snapshot(buf: Ring.Buffer) -> Vec<OwnedRecord>
 fn log.Ring.Buffer.drain(buf: Ring.Buffer) -> Vec<OwnedRecord>
 fn log.Ring.Buffer.close(move buf: Ring.Buffer)
 layer log.Ring(buf: Ring.Buffer): std.Log needs { std.Log, std.sys.Clock }
+struct log.SpanTracker { .. }
+struct log.SpanTracker.Meta { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, parent_is_remote: bool = false, start_ns: u64 }
+fn log.SpanTracker.Meta.from_open(move open: std.log.SpanOpen) -> SpanTracker.Meta
+fn log.SpanTracker.Meta.to_open(m: SpanTracker.Meta) -> std.log.SpanOpen
+struct log.SpanTracker.Active { ctx: std.log.SpanContext, parent_id: Option<std.log.SpanId>, parent_is_remote: bool = false, start_wall_ns: i64, start_ns: u64, level: std.log.Level, target: str, name: str, fields: Vec<OwnedField>, .. }
+enum log.SpanTracker.Preflight { Full, Shadow(Option<std.log.SpanContext>), Ready(Option<std.log.SpanContext>) }
+struct log.SpanTracker.IdGenerator { .. }
+fn log.SpanTracker.IdGenerator.monotonic() -> SpanTracker.IdGenerator
+fn log.SpanTracker.IdGenerator.seeded(wall_ns: u64, mono_ns: u64) -> SpanTracker.IdGenerator
+fn log.SpanTracker.IdGenerator.resolve(ids: SpanTracker.IdGenerator, eff_parent: Option<std.log.SpanContext>, inner: Option<SpanTracker.Meta>, now_ns: u64,) -> (SpanTracker.Meta, bool)
+fn log.SpanTracker.new() -> SpanTracker
+fn log.SpanTracker.is_full(t: SpanTracker) -> bool
+fn log.SpanTracker.current(t: SpanTracker) -> Option<std.log.SpanContext>
+fn log.SpanTracker.preflight(t: SpanTracker, enabled: bool, parent: Option<std.log.SpanContext>) -> SpanTracker.Preflight
+fn log.SpanTracker.begin_emitted(mut t: SpanTracker, meta: SpanTracker.Meta, level: std.log.Level, target: str, name: str, downstream_opened: bool, start_wall_ns: i64 = 0, move fields: Vec<OwnedField> = [],) -> bool
+fn log.SpanTracker.enter_shadow(mut t: SpanTracker, meta: SpanTracker.Meta, level: std.log.Level)
+fn log.SpanTracker.leave_emitted(mut t: SpanTracker, ctx: std.log.SpanContext) -> (Option<SpanTracker.Active>, bool)
 enum log.Stderr.Format { Text, Pretty, Json, Auto }
 struct log.Stderr.Config { format: Stderr.Format = .Text, min_level: std.log.Level = .Info }
 shareable service log.Stderr.Control
@@ -8184,6 +8128,201 @@ fn materials.eval_recipe(recipe: RecipeId, x_m: f32, y_m: f32, seed: u32) -> Mat
 fn materials.catalog() -> Vec<MatSpec>
 fn materials.find(slug: str) -> Option<MatSpec>
 fn materials.all_slugs() -> Vec<str>
+struct math.DMat3 { x_axis: DVec3 = DVec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: DVec3 = DVec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: DVec3 = DVec3 { x: 0.0, y: 0.0, z: 1.0 } }
+const math.DMat3.ZERO: DMat3 = DMat3 { ... }
+const math.DMat3.IDENTITY: DMat3 = DMat3 { ... }
+fn math.DMat3.from_cols(x_axis: DVec3, y_axis: DVec3, z_axis: DVec3) -> DMat3
+fn math.DMat3.from_diagonal(diag: DVec3) -> DMat3
+fn math.DMat3.from_mat4(m: DMat4) -> DMat3
+fn math.DMat3.from_f32(m: Mat3) -> DMat3
+fn math.DMat3.to_f32(m: DMat3) -> Mat3
+fn math.DMat3.from_quat(rotation: DQuat) -> DMat3
+fn math.DMat3.from_axis_angle(axis: DVec3, angle: f64) -> DMat3
+fn math.DMat3.from_rotation_x(angle: f64) -> DMat3
+fn math.DMat3.from_rotation_y(angle: f64) -> DMat3
+fn math.DMat3.from_rotation_z(angle: f64) -> DMat3
+fn math.DMat3.is_finite(m: DMat3) -> bool
+fn math.DMat3.mul_vec3(m: DMat3, v: DVec3) -> DVec3
+fn math.DMat3.mul(a: DMat3, b: DMat3) -> DMat3
+fn math.DMat3.transpose(m: DMat3) -> DMat3
+fn math.DMat3.determinant(m: DMat3) -> f64
+fn math.DMat3.try_inverse(m: DMat3) -> Option<DMat3>
+fn math.DMat3.solve(m: DMat3, b: DVec3) -> Option<DVec3>
+struct math.DMat4 { x_axis: DVec4 = DVec4 { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }, y_axis: DVec4 = DVec4 { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }, z_axis: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }, w_axis: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+const math.DMat4.ZERO: DMat4 = DMat4 { ... }
+const math.DMat4.IDENTITY: DMat4 = DMat4 { ... }
+fn math.DMat4.from_cols(x_axis: DVec4, y_axis: DVec4, z_axis: DVec4, w_axis: DVec4) -> DMat4
+fn math.DMat4.from_diagonal(diag: DVec4) -> DMat4
+fn math.DMat4.from_mat3(m: DMat3) -> DMat4
+fn math.DMat4.from_mat3_translation(m: DMat3, translation: DVec3) -> DMat4
+fn math.DMat4.from_f32(m: Mat4) -> DMat4
+fn math.DMat4.to_f32(m: DMat4) -> Mat4
+fn math.DMat4.from_translation(translation: DVec3) -> DMat4
+fn math.DMat4.from_scale(scale: DVec3) -> DMat4
+fn math.DMat4.from_quat(rotation: DQuat) -> DMat4
+fn math.DMat4.from_axis_angle(axis: DVec3, angle: f64) -> DMat4
+fn math.DMat4.from_rotation_x(angle: f64) -> DMat4
+fn math.DMat4.from_rotation_y(angle: f64) -> DMat4
+fn math.DMat4.from_rotation_z(angle: f64) -> DMat4
+fn math.DMat4.from_rotation_translation(rotation: DQuat, translation: DVec3) -> DMat4
+fn math.DMat4.from_scale_rotation_translation(scale: DVec3, rotation: DQuat, translation: DVec3) -> DMat4
+fn math.DMat4.is_finite(m: DMat4) -> bool
+fn math.DMat4.mul_vec4(m: DMat4, v: DVec4) -> DVec4
+fn math.DMat4.transform_point3(m: DMat4, p: DVec3) -> DVec3
+fn math.DMat4.transform_vector3(m: DMat4, v: DVec3) -> DVec3
+fn math.DMat4.mul(a: DMat4, b: DMat4) -> DMat4
+fn math.DMat4.transpose(m: DMat4) -> DMat4
+fn math.DMat4.determinant(m: DMat4) -> f64
+fn math.DMat4.try_inverse(m: DMat4) -> Option<DMat4>
+fn math.DMat4.solve(m: DMat4, b: DVec4) -> Option<DVec4>
+fn math.DMat4.look_to_rh(eye: DVec3, dir: DVec3, up: DVec3) -> DMat4
+fn math.DMat4.look_at_rh(eye: DVec3, center: DVec3, up: DVec3) -> DMat4
+fn math.DMat4.perspective_rh_zo(fov_y_rad: f64, aspect: f64, z_near: f64, z_far: f64) -> DMat4
+fn math.DMat4.perspective_rh_no(fov_y_rad: f64, aspect: f64, z_near: f64, z_far: f64) -> DMat4
+fn math.DMat4.perspective_infinite_reverse_rh(fov_y_rad: f64, aspect: f64, z_near: f64) -> DMat4
+fn math.DMat4.orthographic_rh_zo(left: f64, right: f64, bottom: f64, top: f64, z_near: f64, z_far: f64) -> DMat4
+fn math.DMat4.orthographic_rh_no(left: f64, right: f64, bottom: f64, top: f64, z_near: f64, z_far: f64) -> DMat4
+struct math.DQuat { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 1.0 }
+const math.DQuat.ZERO: DQuat = DQuat { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+const math.DQuat.IDENTITY: DQuat = DQuat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+fn math.DQuat.from_xyzw(x: f64, y: f64, z: f64, w: f64) -> DQuat
+fn math.DQuat.from_f32(q: Quat) -> DQuat
+fn math.DQuat.to_f32(q: DQuat) -> Quat
+fn math.DQuat.from_axis_angle(axis: DVec3, angle: f64) -> DQuat
+fn math.DQuat.from_rotation_x(angle: f64) -> DQuat
+fn math.DQuat.from_rotation_y(angle: f64) -> DQuat
+fn math.DQuat.from_rotation_z(angle: f64) -> DQuat
+fn math.DQuat.from_euler(order: EulerRot, a: f64, b: f64, c: f64) -> DQuat
+fn math.DQuat.from_rotation_arc(from: DVec3, to: DVec3) -> DQuat
+fn math.DQuat.from_mat3(m: DMat3) -> DQuat
+fn math.DQuat.is_finite(q: DQuat) -> bool
+fn math.DQuat.dot(a: DQuat, b: DQuat) -> f64
+fn math.DQuat.length_sq(q: DQuat) -> f64
+fn math.DQuat.length(q: DQuat) -> f64
+fn math.DQuat.conjugate(q: DQuat) -> DQuat
+fn math.DQuat.try_normalize(q: DQuat) -> Option<DQuat>
+fn math.DQuat.normalize_or_identity(q: DQuat) -> DQuat
+fn math.DQuat.inverse(q: DQuat) -> DQuat
+fn math.DQuat.mul(a: DQuat, b: DQuat) -> DQuat
+fn math.DQuat.mul_vec3(q: DQuat, v: DVec3) -> DVec3
+fn math.DQuat.nlerp(a: DQuat, b: DQuat, t: f64) -> DQuat
+fn math.DQuat.slerp(a: DQuat, b: DQuat, t: f64) -> DQuat
+fn math.DQuat.to_mat3(q: DQuat) -> DMat3
+fn math.DQuat.to_axis_angle(q: DQuat) -> (DVec3, f64)
+fn math.DQuat.to_euler(q: DQuat, order: EulerRot) -> DVec3
+struct math.DVec2 { x: f64 = 0.0, y: f64 = 0.0 }
+const math.DVec2.ZERO: DVec2 = DVec2 { x: 0.0, y: 0.0 }
+const math.DVec2.ONE: DVec2 = DVec2 { x: 1.0, y: 1.0 }
+const math.DVec2.X: DVec2 = DVec2 { x: 1.0, y: 0.0 }
+const math.DVec2.Y: DVec2 = DVec2 { x: 0.0, y: 1.0 }
+const math.DVec2.NEG_X: DVec2 = DVec2 { x: -1.0, y: 0.0 }
+const math.DVec2.NEG_Y: DVec2 = DVec2 { x: 0.0, y: -1.0 }
+fn math.DVec2.new(x: f64, y: f64) -> DVec2
+fn math.DVec2.splat(v: f64) -> DVec2
+fn math.DVec2.from_f32(a: Vec2) -> DVec2
+fn math.DVec2.to_f32(a: DVec2) -> Vec2
+fn math.DVec2.extend(a: DVec2, z: f64) -> DVec3
+fn math.DVec2.add(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.sub(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.mul(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.div(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.scale(a: DVec2, s: f64) -> DVec2
+fn math.DVec2.neg(a: DVec2) -> DVec2
+fn math.DVec2.dot(a: DVec2, b: DVec2) -> f64
+fn math.DVec2.length_sq(a: DVec2) -> f64
+fn math.DVec2.length(a: DVec2) -> f64
+fn math.DVec2.distance_sq(a: DVec2, b: DVec2) -> f64
+fn math.DVec2.distance(a: DVec2, b: DVec2) -> f64
+fn math.DVec2.is_finite(a: DVec2) -> bool
+fn math.DVec2.try_normalize(a: DVec2) -> Option<DVec2>
+fn math.DVec2.normalize_or_zero(a: DVec2) -> DVec2
+fn math.DVec2.lerp(a: DVec2, b: DVec2, t: f64) -> DVec2
+fn math.DVec2.abs(a: DVec2) -> DVec2
+fn math.DVec2.min(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.max(a: DVec2, b: DVec2) -> DVec2
+fn math.DVec2.clamp(a: DVec2, lo: DVec2, hi: DVec2) -> DVec2
+fn math.DVec2.floor(a: DVec2) -> DVec2
+fn math.DVec2.ceil(a: DVec2) -> DVec2
+fn math.DVec2.round(a: DVec2) -> DVec2
+fn math.DVec2.fract(a: DVec2) -> DVec2
+struct math.DVec3 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+const math.DVec3.ZERO: DVec3 = DVec3 { x: 0.0, y: 0.0, z: 0.0 }
+const math.DVec3.ONE: DVec3 = DVec3 { x: 1.0, y: 1.0, z: 1.0 }
+const math.DVec3.X: DVec3 = DVec3 { x: 1.0, y: 0.0, z: 0.0 }
+const math.DVec3.Y: DVec3 = DVec3 { x: 0.0, y: 1.0, z: 0.0 }
+const math.DVec3.Z: DVec3 = DVec3 { x: 0.0, y: 0.0, z: 1.0 }
+const math.DVec3.NEG_X: DVec3 = DVec3 { x: -1.0, y: 0.0, z: 0.0 }
+const math.DVec3.NEG_Y: DVec3 = DVec3 { x: 0.0, y: -1.0, z: 0.0 }
+const math.DVec3.NEG_Z: DVec3 = DVec3 { x: 0.0, y: 0.0, z: -1.0 }
+fn math.DVec3.new(x: f64, y: f64, z: f64) -> DVec3
+fn math.DVec3.splat(v: f64) -> DVec3
+fn math.DVec3.from_f32(a: Vec3) -> DVec3
+fn math.DVec3.to_f32(a: DVec3) -> Vec3
+fn math.DVec3.extend(a: DVec3, w: f64) -> DVec4
+fn math.DVec3.truncate(a: DVec3) -> DVec2
+fn math.DVec3.add(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.sub(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.mul(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.div(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.scale(a: DVec3, s: f64) -> DVec3
+fn math.DVec3.neg(a: DVec3) -> DVec3
+fn math.DVec3.dot(a: DVec3, b: DVec3) -> f64
+fn math.DVec3.cross(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.length_sq(a: DVec3) -> f64
+fn math.DVec3.length(a: DVec3) -> f64
+fn math.DVec3.distance_sq(a: DVec3, b: DVec3) -> f64
+fn math.DVec3.distance(a: DVec3, b: DVec3) -> f64
+fn math.DVec3.is_finite(a: DVec3) -> bool
+fn math.DVec3.try_normalize(a: DVec3) -> Option<DVec3>
+fn math.DVec3.normalize_or_zero(a: DVec3) -> DVec3
+fn math.DVec3.lerp(a: DVec3, b: DVec3, t: f64) -> DVec3
+fn math.DVec3.abs(a: DVec3) -> DVec3
+fn math.DVec3.min(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.max(a: DVec3, b: DVec3) -> DVec3
+fn math.DVec3.clamp(a: DVec3, lo: DVec3, hi: DVec3) -> DVec3
+fn math.DVec3.floor(a: DVec3) -> DVec3
+fn math.DVec3.ceil(a: DVec3) -> DVec3
+fn math.DVec3.round(a: DVec3) -> DVec3
+fn math.DVec3.fract(a: DVec3) -> DVec3
+struct math.DVec4 { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0, w: f64 = 0.0 }
+const math.DVec4.ZERO: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
+const math.DVec4.ONE: DVec4 = DVec4 { x: 1.0, y: 1.0, z: 1.0, w: 1.0 }
+const math.DVec4.X: DVec4 = DVec4 { x: 1.0, y: 0.0, z: 0.0, w: 0.0 }
+const math.DVec4.Y: DVec4 = DVec4 { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
+const math.DVec4.Z: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 1.0, w: 0.0 }
+const math.DVec4.W: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+const math.DVec4.NEG_X: DVec4 = DVec4 { x: -1.0, y: 0.0, z: 0.0, w: 0.0 }
+const math.DVec4.NEG_Y: DVec4 = DVec4 { x: 0.0, y: -1.0, z: 0.0, w: 0.0 }
+const math.DVec4.NEG_Z: DVec4 = DVec4 { x: 0.0, y: 0.0, z: -1.0, w: 0.0 }
+const math.DVec4.NEG_W: DVec4 = DVec4 { x: 0.0, y: 0.0, z: 0.0, w: -1.0 }
+fn math.DVec4.new(x: f64, y: f64, z: f64, w: f64) -> DVec4
+fn math.DVec4.splat(v: f64) -> DVec4
+fn math.DVec4.from_f32(a: Vec4) -> DVec4
+fn math.DVec4.to_f32(a: DVec4) -> Vec4
+fn math.DVec4.truncate(a: DVec4) -> DVec3
+fn math.DVec4.add(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.sub(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.mul(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.div(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.scale(a: DVec4, s: f64) -> DVec4
+fn math.DVec4.neg(a: DVec4) -> DVec4
+fn math.DVec4.dot(a: DVec4, b: DVec4) -> f64
+fn math.DVec4.length_sq(a: DVec4) -> f64
+fn math.DVec4.length(a: DVec4) -> f64
+fn math.DVec4.distance_sq(a: DVec4, b: DVec4) -> f64
+fn math.DVec4.distance(a: DVec4, b: DVec4) -> f64
+fn math.DVec4.is_finite(a: DVec4) -> bool
+fn math.DVec4.try_normalize(a: DVec4) -> Option<DVec4>
+fn math.DVec4.normalize_or_zero(a: DVec4) -> DVec4
+fn math.DVec4.lerp(a: DVec4, b: DVec4, t: f64) -> DVec4
+fn math.DVec4.abs(a: DVec4) -> DVec4
+fn math.DVec4.min(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.max(a: DVec4, b: DVec4) -> DVec4
+fn math.DVec4.clamp(a: DVec4, lo: DVec4, hi: DVec4) -> DVec4
+fn math.DVec4.floor(a: DVec4) -> DVec4
+fn math.DVec4.ceil(a: DVec4) -> DVec4
+fn math.DVec4.round(a: DVec4) -> DVec4
+fn math.DVec4.fract(a: DVec4) -> DVec4
 struct math.Aabb { min: Vec3 = Vec3 { x: std.f32.INFINITY, y: std.f32.INFINITY, z: std.f32.INFINITY }, max: Vec3 = Vec3 { x: std.f32.NEG_INFINITY, y: std.f32.NEG_INFINITY, z: std.f32.NEG_INFINITY } }
 const math.Aabb.EMPTY: Aabb = Aabb { ... }
 fn math.Aabb.new(min: Vec3, max: Vec3) -> Aabb
@@ -8539,47 +8678,453 @@ enum mcp.ChangePolicy { Fixed Notify }
 enum mcp.LoggingPolicy { Disabled Enabled { initial: LogLevel } }
 enum mcp.Resource.Source { Disabled Static { items: Vec<Resource> } Dynamic }
 enum mcp.Prompt.Source { Disabled Static { items: Vec<Prompt> } Dynamic }
-struct mcp.Catalog.Spec { tools: Vec<Tool> = [], resources: Resource.Source = .Disabled, resource_templates: Vec<Resource.Template> = [], prompts: Prompt.Source = .Disabled }
+struct mcp.Catalog.Spec { tools: Vec<Tool> = [], tools_page_size: Option<u64> = .None, resources: Resource.Source = .Disabled, resource_templates: Vec<Resource.Template> = [], prompts: Prompt.Source = .Disabled }
 struct mcp.Catalog { .. }
 fn mcp.Catalog.new(move spec: Catalog.Spec = Catalog.Spec {}) -> Catalog fails { Error }
 fn mcp.Catalog.tools(c: Catalog) -> [Tool] from { c }
+struct mcp.client.Client.Config { client: mcp.Implementation, mode: ProtocolMode = .Auto, prior: Option<Prior> = .None, capabilities: Option<mcp.JsonObject> = .None, send_client_info: bool = true, max_message_bytes: u64 = 16_777_216, max_in_flight: u64 = 64, max_outbound_messages: u64 = 256 }
+fn mcp.client.Client.Config.new(move name: str, move version: str) -> Client.Config
+struct mcp.client.Client { .. }
+fn mcp.client.Client.new(move config: Client.Config) -> Client fails { Error }
+fn mcp.client.Client.start(mut c: Client) -> Option<CallId> fails { Error }
+fn mcp.client.Client.probe_timed_out(mut c: Client) -> Option<CallId> fails { Error }
+fn mcp.client.Client.phase(c: Client) -> view Phase from { c }
+fn mcp.client.Client.protocol_version(c: Client) -> Option<str>
+fn mcp.client.Client.era(c: Client) -> Option<mcp.Version.Era>
+fn mcp.client.Client.server_info(c: Client) -> Option<mcp.Implementation>
+fn mcp.client.Client.capabilities(c: Client) -> Option<mcp.JsonObject>
+fn mcp.client.Client.instructions(c: Client) -> Option<str>
+fn mcp.client.Client.max_message_bytes(c: Client) -> u64
+fn mcp.client.Client.in_flight_len(c: Client) -> u64
+fn mcp.client.Client.has_outbound(c: Client) -> bool
+fn mcp.client.Client.take_outbound(mut c: Client) -> Vec<Outbound>
+fn mcp.client.Client.request(mut c: Client, method: str, params: Option<mcp.JsonObject> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.discover(mut c: Client, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_tools_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.call_tool(mut c: Client, name: str, arguments: Option<mcp.JsonObject> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_resources_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_resource_templates_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.read_resource(mut c: Client, uri: str, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.list_prompts_page(mut c: Client, cursor: Option<str> = .None, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.get_prompt(mut c: Client, name: str, arguments: [(str, str)] = [], move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.Client.cancel(mut c: Client, id: CallId, reason: Option<str> = .None) -> bool
+fn mcp.client.Client.fail_call(mut c: Client, id: CallId, move err: Error) -> Option<Event>
+fn mcp.client.Client.stream_ended(mut c: Client, id: CallId) -> Option<Event>
+fn mcp.client.Client.close(mut c: Client, reason: str, stderr_tail: Option<str> = .None,) -> Vec<Event>
+fn mcp.client.Client.feed(mut c: Client, message: [u8]) -> Option<Event>
+const mcp.client.ERROR_HEADER_MISMATCH: i32 = -32020
+const mcp.client.ERROR_MISSING_CLIENT_CAPABILITY: i32 = mcp.ERROR_MISSING_CLIENT_CAPABILITY
+const mcp.client.ERROR_UNSUPPORTED_PROTOCOL_VERSION: i32 = mcp.ERROR_UNSUPPORTED_PROTOCOL_VERSION
+const mcp.client.ERROR_RESOURCE_NOT_FOUND: i32 = mcp.ERROR_RESOURCE_NOT_FOUND
+enum mcp.client.Execution { NotStarted MayHaveRun }
+enum mcp.client.HttpKind { Auth Forbidden SessionExpired Other }
+enum mcp.client.Error.Kind { Protocol { code: i32, data: Option<str> } Http { status: u16, kind: HttpKind } Transport Closed { stderr_tail: Option<str> } ReplyLost Interrupted VersionMismatch { supported: Vec<str> } InvalidMessage LimitExceeded InvalidConfig OAuth }
+struct mcp.client.Error { kind: Error.Kind, execution: Execution, message: str, retry_after: Option<std.time.Duration> = .None }
+fn mcp.client.Error.is_transient(e: Error) -> bool
+struct mcp.client.RetryPolicy { max_retries: u64 = 2, initial_backoff: std.time.Duration = std.time.millis(250), factor: u64 = 4 }
+fn mcp.client.RetryPolicy.disabled() -> RetryPolicy
+struct mcp.client.CallTimeout { idle: Option<std.time.Duration> = .Some(std.time.seconds(300)), total: Option<std.time.Duration> = .None }
+enum mcp.client.ProbeVerdict { Modern Legacy VersionMismatch { supported: Vec<str> } Auth { status: u16, kind: HttpKind } Transient { status: u16, allow_legacy_fallback: bool } Failed { error: Error } }
+fn mcp.client.classify_http_probe(status: u16, body: [u8]) -> ProbeVerdict
+fn mcp.client.is_legacy_session_expired(status: u16, body: [u8]) -> bool
+struct mcp.client.RoundPolicy { max_rounds: u64 = 10 }
+fn mcp.client.RoundPolicy.check(policy: RoundPolicy, completed_rounds: u64) fails { Error }
+fn mcp.client.elicitation_capability(support: mcp.ElicitationSupport = mcp.ElicitationSupport { form: true },) -> mcp.JsonObject fails { Error }
+fn mcp.client.decode_input_required(outcome: CallOutcome, limits: mcp.InputLimits = mcp.InputLimits {},) -> Option<InputRequired> fails { Error }
+fn mcp.client.decode_response_input_required(call: CallId, response: Response, limits: mcp.InputLimits = mcp.InputLimits {},) -> Option<InputRequired> fails { Error }
+fn mcp.client.with_input(move options: RequestOptions, responses: [(str, mcp.InputResponse)], request_state: Option<str> = .None, limits: mcp.InputLimits = mcp.InputLimits {},) -> RequestOptions fails { Error }
+fn mcp.client.decline_all(required: InputRequired) -> Vec<(str, mcp.InputResponse)>
+fn mcp.client.cancel_all(required: InputRequired) -> Vec<(str, mcp.InputResponse)>
+struct mcp.client.ResourceUpdated { uri: str, subscription_id: Option<jsonrpc.Id> = .None }
+fn mcp.client.subscription_id_matches_call(id: jsonrpc.Id, call: CallId) -> bool
+fn mcp.client.Client.listen_subscriptions(mut c: Client, notifications: mcp.SubscriptionFilter, move options: RequestOptions = RequestOptions {},) -> CallId fails { Error }
+fn mcp.client.decode_subscription_ack(method: str, params: Option<mcp.JsonValue>,) -> Option<mcp.SubscriptionAck> fails { Error }
+fn mcp.client.decode_subscription_result(value: mcp.JsonValue,) -> mcp.SubscriptionResult fails { Error }
+fn mcp.client.decode_resource_updated(method: str, params: Option<mcp.JsonValue>,) -> Option<ResourceUpdated> fails { Error }
+const mcp.client.HEADER_PROTOCOL_VERSION: str = "MCP-Protocol-Version"
+const mcp.client.HEADER_SESSION_ID: str = "Mcp-Session-Id"
+const mcp.client.HEADER_MCP_METHOD: str = "Mcp-Method"
+const mcp.client.HEADER_MCP_NAME: str = "Mcp-Name"
+const mcp.client.HEADER_MCP_PARAM_PREFIX: str = "Mcp-Param-"
+enum mcp.client.ProtocolMode { Auto Legacy Modern }
+enum mcp.client.Prior { Legacy Modern { discover: Option<DiscoverResult> } }
+struct mcp.client.CallId { .. }
+fn mcp.client.CallId.wire_id(id: CallId) -> i64
+struct mcp.client.SendContext { call: Option<CallId> = .None, method: Option<str> = .None, mcp_name: Option<str> = .None, protocol_version: Option<str> = .None, headers: Vec<(str, str)> = [] }
+struct mcp.client.Outbound { bytes: Vec<u8>, context: SendContext }
+struct mcp.client.RequestOptions { meta: Option<mcp.JsonObject> = .None, capabilities: Option<mcp.JsonObject> = .None, progress_token: Option<mcp.Progress.Token> = .None, mcp_name: Option<str> = .None, headers: Vec<(str, str)> = [], input: Option<mcp.InputContinuation> = .None }
+struct mcp.client.CacheHint { ttl_ms: u64, scope: mcp.CachePolicy.Scope }
+struct mcp.client.DiscoverResult { supported_versions: Vec<str>, capabilities: mcp.JsonObject, server_info: Option<mcp.Implementation> = .None, instructions: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: mcp.JsonObject, output_schema: Option<mcp.JsonObject> = .None, annotations: Option<mcp.Tool.Annotations> = .None, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.SkippedTool { index: u64, reason: str }
+struct mcp.client.ToolPage { tools: Vec<Tool>, skipped: Vec<SkippedTool> = [], next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+enum mcp.client.Content { Text { text: str } Image { data_base64: str, mime_type: str } Audio { data_base64: str, mime_type: str } Resource { resource: mcp.Resource.Contents } ResourceLink { uri: str name: str description: Option<str> = .None mime_type: Option<str> = .None } Unknown { kind: str, raw: mcp.JsonObject } }
+struct mcp.client.ToolResult { content: Vec<Content>, structured: Option<mcp.JsonValue> = .None, is_error: bool = false, meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+struct mcp.client.InputRequired { call: CallId, request_state: Option<str> = .None, input_requests: Vec<(str, mcp.InputRequest)> = [], meta: Option<mcp.JsonObject> = .None, raw: mcp.JsonObject }
+enum mcp.client.CallOutcome { Complete { result: ToolResult } InputRequired { required: InputRequired } Other { result_type: str, raw: mcp.JsonObject } }
+struct mcp.client.ResourcePage { resources: Vec<mcp.Resource>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.TemplatePage { templates: Vec<mcp.Resource.Template>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.ResourceRead { contents: Vec<mcp.Resource.Contents>, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PromptPage { prompts: Vec<mcp.Prompt>, next_cursor: Option<str> = .None, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PromptMessage { role: mcp.Role, content: Content }
+struct mcp.client.PromptResult { description: Option<str> = .None, messages: Vec<PromptMessage>, cache: Option<CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.client.PageLimits { max_pages: u64 = 1_000, max_items: u64 = 10_000, max_cursor_bytes: u64 = 65_536 }
+struct mcp.client.PageCursorTracker { .. }
+fn mcp.client.PageCursorTracker.new(limits: PageLimits = PageLimits {}) -> PageCursorTracker fails { Error }
+fn mcp.client.PageCursorTracker.record(mut t: PageCursorTracker, item_count: u64, next_cursor: Option<str>,) -> Option<str> fails { Error }
+fn mcp.client.PageCursorTracker.pages(t: PageCursorTracker) -> u64
+fn mcp.client.PageCursorTracker.items(t: PageCursorTracker) -> u64
+enum mcp.client.Phase { Idle Probing { call: CallId } Initializing { call: CallId } Ready { version: str, era: mcp.Version.Era } Closed { reason: str } }
+enum mcp.client.Response { Discover { result: DiscoverResult } Tools { page: ToolPage } CallTool { outcome: CallOutcome } Resources { page: ResourcePage } ResourceTemplates { page: TemplatePage } ReadResource { result: ResourceRead } Prompts { page: PromptPage } GetPrompt { result: PromptResult } InputRequired { required: InputRequired } Raw { value: mcp.JsonValue } }
+enum mcp.client.Event { Ready { version: str, era: mcp.Version.Era, discover: Option<DiscoverResult> } ProbeFallback { call: CallId, reason: str } Response { call: CallId, response: Response } Failed { call: CallId, error: Error } Progress { call: Option<CallId>, token: mcp.Progress.Token, progress: mcp.Progress } ListChanged { kind: mcp.ListKind } Notification { method: str, params: Option<mcp.JsonValue> } InvalidMessage { error: Error } }
+enum mcp.client.HeaderType { String Integer Boolean }
+struct mcp.client.HeaderParam { property: str, token: str, header: str, kind: HeaderType }
+fn mcp.client.is_http_token(s: str) -> bool
+fn mcp.client.mcp_name_header(name: str) -> Option<(str, str)>
+fn mcp.client.validate_mcp_headers(input_schema: mcp.JsonObject) -> Vec<HeaderParam> fails { Error }
+fn mcp.client.extract_mcp_headers(input_schema: mcp.JsonObject, arguments: mcp.JsonObject,) -> Vec<(str, str)> fails { Error }
 const mcp.ERROR_RESOURCE_NOT_FOUND: i32 = -32002
+const mcp.ERROR_MISSING_CLIENT_CAPABILITY: i32 = -32021
 const mcp.ERROR_UNSUPPORTED_PROTOCOL_VERSION: i32 = -32022
-const mcp.DEFAULT_MAX_MESSAGE_BYTES: u64 = 4_194_304
+const mcp.DEFAULT_MAX_MESSAGE_BYTES: u64 = 16_777_216
 const mcp.DEFAULT_MAX_IN_FLIGHT: u64 = 64
-enum mcp.Error.Kind { InvalidSchema InvalidJsonObject EmptyName DuplicateTool DuplicateResource DuplicateTemplate DuplicatePrompt InvalidConfig }
+enum mcp.Error.Kind { InvalidSchema InvalidJsonObject InvalidJsonValue EmptyName DuplicateTool DuplicateResource DuplicateTemplate DuplicatePrompt InvalidConfig }
 struct mcp.Error { kind: Error.Kind, message: str }
-fn mcp.resource_not_found(uri: str) -> jsonrpc.RpcError
+fn mcp.resource_not_found(uri: str, message: str = "Resource not found") -> jsonrpc.RpcError
+fn mcp.missing_client_capability(required_capabilities: JsonObject, message: str = "Missing required client capability",) -> jsonrpc.RpcError
 fn mcp.unsupported_protocol_version(requested: str) -> jsonrpc.RpcError
+fn mcp.events.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.poll(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, max_events: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.open_stream(mut client: mcp.client.Client, name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, max_age_ms: Option<u64> = .None, heartbeat_ms: Option<u64> = .None,) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.subscribe(mut client: mcp.client.Client, params: SubscribeParams, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.unsubscribe(mut client: mcp.client.Client, params: UnsubscribeParams, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.events.decode_list(value: mcp.JsonValue) -> EventTypePage fails { Error }
+fn mcp.events.decode_poll(value: mcp.JsonValue) -> PollResult fails { Error }
+fn mcp.events.decode_subscribe(value: mcp.JsonValue) -> SubscribeResult fails { Error }
+fn mcp.events.decode_notification(method: str, params: Option<mcp.JsonValue>,) -> Option<Result<StreamMessage, Error>>
+struct mcp.events.StreamPolicy { missed_heartbeats: u64 = 3, ungranted_heartbeat: std.time.Duration = std.time.seconds(30), poll_interval_floor: std.time.Duration = std.time.seconds(3), max_replay_age: std.time.Duration = std.time.seconds(3_600), max_list_pages: u64 = 100 }
+fn mcp.events.StreamPolicy.validate(p: StreamPolicy) fails { Error }
+struct mcp.events.HeartbeatTracker { .. }
+fn mcp.events.HeartbeatTracker.new(started_ns: u64, policy: StreamPolicy = StreamPolicy {},) -> HeartbeatTracker fails { Error }
+fn mcp.events.HeartbeatTracker.on_grant(mut t: HeartbeatTracker, interval_ms: u64, now_ns: u64,) fails { Error }
+fn mcp.events.HeartbeatTracker.on_activity(mut t: HeartbeatTracker, now_ns: u64)
+fn mcp.events.HeartbeatTracker.is_granted(t: HeartbeatTracker) -> bool
+fn mcp.events.HeartbeatTracker.deadline_ns(t: HeartbeatTracker) -> u64
+fn mcp.events.HeartbeatTracker.is_dead(t: HeartbeatTracker, now_ns: u64) -> bool
+fn mcp.events.clamp_poll_interval(server_ms: u64, policy: StreamPolicy = StreamPolicy {},) -> std.time.Duration fails { Error }
+struct mcp.events.EventDeduper { .. }
+fn mcp.events.EventDeduper.new(capacity: u64 = 1_024) -> EventDeduper fails { Error }
+fn mcp.events.EventDeduper.record(mut d: EventDeduper, event_id: str) -> bool
+fn mcp.events.EventDeduper.contains(d: EventDeduper, event_id: str) -> bool
+fn mcp.events.EventDeduper.len(d: EventDeduper) -> u64
+fn mcp.events.EventDeduper.is_empty(d: EventDeduper) -> bool
+fn mcp.events.EventDeduper.clear(mut d: EventDeduper)
+struct mcp.events.Catalog.Spec { events: Vec<EventType> = [], page_size: Option<u64> = .None }
+struct mcp.events.Catalog { .. }
+fn mcp.events.Catalog.new(move spec: Catalog.Spec = Catalog.Spec {}) -> Catalog fails { Error }
+fn mcp.events.Catalog.len(c: Catalog) -> u64
+fn mcp.events.Catalog.is_empty(c: Catalog) -> bool
+fn mcp.events.Catalog.get_cloned(c: Catalog, name: str) -> Option<EventType>
+fn mcp.events.parse_request(req: mcp.RawRequest) -> Option<Result<ServerRequest, jsonrpc.RpcError>>
+fn mcp.events.reply_list(mut session: mcp.Session, id: mcp.CallId, catalog: Catalog, cursor: Option<str> = .None,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_poll(mut session: mcp.Session, id: mcp.CallId, result: PollResult,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_subscribe(mut session: mcp.Session, id: mcp.CallId, result: SubscribeResult,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_unsubscribe(mut session: mcp.Session, id: mcp.CallId,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.reply_stream_end(mut session: mcp.Session, id: mcp.CallId, subscription_id: SubscriptionId,) -> mcp.ReplyStatus fails { Error }
+fn mcp.events.emit_stream(mut session: mcp.Session, call: mcp.CallId, msg: StreamMessage) -> bool
+const mcp.events.EXTENSION_ID: str = "io.modelcontextprotocol/events"
+const mcp.events.MIN_PROTOCOL_VERSION: str = "2026-07-28"
+const mcp.events.META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+const mcp.events.HEADER_SUBSCRIPTION_ID: str = "X-MCP-Subscription-Id"
+const mcp.events.HEADER_WEBHOOK_ID: str = "webhook-id"
+const mcp.events.HEADER_WEBHOOK_TIMESTAMP: str = "webhook-timestamp"
+const mcp.events.HEADER_WEBHOOK_SIGNATURE: str = "webhook-signature"
+const mcp.events.WELL_KNOWN_RECEIVER_PATH: str = "/.well-known/mcp-webhook-receiver.json"
+const mcp.events.METHOD_LIST: str = "events/list"
+const mcp.events.METHOD_POLL: str = "events/poll"
+const mcp.events.METHOD_STREAM: str = "events/stream"
+const mcp.events.METHOD_SUBSCRIBE: str = "events/subscribe"
+const mcp.events.METHOD_UNSUBSCRIBE: str = "events/unsubscribe"
+const mcp.events.NOTIFY_LIST_CHANGED: str = "notifications/events/list_changed"
+const mcp.events.NOTIFY_ACTIVE: str = "notifications/events/active"
+const mcp.events.NOTIFY_EVENT: str = "notifications/events/event"
+const mcp.events.NOTIFY_HEARTBEAT: str = "notifications/events/heartbeat"
+const mcp.events.NOTIFY_ERROR: str = "notifications/events/error"
+const mcp.events.NOTIFY_TERMINATED: str = "notifications/events/terminated"
+const mcp.events.ERROR_NOT_FOUND: i32 = -32023
+const mcp.events.ERROR_FORBIDDEN: i32 = -32024
+const mcp.events.ERROR_RESOURCE_EXHAUSTED: i32 = -32025
+const mcp.events.ERROR_UNSUPPORTED: i32 = -32026
+const mcp.events.ERROR_CALLBACK_ENDPOINT: i32 = -32027
+fn mcp.events.is_stream_rejected(code: i32) -> bool
+fn mcp.events.name_header_mappings() -> Vec<(str, str)>
+enum mcp.events.Error.Kind { InvalidConfig InvalidMessage InvalidSecret EmptyName DuplicateEvent EmptyDelivery InvalidSchema }
+struct mcp.events.Error { kind: Error.Kind, message: str }
+struct mcp.events.Capability { list_changed: bool = false }
+fn mcp.events.server_capability(list_changed: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.events.client_capability() -> mcp.JsonObject fails { Error }
+fn mcp.events.server_supports(caps: mcp.JsonObject) -> Option<Capability>
+enum mcp.events.DeliveryMode { Poll Push Webhook Other { name: str } }
+fn mcp.events.DeliveryMode.parse(raw: str) -> DeliveryMode
+fn mcp.events.DeliveryMode.to_str(mode: DeliveryMode) -> str
+struct mcp.events.EventType { name: str, title: Option<str> = .None, description: str, delivery: Vec<DeliveryMode>, input_schema: mcp.JsonObject, payload_schema: mcp.JsonObject, meta: Option<mcp.JsonObject> = .None, raw: Option<mcp.JsonObject> = .None }
+struct mcp.events.SkippedEventType { index: u64, reason: str }
+struct mcp.events.EventTypePage { events: Vec<EventType>, skipped: Vec<SkippedEventType> = [], next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.Occurrence { event_id: str, name: str, timestamp: str, data: mcp.JsonObject, cursor: Option<str> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.PollParams { name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, max_events: Option<u64> = .None }
+struct mcp.events.PollResult { events: Vec<Occurrence>, cursor: Option<str> = .None, truncated: bool = false, has_more: bool = false, next_poll_ms: u64, meta: Option<mcp.JsonObject> = .None }
+enum mcp.events.SubscriptionId { Int { value: i64 } Str { value: str } }
+fn mcp.events.SubscriptionId.from_call(call: mcp.client.CallId) -> SubscriptionId
+fn mcp.events.SubscriptionId.from_rpc_id(id: jsonrpc.Id) -> Option<SubscriptionId>
+fn mcp.events.SubscriptionId.matches_call(id: SubscriptionId, call: mcp.client.CallId) -> bool
+struct mcp.events.StreamParams { name: str, arguments: Option<mcp.JsonObject> = .None, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, heartbeat_ms: Option<u64> = .None }
+enum mcp.events.StreamMessage { Active { subscription_id: SubscriptionId cursor: Option<str> truncated: bool heartbeat_ms: u64 } Event { subscription_id: SubscriptionId occurrence: Occurrence } Heartbeat { subscription_id: SubscriptionId cursor: Option<str> } Error { subscription_id: SubscriptionId error: jsonrpc.RpcError } Terminated { subscription_id: SubscriptionId error: jsonrpc.RpcError } ListChanged { meta: Option<mcp.JsonObject> = .None } }
+fn mcp.events.StreamMessage.subscription_id(msg: StreamMessage) -> Option<SubscriptionId>
+enum mcp.events.TtlRequest { ServerDefault NoExpiry Millis { value: u64 } }
+struct mcp.events.WebhookDelivery { url: str, secret: str }
+impl std.Show for mcp.events.WebhookDelivery
+struct mcp.events.SubscribeParams { name: str, arguments: Option<mcp.JsonObject> = .None, delivery: WebhookDelivery, cursor: Option<str> = .None, max_age_ms: Option<u64> = .None, ttl: TtlRequest = .ServerDefault }
+enum mcp.events.WebhookErrorCategory { ConnectionRefused Timeout TlsError Http4xx Http5xx ChallengeFailed }
+fn mcp.events.WebhookErrorCategory.parse(raw: str) -> Option<WebhookErrorCategory>
+fn mcp.events.WebhookErrorCategory.to_str(cat: WebhookErrorCategory) -> str
+struct mcp.events.DeliveryStatus { active: bool, last_delivery_at: Option<str> = .None, last_error: Option<WebhookErrorCategory> = .None, failed_since: Option<str> = .None, throttled: Option<bool> = .None, retry_after_ms: Option<u64> = .None }
+struct mcp.events.SubscribeResult { id: str, refresh_before: Option<str> = .None, cursor: Option<str> = .None, truncated: bool = false, delivery_status: Option<DeliveryStatus> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.events.UnsubscribeParams { name: str, arguments: Option<mcp.JsonObject> = .None, url: str }
+enum mcp.events.WebhookBody { Event { occurrence: Occurrence } Gap { cursor: Option<str> } Terminated { error: jsonrpc.RpcError } Verification { challenge: str } }
+enum mcp.events.ServerRequest { List { cursor: Option<str> } Poll { params: PollParams } Stream { params: StreamParams } Subscribe { params: SubscribeParams } Unsubscribe { params: UnsubscribeParams } }
+fn mcp.events.is_valid_webhook_id(id: str) -> bool
+fn mcp.events.validate_webhook_secret(secret: str) fails { Error }
+fn mcp.events.sign_webhook(secret: str, webhook_id: str, timestamp_secs: i64, body: [u8],) -> str needs { crypto.Crypto } fails { Error, crypto.Error }
+fn mcp.events.verify_webhook_timestamp(timestamp_header: str, now_secs: i64, max_skew_secs: u64 = 300,) -> bool
+struct mcp.events.WebhookHeaders { id: str, timestamp: str, signature: str }
+fn mcp.events.verify_webhook(secret: str, headers: WebhookHeaders, body: [u8], now_secs: i64, max_skew_secs: u64 = 300,) -> bool needs { crypto.Crypto } fails { Error, crypto.Error }
+fn mcp.events.verify_challenge(expected: str, actual: str) -> bool
+fn mcp.events.decode_webhook_body(body: [u8]) -> WebhookBody fails { Error }
+fn mcp.events.encode_webhook_body(body: WebhookBody) -> mcp.JsonObject fails { Error }
 enum mcp.LineFramer.Step { Line { consumed: u64 } TooLong { consumed: u64 } NeedMore }
 enum mcp.LineFramer.End { Line TooLong Empty }
 struct mcp.LineFramer { .. }
 fn mcp.LineFramer.new(max_line_bytes: u64) -> LineFramer fails { Error }
 fn mcp.LineFramer.max_line_bytes(f: LineFramer) -> u64
+fn mcp.LineFramer.is_discarding(f: LineFramer) -> bool
 fn mcp.LineFramer.feed(mut f: LineFramer, chunk: [u8], mut out: std.bytes.Bytes,) -> LineFramer.Step
 fn mcp.LineFramer.finish_into(mut f: LineFramer, mut out: std.bytes.Bytes) -> LineFramer.End
+fn mcp.http.Server.http_config(s: Server) -> http.Config
+fn mcp.http.Server.max_message_bytes(s: Server) -> u64
+fn mcp.http.mint_session_id() -> str needs { std.sys.Random } fails { std.os.Errno }
+fn mcp.http.from_http_method(m: http.Method) -> Method
+fn mcp.http.from_http_request(req: http.Request, max_body_bytes: u64 = 16_777_216,) -> Request fails { Error }
+fn mcp.http.to_http_response(move resp: Response) -> http.Response
+fn mcp.http.to_http_response_head(resp: Response) -> http.ResponseHead fails { Error }
+fn mcp.http.Server.handle_http(mut s: Server, req: http.Request,) -> Outcome needs { std.sys.Clock, std.sys.Random } fails { Error, std.os.Errno }
+fn mcp.http.Server.finish_http_response(mut s: Server, move resp: Response) -> http.Response
+fn mcp.http.register_routes(mut b: http.RouterBuilder, path: str, post_id: u32, get_id: u32, delete_id: u32,) fails { http.RouteConflict }
+struct mcp.http.Client.Error { inner: mcp.client.Error, www_authenticate: Option<str> = .None, fallback_error: Option<mcp.client.Error> = .None }
+struct mcp.http.Client.Config { endpoint: str, client: mcp.client.Client.Config, headers: Vec<Header> = [], bearer: Option<str> = .None, retry: mcp.client.RetryPolicy = mcp.client.RetryPolicy {}, startup_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), read_timeout: Option<std.time.Duration> = .Some(std.time.seconds(15)), list_all_timeout: Option<std.time.Duration> = .Some(std.time.seconds(30)), call_timeout: mcp.client.CallTimeout = mcp.client.CallTimeout {}, delete_timeout: Option<std.time.Duration> = .Some(std.time.seconds(1)), max_retry_delay: std.time.Duration = std.time.seconds(60), max_buffered_events: u64 = 1_024 }
+impl std.Show for Client.Config
+fn mcp.http.Client.Config.effective_probe_timeout(config: Client.Config) -> std.time.Duration
+fn mcp.http.Client.Config.client_fetch_config(config: Client.Config) -> http.ClientFetchConfig
+struct mcp.http.Client { .. }
+impl std.Show for mcp.http.Client
+fn mcp.http.Client.new(move config: Client.Config) -> Client fails { Client.Error }
+fn mcp.http.Client.connect(move config: Client.Config,) -> Client needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.start(mut c: Client,) needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.set_bearer(mut c: Client, move token: Option<str>) fails { Client.Error }
+fn mcp.http.Client.session_id(c: Client) -> Option<str>
+fn mcp.http.Client.protocol_version(c: Client) -> Option<str>
+fn mcp.http.Client.era(c: Client) -> Option<mcp.Version.Era>
+fn mcp.http.Client.server_info(c: Client) -> Option<mcp.Implementation>
+fn mcp.http.Client.capabilities(c: Client) -> Option<mcp.JsonObject>
+fn mcp.http.Client.instructions(c: Client) -> Option<str>
+fn mcp.http.Client.cacheable_prior(c: Client) -> Option<mcp.client.Prior>
+fn mcp.http.Client.take_events(mut c: Client) -> Vec<mcp.client.Event>
+fn mcp.http.Client.discover(mut c: Client, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.DiscoverResult needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_tools_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ToolPage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_tools(mut c: Client, limits: mcp.client.PageLimits = mcp.client.PageLimits {},) -> Vec<mcp.client.Tool> needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.call_tool(mut c: Client, name: str, arguments: Option<mcp.JsonObject> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, timeout: Option<mcp.client.CallTimeout> = .None,) -> mcp.client.CallOutcome needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_resources_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ResourcePage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_resource_templates_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.TemplatePage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.read_resource(mut c: Client, uri: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.ResourceRead needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.list_prompts_page(mut c: Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.PromptPage needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.get_prompt(mut c: Client, name: str, arguments: [(str, str)] = [], move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.PromptResult needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.request(mut c: Client, method: str, params: Option<mcp.JsonObject> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {}, idempotent: bool = false,) -> mcp.JsonValue needs { http.Client, std.sys.Clock } fails { Client.Error }
+fn mcp.http.Client.close(mut c: Client) needs { http.Client, std.sys.Clock }
+struct mcp.http.Outcome { response: Response, event: Option<mcp.Event> = .None, stream_id: Option<u64> = .None, session_id: Option<str> = .None, closed_streams: Vec<u64> = [] }
+struct mcp.http.StreamFrames { bytes: Vec<u8>, finished: bool }
+struct mcp.http.Server { .. }
+fn mcp.http.Server.new(move config: Server.Config, move catalog: mcp.Catalog) -> Server fails { Error }
+fn mcp.http.Server.session_count(s: Server) -> u64
+fn mcp.http.Server.stream_count(s: Server) -> u64
+fn mcp.http.Server.set_catalog(mut s: Server, move catalog: mcp.Catalog)
+fn mcp.http.Server.evict_expired(mut s: Server, now_ns: u64) -> Vec<u64>
+fn mcp.http.Server.handle(mut s: Server, req: Request, now_ns: u64 = 0, new_session_id: Option<str> = .None,) -> Outcome fails { Error }
+fn mcp.http.Server.disconnect(mut s: Server, stream_id: u64) -> Option<mcp.CallId>
+fn mcp.http.Server.finish_stream(mut s: Server, stream_id: u64) -> bool
+fn mcp.http.Server.take_stream_frames(mut s: Server, stream_id: u64) -> StreamFrames
+fn mcp.http.Server.take_json_reply(mut s: Server, stream_id: u64) -> Option<Vec<u8>>
+fn mcp.http.Server.reply_tool(mut s: Server, stream_id: u64, move result: mcp.Tool.Result,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_resources(mut s: Server, stream_id: u64, move page: mcp.Page<mcp.Resource>,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_resource_contents(mut s: Server, stream_id: u64, move contents: Vec<mcp.Resource.Contents>, cache: Option<mcp.CachePolicy> = .None,) -> mcp.ReplyStatus fails { mcp.Error }
+fn mcp.http.Server.reply_prompts(mut s: Server, stream_id: u64, move page: mcp.Page<mcp.Prompt>,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_prompt(mut s: Server, stream_id: u64, move result: mcp.Prompt.Result,) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_raw(mut s: Server, stream_id: u64, move result: mcp.JsonObject, result_type: str = "complete",) -> mcp.ReplyStatus
+fn mcp.http.Server.reply_error(mut s: Server, stream_id: u64, move error: jsonrpc.RpcError,) -> mcp.ReplyStatus
+fn mcp.http.Server.notify_progress(mut s: Server, stream_id: u64, progress: mcp.Progress) -> bool
+fn mcp.http.Server.notify_call(mut s: Server, stream_id: u64, method: str, params: Option<mcp.JsonObject> = .None,) -> bool
+fn mcp.http.Server.request_id(s: Server, stream_id: u64) -> Option<jsonrpc.Id>
+fn mcp.http.Server.with_session<R>(mut s: Server, stream_id: u64, f: (mut mcp.Session, mcp.CallId) -> R fails E,) -> Option<R> fails E
+fn mcp.http.format_sse_message(json_line: [u8]) -> Vec<u8> fails { Error }
+fn mcp.http.format_sse_keepalive() -> Vec<u8>
+struct mcp.http.SseEvent { event: str, data: str }
+struct mcp.http.SseDecoder { .. }
+fn mcp.http.SseDecoder.new(max_event_bytes: u64 = 16_777_216) -> SseDecoder fails { Error }
+fn mcp.http.SseDecoder.reset(mut d: SseDecoder)
+fn mcp.http.SseDecoder.feed(mut d: SseDecoder, chunk: [u8]) -> Vec<SseEvent> fails { Error }
+const mcp.http.ERROR_HEADER_MISMATCH: i32 = -32020
+enum mcp.http.Error.Kind { InvalidConfig InvalidHeader InvalidSessionId EmbeddedNewline EventTooLarge BodyTooLarge InvalidUtf8 }
+struct mcp.http.Error { kind: Error.Kind, message: str }
+enum mcp.http.Method { Post Get Delete Other }
+fn mcp.http.Method.parse(s: str) -> Method
+struct mcp.http.Header { name: str, value: str }
+fn mcp.http.Header.new(move name: str, move value: str) -> Header fails { Error }
+fn mcp.http.Header.encode_line(h: Header) -> Vec<u8> fails { Error }
+fn mcp.http.find_header(headers: [Header], name: str) -> Option<str>
+struct mcp.http.Request { method: Method, headers: Vec<Header>, body: Vec<u8> }
+enum mcp.http.ResponseBody { Empty Json { bytes: Vec<u8> } Sse { stream_id: u64, initial: Vec<u8> } }
+struct mcp.http.Response { status: u16, headers: Vec<Header>, body: ResponseBody }
+enum mcp.http.OriginPolicy { AllowAny AllowList { origins: Vec<str> } LoopbackOnly }
+enum mcp.http.HeaderPolicy { Strict IfPresent }
+enum mcp.http.EraPolicy { Dual ModernOnly }
+struct mcp.http.NameMapping { method: str, param_key: str }
+struct mcp.http.SessionId { .. }
+fn mcp.http.is_valid_session_id(raw: str) -> bool
+fn mcp.http.SessionId.parse(raw: str) -> SessionId fails { Error }
+fn mcp.http.SessionId.as_str(id: SessionId) -> view str from { id }
+struct mcp.http.Server.Config { session: mcp.Session.Config, origin: OriginPolicy = .LoopbackOnly, allowed_hosts: Vec<str> = [], require_standard_headers: HeaderPolicy = .Strict, era: EraPolicy = .Dual, extra_name_mappings: Vec<NameMapping> = [], max_message_bytes: u64 = 16_777_216, max_headers: u64 = 128, max_header_bytes: u64 = 65_536, max_sessions: u64 = 1_024, session_ttl_ns: u64 = 1_800_000_000_000, max_streams: u64 = 1_024, max_listen_streams_per_session: u64 = 4, max_stream_buffer_bytes: u64 = 16_777_216 }
+struct mcp.InputLimits { max_requests: u64 = 64, max_key_bytes: u64 = 1_024, max_request_state_bytes: u64 = 65_536, max_url_bytes: u64 = 8_192 }
+struct mcp.ElicitationSupport { form: bool = false, url: bool = false }
+enum mcp.InputRequest { ElicitForm { message: str, requested_schema: JsonObject } ElicitUrl { message: str, url: str } Other { kind: str, raw: JsonObject } }
+enum mcp.InputResponse { Accept { content: Option<JsonObject> = .None } Decline Cancel Other { raw: JsonObject } }
+struct mcp.InputRequired { input_requests: Vec<(str, InputRequest)> = [], request_state: Option<str> = .None, meta: Option<JsonObject> = .None }
+struct mcp.InputContinuation { input_responses: Option<JsonObject> = .None, request_state: Option<str> = .None }
+fn mcp.InputLimits.validate(limits: InputLimits) fails { Error }
+fn mcp.validate_elicitation_url(url: str, max_url_bytes: u64 = 8_192) fails { Error }
+fn mcp.elicitation_support(client_capabilities: Option<JsonObject>) -> ElicitationSupport
+fn mcp.elicitation_capability(support: ElicitationSupport = ElicitationSupport { form: true },) -> JsonObject fails { Error }
+fn mcp.encode_input_required(required: InputRequired, limits: InputLimits = InputLimits {},) -> JsonObject fails { Error }
+fn mcp.decode_input_required(raw: JsonObject, limits: InputLimits = InputLimits {},) -> InputRequired fails { Error }
+fn mcp.encode_input_responses(responses: [(str, InputResponse)], limits: InputLimits = InputLimits {},) -> JsonObject fails { Error }
+fn mcp.decode_input_responses(raw: JsonObject, limits: InputLimits = InputLimits {},) -> Vec<(str, InputResponse)> fails { Error }
+fn mcp.find_input_response(responses: [(str, InputResponse)], key: str) -> Option<InputResponse>
+fn mcp.InputContinuation.decode(c: InputContinuation, limits: InputLimits = InputLimits {},) -> (Vec<(str, InputResponse)>, Option<str>) fails { Error }
+fn mcp.extract_input_continuation(params: JsonObject, limits: InputLimits = InputLimits {},) -> Option<InputContinuation> fails { Error }
+fn mcp.Session.reply_input_required(mut s: Session, id: CallId, required: InputRequired, limits: InputLimits = InputLimits {},) -> ReplyStatus fails { Error }
+struct mcp.oauth.BearerChallenge { realm: Option<str> = .None, resource_metadata: Option<str> = .None, scope: Option<str> = .None, error: Option<str> = .None, error_description: Option<str> = .None, error_uri: Option<str> = .None }
+enum mcp.oauth.AuthChallenge.Kind { Unauthorized InsufficientScope }
+struct mcp.oauth.AuthChallenge { kind: AuthChallenge.Kind, bearer: Option<BearerChallenge> = .None }
+fn mcp.oauth.parse_www_authenticate(header: str) -> Vec<BearerChallenge> fails { Error }
+fn mcp.oauth.classify_auth_response(status: u16, www_authenticate: Option<str>,) -> Option<AuthChallenge>
+struct mcp.oauth.ProtectedResourceMetadata { resource: str, authorization_servers: Vec<str>, scopes_supported: Option<Vec<str>> = .None }
+struct mcp.oauth.AuthServerMetadata { issuer: str, authorization_endpoint: str, token_endpoint: str, registration_endpoint: Option<str> = .None, code_challenge_methods_supported: Vec<str>, client_id_metadata_document_supported: bool = false, authorization_response_iss_parameter_supported: bool = false, scopes_supported: Option<Vec<str>> = .None, token_endpoint_auth_methods_supported: Option<Vec<str>> = .None }
+fn mcp.oauth.canonical_resource_uri(resource_url: str) -> str fails { Error }
+struct mcp.oauth.MetadataCandidate { url: str, expected_resource: str }
+fn mcp.oauth.protected_resource_metadata_candidates(resource_url: str,) -> Vec<MetadataCandidate> fails { Error }
+fn mcp.oauth.protected_resource_metadata_urls(resource_url: str) -> Vec<str> fails { Error }
+fn mcp.oauth.auth_server_metadata_urls(issuer_url: str) -> Vec<str> fails { Error }
+fn mcp.oauth.parse_protected_resource_metadata(json: str, expected_resource: str,) -> ProtectedResourceMetadata fails { Error }
+fn mcp.oauth.parse_auth_server_metadata(json: str, expected_issuer: str,) -> AuthServerMetadata fails { Error }
+enum mcp.oauth.Error.Kind { InvalidConfig InvalidUrl InvalidChallenge InvalidMetadata ResourceMismatch IssuerMismatch UnsupportedPkce InvalidRegistration NoRegistrationMethod InvalidCallback StateMismatch MissingIssuer InvalidToken }
+struct mcp.oauth.Error { kind: Error.Kind, message: str }
+struct mcp.oauth.Pkce { verifier: str, challenge: str, method: str }
+impl std.Show for mcp.oauth.Pkce
+fn mcp.oauth.Pkce.from_entropy(entropy: [u8; 32]) -> Pkce
+fn mcp.oauth.select_scope(challenge_scope: Option<str>, prm_scopes_supported: Option<Vec<str>>,) -> Option<str>
+fn mcp.oauth.merge_scopes(previous: Option<str>, challenged: str) -> Option<str>
+struct mcp.oauth.AuthorizationRequest { authorization_endpoint: str, client_id: str, redirect_uri: str, code_challenge: str, state: str, resource: str, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.AuthorizationRequest
+fn mcp.oauth.build_authorization_url(req: AuthorizationRequest) -> str fails { Error }
+struct mcp.oauth.CallbackError { error: str, error_description: Option<str> = .None, error_uri: Option<str> = .None }
+enum mcp.oauth.CallbackResponse { Authorized { code: str, iss: Option<str> } Denied { error: CallbackError, iss: Option<str> } }
+impl std.Show for mcp.oauth.CallbackResponse
+fn mcp.oauth.validate_callback(callback_url_or_query: str, expected_state: str, expected_issuer: str, require_iss: bool,) -> CallbackResponse fails { Error }
+enum mcp.oauth.ApplicationType { Native Web }
+fn mcp.oauth.ApplicationType.to_str(t: ApplicationType) -> str
+enum mcp.oauth.TokenAuthMethod { Public ClientSecretBasic ClientSecretPost }
+fn mcp.oauth.TokenAuthMethod.to_str(m: TokenAuthMethod) -> str
+fn mcp.oauth.TokenAuthMethod.parse(raw: str) -> Option<TokenAuthMethod>
+struct mcp.oauth.ClientCredentials { client_id: str, client_secret: Option<str> = .None, auth_method: TokenAuthMethod = .Public }
+impl std.Show for mcp.oauth.ClientCredentials
+struct mcp.oauth.ClientConfig { pre_registered: Option<ClientCredentials> = .None, cimd_url: Option<str> = .None, allow_dcr: bool = true }
+enum mcp.oauth.ClientRegistration { PreRegistered { credentials: ClientCredentials } Cimd { client_id: str } Dynamic { registration_endpoint: str } }
+fn mcp.oauth.validate_cimd_url(url: str) fails { Error }
+fn mcp.oauth.select_client_registration(as_meta: AuthServerMetadata, config: ClientConfig,) -> ClientRegistration fails { Error }
+struct mcp.oauth.CimdDocument { client_id: str, client_name: str, redirect_uris: Vec<str>, client_uri: Option<str> = .None, logo_uri: Option<str> = .None, scope: Option<str> = .None, application_type: ApplicationType = .Native, grant_types: Vec<str> = ["authorization_code", "refresh_token"], response_types: Vec<str> = ["code"], token_endpoint_auth_method: str = "none", jwks_uri: Option<str> = .None }
+fn mcp.oauth.encode_cimd_document(doc: CimdDocument) -> str fails { Error }
+struct mcp.oauth.DcrRequest { client_name: str, redirect_uris: Vec<str>, application_type: ApplicationType = .Native, grant_types: Vec<str> = ["authorization_code", "refresh_token"], response_types: Vec<str> = ["code"], token_endpoint_auth_method: TokenAuthMethod = .Public, scope: Option<str> = .None, client_uri: Option<str> = .None }
+fn mcp.oauth.encode_dcr_request(req: DcrRequest) -> str fails { Error }
+struct mcp.oauth.DcrResponse { client_id: str, client_secret: Option<str> = .None, client_id_issued_at: Option<i64> = .None, client_secret_expires_at: Option<i64> = .None, token_endpoint_auth_method: Option<str> = .None, redirect_uris: Option<Vec<str>> = .None }
+impl std.Show for mcp.oauth.DcrResponse
+fn mcp.oauth.parse_dcr_response(json: str) -> DcrResponse fails { Error }
+struct mcp.oauth.CodeExchangeRequest { code: str, redirect_uri: str, code_verifier: str, resource: str, client: ClientCredentials }
+impl std.Show for mcp.oauth.CodeExchangeRequest
+struct mcp.oauth.RefreshRequest { refresh_token: str, resource: str, client: ClientCredentials, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.RefreshRequest
+struct mcp.oauth.TokenSet { access_token: str, token_type: str, expires_at_secs: Option<i64> = .None, refresh_token: Option<str> = .None, scope: Option<str> = .None }
+impl std.Show for mcp.oauth.TokenSet
+struct mcp.oauth.TokenKey { issuer: str, resource: str }
+struct mcp.oauth.TokenPolicy { refresh_ahead: std.time.Duration = std.time.seconds(30) }
+fn mcp.oauth.TokenPolicy.validate(p: TokenPolicy) fails { Error }
+enum mcp.oauth.TokenAction { Use Refresh Reauthorize }
+fn mcp.oauth.encode_basic_auth_header(client_id: str, client_secret: str) -> str fails { Error }
+fn mcp.oauth.encode_code_exchange_form(req: CodeExchangeRequest) -> str fails { Error }
+fn mcp.oauth.encode_refresh_form(req: RefreshRequest) -> str fails { Error }
+fn mcp.oauth.parse_token_response(json: str, now_secs: i64) -> TokenSet fails { Error }
+fn mcp.oauth.token_action(token: Option<TokenSet>, now_secs: i64, closing: bool, policy: TokenPolicy = TokenPolicy {},) -> TokenAction fails { Error }
+struct mcp.process.Config { startup_timeout: std.time.Duration = std.time.seconds(30), probe_timeout: std.time.Duration = std.time.seconds(3), read_timeout: std.time.Duration = std.time.seconds(15), close_grace: std.time.Duration = std.time.seconds(2), max_stderr_bytes: u64 = 4_096, read_slice: std.time.Duration = std.time.millis(50) }
+fn mcp.process.Config.validate(c: Config) fails { mcp.client.Error }
+fn mcp.process.Config.effective_probe_timeout(c: Config) -> std.time.Duration
+enum mcp.process.Step { Event { event: mcp.client.Event } Timeout Closed { exit: Option<std.sys.Exit> } }
+struct mcp.process.Child { .. }
+fn mcp.process.Child.spawn(cmd: std.sys.Command, config: Config = Config {},) -> Child needs { std.sys.Process } fails { mcp.client.Error }
+fn mcp.process.Child.pid(c: Child) -> u32
+fn mcp.process.Child.stderr_tail(c: Child) -> Option<str>
+fn mcp.process.Child.flush(mut c: Child, mut client: mcp.client.Client,) -> bool needs { std.sys.Process } fails { mcp.client.Error }
+fn mcp.process.Child.next(mut c: Child, mut client: mcp.client.Client, timeout: Option<std.time.Duration> = .None,) -> Step needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error }
+fn mcp.process.Child.close(move c: Child, mut client: mcp.client.Client,) -> Vec<mcp.client.Event> needs { std.sys.Process }
+fn mcp.process.Child.abort(move c: Child) needs { std.sys.Process }
+fn mcp.process.connect(cmd: std.sys.Command, move client_config: mcp.client.Client.Config, config: Config = Config {},) -> (Child, mcp.client.Client) needs { std.sys.Process, std.sys.Clock } fails { mcp.client.Error }
 struct mcp.JsonObject { .. }
 fn mcp.JsonObject.parse(raw: str) -> JsonObject fails { Error }
 fn mcp.JsonObject.from_value(value: std.json.Value) -> JsonObject fails { Error }
 fn mcp.JsonObject.from_typed<T: std.Json>(value: T) -> JsonObject fails { Error }
 fn mcp.JsonObject.as_bytes(o: JsonObject) -> [u8] from { o }
 fn mcp.JsonObject.as_str(o: JsonObject) -> view str from { o }
+fn mcp.JsonObject.into_value(move o: JsonObject) -> JsonValue
+struct mcp.JsonValue { .. }
+fn mcp.JsonValue.parse(raw: str) -> JsonValue fails { Error }
+fn mcp.JsonValue.from_value(value: std.json.Value) -> JsonValue fails { Error }
+fn mcp.JsonValue.from_typed<T: std.Json>(value: T) -> JsonValue fails { Error }
+fn mcp.JsonValue.as_bytes(v: JsonValue) -> [u8] from { v }
+fn mcp.JsonValue.as_str(v: JsonValue) -> view str from { v }
 struct mcp.Schema { .. }
 fn mcp.Schema.empty_object() -> Schema
 fn mcp.Schema.parse(raw: str) -> Schema fails { Error }
 fn mcp.Schema.from_value(value: std.json.Value) -> Schema fails { Error }
 fn mcp.Schema.as_bytes(s: Schema) -> [u8] from { s }
 fn mcp.Schema.as_str(s: Schema) -> view str from { s }
+fn mcp.Schema.into_object(move s: Schema) -> JsonObject
 struct mcp.CallId { .. }
 enum mcp.Phase { Uninitialized Initializing { version: Version, client: Implementation } Ready { version: Version, client: Implementation } }
-struct mcp.Session.Config { server: Implementation, instructions: Option<str> = .None, max_message_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES, max_in_flight: u64 = DEFAULT_MAX_IN_FLIGHT, tool_changes: ChangePolicy = .Fixed, resource_changes: ChangePolicy = .Fixed, prompt_changes: ChangePolicy = .Fixed, logging: LoggingPolicy = .Disabled, cache: CachePolicy = CachePolicy {} }
+enum mcp.UnhandledRequestPolicy { Reject Forward }
+struct mcp.Session.Config { server: Implementation, instructions: Option<str> = .None, max_message_bytes: u64 = DEFAULT_MAX_MESSAGE_BYTES, max_in_flight: u64 = DEFAULT_MAX_IN_FLIGHT, max_outbound_messages: u64 = 256, max_outbound_bytes: u64 = 16_777_216, max_id_bytes: u64 = 1_024, max_progress_token_bytes: u64 = 1_024, max_cursor_bytes: u64 = 65_536, tool_changes: ChangePolicy = .Fixed, resource_changes: ChangePolicy = .Fixed, prompt_changes: ChangePolicy = .Fixed, modern_subscriptions: bool = false, resource_subscriptions: bool = false, logging: LoggingPolicy = .Disabled, cache: CachePolicy = CachePolicy {}, unhandled_requests: UnhandledRequestPolicy = .Reject, extensions: Option<JsonObject> = .None }
 fn mcp.Session.Config.new(move name: str, move version: str) -> Session.Config
-struct mcp.Tool.Call { id: CallId, name: str, arguments_raw: str, meta: RequestMetadata }
+struct mcp.Tool.Call { id: CallId, name: str, arguments_raw: str, meta: RequestMetadata, input: Option<InputContinuation> = .None }
 fn mcp.Tool.Call.decode<T: std.Json>(call: Tool.Call) -> T fails { std.json.Bad }
-struct mcp.Resource.Read { id: CallId, uri: str, meta: RequestMetadata }
+struct mcp.Resource.Read { id: CallId, uri: str, meta: RequestMetadata, input: Option<InputContinuation> = .None }
 struct mcp.ListRequest { id: CallId, cursor: Option<str>, meta: RequestMetadata }
-struct mcp.Prompt.Get { id: CallId, name: str, arguments: Vec<(str, str)>, meta: RequestMetadata }
-enum mcp.Event { Initialized { version: Version, client: Implementation } CallTool { call: Tool.Call } ListResources { request: ListRequest } ReadResource { request: Resource.Read } ListPrompts { request: ListRequest } GetPrompt { request: Prompt.Get } Cancelled { call: Option<CallId>, request_id: jsonrpc.Id, reason: Option<str> } LogLevelChanged { level: LogLevel } }
+struct mcp.Prompt.Get { id: CallId, name: str, arguments: Vec<(str, str)>, meta: RequestMetadata, input: Option<InputContinuation> = .None }
+struct mcp.RawRequest { id: CallId, method: str, params: Option<JsonObject>, meta: RequestMetadata }
+enum mcp.Event { Initialized { version: Version, client: Implementation } CallTool { call: Tool.Call } ListResources { request: ListRequest } ReadResource { request: Resource.Read } ListPrompts { request: ListRequest } GetPrompt { request: Prompt.Get } Request { request: RawRequest } Cancelled { call: Option<CallId>, request_id: jsonrpc.Id, reason: Option<str> } LogLevelChanged { level: LogLevel } }
 enum mcp.Outbound.Kind { ImmediateReply Reply { call: CallId } CallNotification { call: CallId } Notification }
 struct mcp.Outbound { kind: Outbound.Kind, bytes: std.bytes.Bytes }
 enum mcp.ReplyStatus { Queued Cancelled Unknown }
@@ -8596,15 +9141,85 @@ fn mcp.Session.notify_list_changed(mut s: Session, kind: ListKind) -> bool
 fn mcp.Session.set_catalog(mut s: Session, move catalog: Catalog)
 fn mcp.Session.reply_tool(mut s: Session, id: CallId, move result: Tool.Result) -> ReplyStatus
 fn mcp.Session.reply_resources(mut s: Session, id: CallId, move page: Page<Resource>,) -> ReplyStatus
-fn mcp.Session.reply_resource_contents(mut s: Session, id: CallId, move contents: Vec<Resource.Contents>,) -> ReplyStatus
+fn mcp.Session.reply_resource_contents(mut s: Session, id: CallId, move contents: Vec<Resource.Contents>, cache: Option<CachePolicy> = .None,) -> ReplyStatus fails { Error }
 fn mcp.Session.reply_prompts(mut s: Session, id: CallId, move page: Page<Prompt>) -> ReplyStatus
 fn mcp.Session.reply_prompt(mut s: Session, id: CallId, move result: Prompt.Result) -> ReplyStatus
+fn mcp.Session.reply_raw(mut s: Session, id: CallId, move result: JsonObject, result_type: str = "complete",) -> ReplyStatus
+fn mcp.Session.cancel(mut s: Session, id: CallId) -> bool
+fn mcp.Session.request_id(s: Session, id: CallId) -> Option<jsonrpc.Id>
+fn mcp.Session.notify_call(mut s: Session, call: CallId, method: str, params: Option<JsonObject> = .None,) -> bool
 fn mcp.Session.reply_error(mut s: Session, id: CallId, move error: jsonrpc.RpcError,) -> ReplyStatus
 fn mcp.Session.notify_progress(mut s: Session, call: CallId, progress: Progress) -> bool
 fn mcp.Session.log<T: std.Json>(mut s: Session, level: LogLevel, logger: Option<str>, data: T,) -> bool
 fn mcp.Session.log_call<T: std.Json>(mut s: Session, call: CallId, level: LogLevel, logger: Option<str>, data: T,) -> bool
 fn mcp.Session.has_outbound(s: Session) -> bool
 fn mcp.Session.take_outbound(mut s: Session) -> Vec<Outbound>
+fn mcp.skills.list_page(mut client: mcp.client.Client, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.get(mut client: mcp.client.Client, uri: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.read_directory(mut client: mcp.client.Client, uri: str, cursor: Option<str> = .None, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { mcp.client.Error }
+fn mcp.skills.decode_list(raw: mcp.JsonObject, limits: VerifyLimits = VerifyLimits {},) -> SkillPage fails { Error }
+fn mcp.skills.decode_get(raw: mcp.JsonObject, limits: VerifyLimits = VerifyLimits {},) -> SkillResult fails { Error }
+fn mcp.skills.decode_directory(raw: mcp.JsonObject) -> DirectoryPage fails { Error }
+struct mcp.skills.Registry.Config { directory_read: bool = false, page_size: Option<u64> = .None, limits: VerifyLimits = VerifyLimits {} }
+struct mcp.skills.Registry { .. }
+fn mcp.skills.Registry.new(config: Registry.Config = Registry.Config {}) -> Registry fails { Error }
+fn mcp.skills.Registry.capability(r: Registry) -> mcp.JsonObject fails { Error }
+fn mcp.skills.Registry.extensions(r: Registry) -> mcp.JsonObject fails { Error }
+fn mcp.skills.Registry.len(r: Registry) -> u64
+fn mcp.skills.Registry.is_empty(r: Registry) -> bool
+fn mcp.skills.Registry.get(r: Registry, uri: str) -> Option<Skill>
+fn mcp.skills.Registry.insert(mut r: Registry, move skill: Skill, listed: bool = true) fails { Error }
+fn mcp.skills.Registry.insert_directory(mut r: Registry, uri: str, move children: Vec<mcp.Resource> = [],) fails { Error }
+fn mcp.skills.handle_request(mut session: mcp.Session, registry: Registry, req: mcp.RawRequest, cache: mcp.CachePolicy = mcp.CachePolicy {},) -> bool fails { Error }
+const mcp.skills.EXTENSION_ID: str = "io.modelcontextprotocol/skills"
+const mcp.skills.META_PREFIX: str = "io.modelcontextprotocol.skills/"
+const mcp.skills.METHOD_LIST: str = "skills/list"
+const mcp.skills.METHOD_GET: str = "skills/get"
+const mcp.skills.METHOD_DIRECTORY_READ: str = "resources/directory/read"
+const mcp.skills.DIRECTORY_MIME_TYPE: str = "inode/directory"
+const mcp.skills.SKILL_FILENAME: str = "SKILL.md"
+struct mcp.skills.Capability { directory_read: bool = false }
+enum mcp.skills.MismatchKind { Unlisted Size Digest Frontmatter }
+enum mcp.skills.Error.Kind { Mismatch { check: MismatchKind, uri: str } InvalidSkill InvalidMessage LimitExceeded InvalidConfig }
+struct mcp.skills.Error { kind: Error.Kind, message: str }
+struct mcp.skills.VerifyLimits { max_file_bytes: u64 = 16_777_216, max_total_bytes: u64 = 16_777_216, max_manifest_files: u64 = 512, max_frontmatter_bytes: u64 = 65_536, max_frontmatter_depth: u64 = 32 }
+struct mcp.skills.SkillOrigin { server: str, uri: str }
+struct mcp.skills.SkillResource { uri: str, digest: str, size: u64 }
+enum mcp.skills.SkillResources { Manifest { items: Vec<SkillResource> } Dynamic }
+struct mcp.skills.Skill { uri: str, frontmatter: mcp.JsonObject, resources: SkillResources, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.SkippedSkill { index: u64, reason: str }
+struct mcp.skills.SkillPage { skills: Vec<Skill>, skipped: Vec<SkippedSkill> = [], next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.SkillResult { skill: Skill, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+struct mcp.skills.DirectoryPage { resources: Vec<mcp.Resource>, next_cursor: Option<str> = .None, cache: Option<mcp.client.CacheHint> = .None, meta: Option<mcp.JsonObject> = .None }
+fn mcp.skills.server_capability(directory_read: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.skills.server_extensions(directory_read: bool = false) -> mcp.JsonObject fails { Error }
+fn mcp.skills.client_capability() -> mcp.JsonObject fails { Error }
+fn mcp.skills.server_supports(caps: mcp.JsonObject) -> Option<Capability>
+fn mcp.skills.name_header_mappings() -> Vec<(str, str)>
+fn mcp.skills.is_directory(resource: mcp.Resource) -> bool
+fn mcp.skills.digest_sha256(bytes: [u8]) -> str
+fn mcp.skills.is_valid_digest(digest: str) -> bool
+fn mcp.skills.skill_root_uri(uri: str) -> Option<str>
+fn mcp.skills.skill_name_from_uri(uri: str) -> Option<str>
+fn mcp.skills.Skill.name(s: Skill) -> Option<str>
+fn mcp.skills.Skill.description(s: Skill) -> Option<str>
+fn mcp.skills.validate_skill(skill: Skill, limits: VerifyLimits = VerifyLimits {}) fails { Error }
+fn mcp.skills.verify_file(skill: Skill, uri: str, contents: [u8], limits: VerifyLimits = VerifyLimits {},) fails { Error }
+fn mcp.skills.verify_resource_contents(skill: Skill, item: mcp.Resource.Contents, limits: VerifyLimits = VerifyLimits {},) -> Vec<u8> fails { Error }
+enum mcp.stdio.Input { Chunk { bytes: Vec<u8> } Eof Error { error: Error } Wake }
+enum mcp.stdio.Step { Event { event: mcp.Event } Woken Cancelled Stopped { reason: StopReason } }
+linear struct mcp.stdio.Inbox { .. }
+struct mcp.stdio.Waker { .. }
+fn mcp.stdio.Inbox.new(capacity: u64 = 8) -> Inbox fails { Error }
+fn mcp.stdio.Inbox.sink(inbox: Inbox) -> std.sync.Sink<Input>
+fn mcp.stdio.Inbox.waker(inbox: Inbox) -> Waker
+fn mcp.stdio.Inbox.wake(inbox: Inbox)
+fn mcp.stdio.Inbox.close(inbox: Inbox)
+fn mcp.stdio.Inbox.release(move inbox: Inbox)
+fn mcp.stdio.Waker.share(w: Waker) -> Waker
+fn mcp.stdio.Waker.wake(w: Waker)
+fn mcp.stdio.Waker.release(move w: Waker)
+fn mcp.stdio.pump_stdin(sink: std.sync.Sink<Input>, config: Config = Config {}) needs { std.sys.Stdio }
 const mcp.stdio.DEFAULT_READ_CHUNK_BYTES: u64 = 65_536
 struct mcp.stdio.Config { read_chunk_bytes: u64 = DEFAULT_READ_CHUNK_BYTES }
 enum mcp.stdio.Error.Kind { Io EmbeddedNewline InvalidConfig }
@@ -8615,16 +9230,110 @@ fn mcp.stdio.Runner.new(config: Config = Config {}) -> Runner
 fn mcp.stdio.Runner.stop_reason(r: Runner) -> StopReason
 fn mcp.stdio.Runner.flush(mut r: Runner, mut session: mcp.Session,) -> bool needs { std.sys.Stdio } fails { Error }
 fn mcp.stdio.Runner.next(mut r: Runner, mut session: mcp.Session,) -> Option<mcp.Event> needs { std.sys.Stdio } fails { Error }
+fn mcp.stdio.Runner.next_from(mut r: Runner, mut session: mcp.Session, inbox: Inbox,) -> Step needs { std.sys.Stdio } fails { Error }
+const mcp.METHOD_SUBSCRIPTIONS_LISTEN: str = "subscriptions/listen"
+const mcp.NOTIFICATION_SUBSCRIPTIONS_ACKNOWLEDGED: str = "notifications/subscriptions/acknowledged"
+const mcp.NOTIFICATION_RESOURCES_UPDATED: str = "notifications/resources/updated"
+const mcp.META_SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+struct mcp.SubscriptionFilter { tools_list_changed: bool = false, prompts_list_changed: bool = false, resources_list_changed: bool = false, resource_subscriptions: Vec<str> = [], extra: Option<JsonObject> = .None }
+struct mcp.ListenRequest { id: CallId, notifications: SubscriptionFilter, meta: RequestMetadata }
+struct mcp.SubscriptionAck { subscription_id: jsonrpc.Id, notifications: SubscriptionFilter, meta: JsonObject }
+struct mcp.SubscriptionResult { subscription_id: jsonrpc.Id, meta: JsonObject }
+fn mcp.SubscriptionFilter.is_empty(f: SubscriptionFilter) -> bool
+fn mcp.SubscriptionFilter.wants_list_changed(f: SubscriptionFilter, kind: ListKind) -> bool
+fn mcp.SubscriptionFilter.wants_resource(f: SubscriptionFilter, uri: str) -> bool
+fn mcp.SubscriptionFilter.with_extra_field(move f: SubscriptionFilter, key: str, value: JsonValue,) -> SubscriptionFilter fails { Error }
+fn mcp.SubscriptionFilter.encode(f: SubscriptionFilter) -> JsonObject fails { Error }
+fn mcp.SubscriptionFilter.decode(obj: JsonObject) -> SubscriptionFilter fails { Error }
+fn mcp.parse_listen_request(req: RawRequest) -> Option<ListenRequest> fails { jsonrpc.RpcError }
+fn mcp.extract_subscription_id(params: Option<JsonValue>) -> Option<jsonrpc.Id> fails { Error }
+fn mcp.Session.notify_subscription(mut s: Session, call: CallId, method: str, params: Option<JsonObject> = .None,) -> bool
+fn mcp.Session.ack_subscription(mut s: Session, call: CallId, honored: SubscriptionFilter,) -> bool fails { Error }
+fn mcp.Session.notify_subscription_list_changed(mut s: Session, call: CallId, kind: ListKind,) -> bool
+fn mcp.Session.notify_subscription_resource_updated(mut s: Session, call: CallId, uri: str,) -> bool fails { Error }
+fn mcp.Session.close_subscription(mut s: Session, call: CallId) -> ReplyStatus
+fn mcp.tasks.get(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.update(mut client: mcp.client.Client, task_id: str, input_responses: mcp.JsonObject, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.cancel(mut client: mcp.client.Client, task_id: str, move options: mcp.client.RequestOptions = mcp.client.RequestOptions {},) -> mcp.client.CallId fails { Error, mcp.client.Error }
+fn mcp.tasks.decode_call_outcome(outcome: mcp.client.CallOutcome) -> Option<Task> fails { Error }
+fn mcp.tasks.decode_get(value: mcp.JsonValue) -> DetailedTask fails { Error }
+fn mcp.tasks.decode_update(value: mcp.JsonValue) fails { Error }
+fn mcp.tasks.decode_cancel(value: mcp.JsonValue) fails { Error }
+fn mcp.tasks.decode_notification(method: str, params: Option<mcp.JsonValue>,) -> Option<DetailedTask> fails { Error }
+fn mcp.tasks.encode_detailed_task(task: DetailedTask) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.missing_capability_error(message: str = "Missing required client capability",) -> jsonrpc.RpcError
+fn mcp.tasks.task_not_found_error() -> jsonrpc.RpcError
+fn mcp.tasks.task_expired_error() -> jsonrpc.RpcError
+fn mcp.tasks.parse_request(req: mcp.RawRequest) -> Option<ServerRequest> fails { jsonrpc.RpcError }
+fn mcp.tasks.encode_task_created(task: Task) -> (mcp.JsonObject, str) fails { Error }
+fn mcp.tasks.reply_task(mut session: mcp.Session, id: mcp.CallId, task: DetailedTask,) -> mcp.ReplyStatus fails { Error }
+fn mcp.tasks.reply_ack(mut session: mcp.Session, id: mcp.CallId) -> mcp.ReplyStatus fails { Error }
+fn mcp.tasks.notify_status(mut session: mcp.Session, call: mcp.CallId, task: DetailedTask,) -> bool fails { Error }
+struct mcp.tasks.Store.Config { max_tasks: u64 = 1_024, max_task_id_bytes: u64 = 1_024 }
+struct mcp.tasks.Store { .. }
+fn mcp.tasks.Store.new(config: Store.Config = Store.Config {}) -> Store fails { Error }
+fn mcp.tasks.Store.len(s: Store) -> u64
+fn mcp.tasks.Store.evict_expired(mut s: Store, now_ns: u64) -> u64
+fn mcp.tasks.Store.insert(mut s: Store, move task: DetailedTask, now_ns: u64) fails { Error }
+fn mcp.tasks.Store.get(mut s: Store, task_id: str, now_ns: u64) -> Option<DetailedTask>
+fn mcp.tasks.Store.transition(mut s: Store, move next: DetailedTask, now_ns: u64) fails { Error }
+fn mcp.tasks.Store.remove(mut s: Store, task_id: str) -> Option<DetailedTask>
+const mcp.tasks.FILTER_TASK_IDS: str = "taskIds"
+fn mcp.tasks.with_task_ids(move filter: mcp.SubscriptionFilter, task_ids: [str],) -> mcp.SubscriptionFilter fails { Error }
+fn mcp.tasks.task_ids(filter: mcp.SubscriptionFilter) -> Option<Vec<str>> fails { Error }
+fn mcp.tasks.parse_listen_task_ids(req: mcp.ListenRequest,) -> Option<Vec<str>> fails { jsonrpc.RpcError }
+const mcp.tasks.EXTENSION_ID: str = "io.modelcontextprotocol/tasks"
+const mcp.tasks.RESULT_TYPE_TASK: str = "task"
+const mcp.tasks.RESULT_TYPE_COMPLETE: str = "complete"
+const mcp.tasks.METHOD_GET: str = "tasks/get"
+const mcp.tasks.METHOD_UPDATE: str = "tasks/update"
+const mcp.tasks.METHOD_CANCEL: str = "tasks/cancel"
+const mcp.tasks.NOTIFICATION_TASKS: str = "notifications/tasks"
+const mcp.tasks.ERROR_MISSING_CLIENT_CAPABILITY: i32 = mcp.client.ERROR_MISSING_CLIENT_CAPABILITY
+enum mcp.tasks.Error.Kind { InvalidMessage InvalidTransition InvalidConfig LimitExceeded NotFound }
+struct mcp.tasks.Error { kind: Error.Kind, message: str }
+enum mcp.tasks.Status { Working InputRequired Completed Failed Cancelled }
+fn mcp.tasks.Status.to_str(s: Status) -> str
+fn mcp.tasks.Status.parse(raw: str) -> Option<Status>
+fn mcp.tasks.Status.is_terminal(s: Status) -> bool
+fn mcp.tasks.Status.can_transition(from: Status, to: Status) -> bool
+struct mcp.tasks.Task { task_id: str, status: Status, status_message: Option<str> = .None, created_at: str, last_updated_at: str, ttl_ms: Option<u64> = .None, poll_interval_ms: Option<u64> = .None }
+enum mcp.tasks.Task.State { Working InputRequired { input_requests: mcp.JsonObject } Completed { result: mcp.JsonObject } Failed { error: jsonrpc.RpcError } Cancelled }
+fn mcp.tasks.Task.State.status(s: Task.State) -> Status
+struct mcp.tasks.DetailedTask { task_id: str, state: Task.State, status_message: Option<str> = .None, created_at: str, last_updated_at: str, ttl_ms: Option<u64> = .None, poll_interval_ms: Option<u64> = .None }
+fn mcp.tasks.DetailedTask.status(t: DetailedTask) -> Status
+fn mcp.tasks.DetailedTask.to_task(t: DetailedTask) -> Task
+struct mcp.tasks.UpdateParams { task_id: str, input_responses: mcp.JsonObject }
+enum mcp.tasks.ServerRequest { Get { id: mcp.CallId, task_id: str } Update { id: mcp.CallId, params: UpdateParams } Cancel { id: mcp.CallId, task_id: str } }
+struct mcp.tasks.PollPolicy { poll_interval_floor: std.time.Duration = std.time.millis(250), max_poll_interval: std.time.Duration = std.time.seconds(60), fallback_interval: std.time.Duration = std.time.seconds(1) }
+fn mcp.tasks.PollPolicy.validate(p: PollPolicy) fails { Error }
+fn mcp.tasks.PollPolicy.clamp_poll_interval(p: PollPolicy, server_ms: Option<u64>,) -> std.time.Duration fails { Error }
+fn mcp.tasks.name_header_mappings() -> Vec<(str, str)>
+fn mcp.tasks.server_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.client_capability(existing: Option<mcp.JsonObject> = .None,) -> mcp.JsonObject fails { Error }
+fn mcp.tasks.server_supports(caps: mcp.JsonObject) -> bool
+fn mcp.tasks.client_supports(caps: Option<mcp.JsonObject>) -> bool
+struct mcp.testing.PumpResult { server_events: Vec<mcp.Event> = [], client_events: Vec<mcp.client.Event> = [] }
+struct mcp.testing.Pair { client: mcp.client.Client, server: mcp.Session }
+fn mcp.testing.Pair.new(move client: mcp.client.Client, move server: mcp.Session) -> Pair
+fn mcp.testing.Pair.pump_client_to_server(mut p: Pair) -> Vec<mcp.Event>
+fn mcp.testing.Pair.pump_server_to_client(mut p: Pair) -> Vec<mcp.client.Event>
+fn mcp.testing.Pair.pump(mut p: Pair, max_rounds: u64 = 32) -> PumpResult
+fn mcp.testing.feed_one(mut s: mcp.Session, message: [u8]) -> (Option<mcp.Event>, Vec<Vec<u8>>)
+fn mcp.testing.ready_session(mut s: mcp.Session, version: str = "2025-11-25") -> Option<mcp.Event>
 struct mcp.Tool.Annotations { title: Option<str> = .None, read_only_hint: Option<bool> = .None, destructive_hint: Option<bool> = .None, idempotent_hint: Option<bool> = .None, open_world_hint: Option<bool> = .None }
-struct mcp.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: Schema, output_schema: Option<Schema> = .None, annotations: Option<Tool.Annotations> = .None }
+enum mcp.Tool.Visibility { Listed Unlisted }
+struct mcp.Tool { name: str, title: Option<str> = .None, description: Option<str> = .None, input_schema: Schema, output_schema: Option<JsonObject> = .None, annotations: Option<Tool.Annotations> = .None, meta: Option<JsonObject> = .None, visibility: Tool.Visibility = .Listed }
 fn mcp.Tool.new(move name: str, move description: str, move input_schema: Schema) -> Tool
-fn mcp.Tool.with_output_schema(move t: Tool, move schema: Schema) -> Tool
+fn mcp.Tool.with_output_schema(move t: Tool, move schema: JsonObject) -> Tool
 fn mcp.Tool.with_annotations(move t: Tool, move annotations: Tool.Annotations) -> Tool
 fn mcp.Tool.with_title(move t: Tool, move title: str) -> Tool
-enum mcp.Resource.Contents { Text { uri: str, mime_type: Option<str> = .None, text: str } Blob { uri: str, mime_type: Option<str> = .None, blob_base64: str } }
+fn mcp.Tool.with_meta(move t: Tool, move meta: JsonObject) -> Tool
+fn mcp.Tool.with_visibility(move t: Tool, visibility: Tool.Visibility) -> Tool
+enum mcp.Resource.Contents { Text { uri: str, mime_type: Option<str> = .None, text: str, meta: Option<JsonObject> = .None } Blob { uri: str mime_type: Option<str> = .None blob_base64: str meta: Option<JsonObject> = .None } }
 enum mcp.Content { Text { text: str } Image { data_base64: str, mime_type: str } Audio { data_base64: str, mime_type: str } Resource { resource: Resource.Contents } ResourceLink { uri: str name: str description: Option<str> = .None mime_type: Option<str> = .None } }
 enum mcp.Tool.Status { Ok Error }
-struct mcp.Tool.Result { content: Vec<Content>, structured: Option<JsonObject> = .None, status: Tool.Status = .Ok }
+struct mcp.Tool.Result { content: Vec<Content>, structured: Option<JsonValue> = .None, status: Tool.Status = .Ok, meta: Option<JsonObject> = .None }
 fn mcp.Tool.Result.text(move text: str) -> Tool.Result
 fn mcp.Tool.Result.error(move message: str) -> Tool.Result
 fn mcp.Tool.Result.structured<T: std.Json>(value: T) -> Tool.Result fails { Error }
@@ -8646,7 +9355,7 @@ struct mcp.Progress { progress: f64, total: Option<f64> = .None, message: Option
 enum mcp.CachePolicy.Scope { Private Public }
 fn mcp.CachePolicy.Scope.to_str(scope: CachePolicy.Scope) -> str
 struct mcp.CachePolicy { ttl: Option<std.time.Duration> = .None, scope: CachePolicy.Scope = .Private }
-struct mcp.RequestMetadata { progress_token: Option<Progress.Token> = .None, protocol_version: Option<Version> = .None, client_info: Option<Implementation> = .None, log_level: Option<LogLevel> = .None }
+struct mcp.RequestMetadata { progress_token: Option<Progress.Token> = .None, protocol_version: Option<Version> = .None, client_info: Option<Implementation> = .None, log_level: Option<LogLevel> = .None, client_capabilities: Option<JsonObject> = .None, raw: Option<JsonObject> = .None }
 enum mcp.Version { V2025_06_18 V2025_11_25 V2026_07_28 }
 enum mcp.Version.Era { Handshake Modern }
 fn mcp.Version.to_str(v: Version) -> str
@@ -8680,13 +9389,6 @@ struct md.Options { flavor: Flavor = .Document, unsafe_html: bool = false, headi
 fn md.Options.plain() -> Options
 fn md.Options.commonmark() -> Options
 fn md.Options.gfm() -> Options
-struct md.Out { .. }
-fn md.Out.new(cap: u64) -> Out
-fn md.Out.raw(mut o: Out, s: str)
-fn md.Out.num(mut o: Out, n: u64)
-fn md.Out.finish(move o: Out) -> str
-fn md.Out.view_of(o: Out) -> [u8]
-fn md.Out.clear(mut o: Out)
 enum md.ItemPosition { First { fit: Fit } Next }
 enum md.Block { Quote { count: u64 } EndQuote { count: u64 } EndList { kind: ListKind, count: u64 } Item { kind: ListKind, position: ItemPosition, task: TaskState } EndItem Heading { level: u64, text: Span } Para { text: Span, parent: Option<u64> } Rule Code { info: Span, text: Span } Raw { text: Span } Table { text: Span, layout: TableLayout } }
 fn md.is_tight_para(events: [Block], at: u64) -> bool
@@ -8695,21 +9397,22 @@ fn md.Batch.source_span(batch: Batch, span: Span) -> Span
 struct md.Renderer { .. }
 fn md.Renderer.html(opts: Options) -> Renderer
 fn md.Renderer.ansi(width: u64, flavor: Flavor) -> Renderer
-fn md.Renderer.feed(mut r: Renderer, chunk: [u8], mut out: Out)
+fn md.Renderer.feed(mut r: Renderer, chunk: [u8], mut out: Vec<u8>)
 struct md.Bookmark { .. }
 fn md.begin_index(mut r: Renderer) -> Bookmark
 fn md.rewind(mut r: Renderer, move point: Bookmark)
 fn md.Renderer.deferred_bytes(r: Renderer) -> u64
 fn md.Renderer.reset(mut r: Renderer)
-fn md.Renderer.finish_into(mut r: Renderer, mut out: Out)
+fn md.Renderer.finish_into(mut r: Renderer, mut out: Vec<u8>)
 struct md.EventStream { .. }
 fn md.EventStream.new(flavor: Flavor) -> EventStream
 fn md.EventStream.reset(mut s: EventStream)
 fn md.EventStream.feed(mut s: EventStream, chunk: [u8], on_batch: (Batch, mut Inlines) -> ())
 fn md.EventStream.finish(mut s: EventStream, on_batch: (Batch, mut Inlines) -> ())
 fn md.EventStream.deferred_bytes(s: EventStream) -> u64
-fn md.EventStream.begin_index(mut s: EventStream) -> Bookmark
-fn md.EventStream.rewind(mut s: EventStream, move point: Bookmark)
+struct md.EventStream.Bookmark { .. }
+fn md.EventStream.begin_index(mut s: EventStream) -> EventStream.Bookmark
+fn md.EventStream.rewind(mut s: EventStream, move point: EventStream.Bookmark)
 fn md.parse_events(src: str, flavor: Flavor, on_batch: (Batch, mut Inlines) -> ())
 struct md.HtmlStream { .. }
 fn md.HtmlStream.new(opts: Options) -> HtmlStream
@@ -8810,6 +9513,8 @@ fn mermaid.to_svg_bare(scene: Scene, style: Style) -> str
 fn mermaid.render_svg(src: str, style: Style) -> str fails { Error }
 fn mermaid.render_svg_bare(src: str, style: Style) -> str fails { Error }
 fn mermaid.render_svg_with<M: TextMeasure>(src: str, style: Style, m: M, standalone: bool) -> str fails { Error }
+fn mermaid.to_text(scene: Scene, options: TextOptions = TextOptions {}) -> str
+fn mermaid.render_text(src: str, options: TextOptions = TextOptions {}) -> str fails { Error }
 struct mermaid.Pie.Slice { label: str, value: f64 }
 struct mermaid.Pie { title: Option<str> = .None, show_data: bool = false, slices: Vec<Pie.Slice> }
 struct mermaid.SeqParticipant { key: str, label: str, is_actor: bool = false }
@@ -8819,6 +9524,9 @@ enum mermaid.SeqBlockKind { Loop Alt Opt Par Critical Break Rect }
 enum mermaid.SeqEvent { Message { from: u32 to: u32 dotted: bool head_from: SeqArrow head_to: SeqArrow label: str activate_to: bool deactivate_from: bool } Note { pos: SeqNotePos from: u32 to: u32 text: str } Activate { who: u32 } Deactivate { who: u32 } BlockStart { kind: SeqBlockKind, label: str, fill: Option<color.Rgba> } BlockDivider { label: str } BlockEnd }
 struct mermaid.Sequence { title: Option<str> = .None, autonumber: bool = false, participants: Vec<SeqParticipant>, events: Vec<SeqEvent> }
 struct mermaid.StateDiagram { graph: Flowchart, .. }
+enum mermaid.TextOptions.Charset { Unicode Ascii }
+struct mermaid.TextOptions { charset: TextOptions.Charset = .Unicode, max_cols: u64 = 120u64, max_rows: u64 = 120u64, limits: Limits = Limits {} }
+impl mermaid.TextMeasure for mermaid.CellMeasure
 const mermaid.DEFAULT_MAX_INPUT_BYTES: u64 = 262_144
 const mermaid.MAX_INPUT_BYTES_CEILING: u64 = 1_048_576
 const mermaid.DEFAULT_MAX_NODES: u32 = 400
@@ -8908,7 +9616,9 @@ struct mermaid.Label { key: u64, text: str, x: f32, y: f32, w: f32, h: f32, font
 struct mermaid.LayoutNode { id: NodeId, key: str, shape: NodeShape, rect: Rect, lines: Vec<str>, style: NodeStyle, rank: u32, order: u32 }
 struct mermaid.LayoutEdge { id: EdgeId, from: NodeId, to: NodeId, from_subgraph: Option<SubgraphId> = .None, to_subgraph: Option<SubgraphId> = .None, line: EdgeLine, head_from: ArrowHead, head_to: ArrowHead, reversed: bool, self_loop: bool, waypoints: Vec<Pt>, label_rect: Option<Rect> = .None, label_lines: Vec<str> = [] }
 struct mermaid.LayoutSubgraph { id: SubgraphId, key: str, title: str, title_lines: Vec<str> = [], parent: Option<SubgraphId> = .None, rect: Rect, title_rect: Rect, style: NodeStyle = NodeStyle {} }
-struct mermaid.Scene { kind: DiagramKind = .Flowchart, dir: Dir = .Down, turned: bool = false, title: Option<str> = .None, width: f32 = 0.0, height: f32 = 0.0, fit_scale: f32 = 1.0, nodes: Vec<LayoutNode> = [], edges: Vec<LayoutEdge> = [], subgraphs: Vec<LayoutSubgraph> = [], fills: Vec<Fill> = [], tris: Vec<SceneTri> = [], strokes: Vec<Stroke> = [], labels: Vec<Label> = [] }
+enum mermaid.Scene.MarkerKind { FilledArrow OpenArrow HollowTriangle FilledDiamond HollowDiamond Circle Cross StartDot EndBullseye }
+struct mermaid.Scene.Marker { kind: Scene.MarkerKind, at: Pt, dir: Pt = Pt {}, color: color.Rgba, from: u32 = 0, len: u32 = 0 }
+struct mermaid.Scene { kind: DiagramKind = .Flowchart, dir: Dir = .Down, turned: bool = false, title: Option<str> = .None, width: f32 = 0.0, height: f32 = 0.0, fit_scale: f32 = 1.0, nodes: Vec<LayoutNode> = [], edges: Vec<LayoutEdge> = [], subgraphs: Vec<LayoutSubgraph> = [], fills: Vec<Fill> = [], tris: Vec<SceneTri> = [], strokes: Vec<Stroke> = [], labels: Vec<Label> = [], markers: Vec<Scene.Marker> = [] }
 struct metrics.Counter { .. }
 fn metrics.Counter.new() -> Counter
 fn metrics.Counter.share(c: Counter) -> Counter
@@ -9140,6 +9850,20 @@ const motion.SWIFT: Token = Token { enter: Spring { duration: 0.2, bounce: 0.0 }
 const motion.LEAD: Token = Token { enter: Spring { duration: 0.15, bounce: 0.0 }, exit: Spring { duration: 0.15, bounce: 0.0 } }
 const motion.TRAIL: Token = Token { enter: Spring { duration: 0.22, bounce: 0.0 }, exit: Spring { duration: 0.22, bounce: 0.0 } }
 const motion.CAMERA: Token = Token { enter: Spring { duration: 1.2, bounce: 0.0 }, exit: Spring { duration: 1.2, bounce: 0.0 } }
+struct motion.Odometer { .. }
+struct motion.Odometer.Wheel { phase: Value, reveal: Value, delay: f32 = 0.0, .. }
+struct motion.Odometer.Faces { first: u64, second: u64, fraction: f32, reveal: f32 }
+fn motion.Odometer.new(value: u64, columns: u64, duration: f32) -> Option<Odometer>
+fn motion.Odometer.with_spring(value: u64, columns: u64, spring: Spring) -> Option<Odometer>
+fn motion.Odometer.wheels(o: Odometer) -> [Odometer.Wheel] from { o }
+fn motion.Odometer.label(o: Odometer) -> view str from { o }
+fn motion.Odometer.target(o: Odometer) -> u64
+fn motion.Odometer.is_moving(o: Odometer) -> bool
+fn motion.Odometer.set(mut o: Odometer, value: u64, reduced: bool) -> bool
+fn motion.Odometer.finish(mut o: Odometer, span: f32)
+fn motion.Odometer.advance(mut o: Odometer, dt: f32) -> bool
+fn motion.Odometer.update(mut o: Odometer, value: u64, dt: f32, reduced: bool) -> bool
+fn motion.Odometer.Wheel.faces(w: Odometer.Wheel) -> Odometer.Faces
 struct motion.Pose { x: f32, v: f32 }
 enum motion.Form { Rest, Under { decay: f32, omega: f32, x_cos: f32, x_sin: f32, v_cos: f32, v_sin: f32 }, Critical { decay: f32, x_const: f32, x_lin: f32, v_const: f32, v_lin: f32 }, Over { slow: f32, fast: f32, x_slow: f32, x_fast: f32 } }
 struct motion.Segment { target: f32, x0: f32, v0: f32, form: Form }
@@ -9151,6 +9875,32 @@ const motion.MAX_SETTLE: f32 = 4.0
 fn motion.settle_within(seg: Segment, ep: f32, ev: f32) -> f32
 fn motion.settle_after(seg: Segment, eps: f32) -> f32
 fn motion.settling(s: Spring, eps: f32) -> f32
+const motion.WHEEL_RUN_IDLE: f64 = 0.5
+enum motion.WheelCurve { Chromium FastStart CubicBezier { x1: f32, y1: f32, x2: f32, y2: f32 } Spring(Spring) }
+fn motion.WheelCurve.fast_start_spring() -> Spring
+struct motion.WheelEase { .. }
+fn motion.WheelEase.new(from: f64, to: f64, scale: f64, curve: WheelCurve) -> WheelEase
+fn motion.WheelEase.still(at: f64, curve: WheelCurve) -> WheelEase
+fn motion.WheelEase.follow(mut e: WheelEase, offset: f64)
+fn motion.WheelEase.applied(mut e: WheelEase, offset: f64)
+fn motion.WheelEase.target(e: WheelEase) -> f64
+fn motion.WheelEase.duration(e: WheelEase) -> f64
+fn motion.WheelEase.is_fresh(e: WheelEase) -> bool
+fn motion.WheelEase.ends_at_end(e: WheelEase) -> bool
+fn motion.WheelEase.aimed_at_end(mut e: WheelEase, at_end: bool)
+fn motion.WheelEase.value(e: WheelEase) -> f64
+fn motion.WheelEase.velocity(e: WheelEase) -> f64
+fn motion.WheelEase.done(e: WheelEase) -> bool
+fn motion.WheelEase.advance(mut e: WheelEase, dt: f64, catch_up: bool)
+fn motion.WheelEase.retarget(mut e: WheelEase, to: f64, scale: f64) -> bool
+fn motion.WheelEase.retarget_with(mut e: WheelEase, to: f64, scale: f64, curve: WheelCurve) -> bool
+fn motion.device_pixel(offset: f64, scale: f64) -> f64
+fn motion.on_grid_or_end(offset: f64, max: f64, scale: f64) -> f64
+fn motion.wheel_duration(delta: f64, scale: f64) -> f64
+enum motion.WheelDeltaKind { Idle Notched { at: f64 } Precise { at: f64 } }
+fn motion.WheelDeltaKind.new() -> WheelDeltaKind
+fn motion.WheelDeltaKind.step(mut k: WheelDeltaKind, now: f64, whole: bool) -> bool
+fn motion.WheelDeltaKind.reset(mut k: WheelDeltaKind)
 struct msgpack.Node { .. }
 struct msgpack.Doc { .. }
 fn msgpack.Doc.new() -> Doc
@@ -9586,29 +10336,92 @@ fn otel.Attribute.bool_array(key: str, move value: Vec<bool>) -> Attribute
 enum otel.SpanKind { Unspecified, Internal, Server, Client, Producer, Consumer }
 fn otel.SpanKind.to_i32(k: SpanKind) -> i32
 fn otel.SpanKind.from_i32(v: i32) -> SpanKind
-enum otel.StatusCode { Unset, Ok, Error }
-fn otel.StatusCode.to_i32(c: StatusCode) -> i32
-fn otel.StatusCode.from_i32(v: i32) -> StatusCode
-struct otel.SpanStatus { code: StatusCode = .Unset, message: str = "" }
-fn otel.SpanStatus.unset() -> SpanStatus
-fn otel.SpanStatus.ok() -> SpanStatus
-fn otel.SpanStatus.error(message: str) -> SpanStatus
-fn otel.SpanStatus.update(mut st: SpanStatus, code: StatusCode, message: str)
+enum otel.SpanStatus { Unset, Ok, Error(str) }
+fn otel.SpanStatus.update(mut st: SpanStatus, move next: SpanStatus)
 struct otel.SpanLimits { max_attributes: u32 = 128u32, max_events: u32 = 128u32, max_links: u32 = 128u32, max_attributes_per_event: u32 = 128u32, max_attributes_per_link: u32 = 128u32, max_attribute_value_len: u32 = 0u32 }
 fn otel.SpanLimits.default() -> SpanLimits
 fn otel.truncate_utf8(s: str, max_len: u32) -> str
 fn otel.upsert_attribute(mut attrs: Vec<Attribute>, key: str, move val: AttrValue, max_attrs: u32, max_val_len: u32,) -> bool
 struct otel.Event { name: str, time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
-struct otel.Link { context: TraceContext, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
+struct otel.Link { context: TraceContext, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, locality_known: bool = true }
+fn otel.Link.locality(l: Link) -> Locality
+fn otel.Link.otlp_flags(l: Link) -> u32
 struct otel.Resource { attributes: Vec<Attribute> = [], schema_url: str = "", dropped_attributes_count: u32 = 0u32 }
 fn otel.Resource.empty() -> Resource
+fn otel.Resource.standard() -> Resource
 fn otel.Resource.with_service_name(name: str) -> Resource
 fn otel.Resource.new(move attributes: Vec<Attribute>, schema_url: str = "") -> Resource
+fn otel.Resource.merge(move base: Resource, move updating: Resource) -> Resource
 struct otel.Scope { name: str = "", version: str = "", schema_url: str = "", attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32 }
 fn otel.Scope.new(name: str, version: str = "", schema_url: str = "") -> Scope
+const otel.USER_AGENT: str = "OTel-OTLP-Exporter-blood/$SDK_VERSION"
+enum otel.Compression { Identity, Gzip }
+fn otel.Compression.parse(raw: str) -> Compression fails { Error }
+struct otel.Header { name: str, value: std.Redacted<str> }
+fn otel.parse_headers_env(raw: str) -> Vec<Header> fails { Error }
+fn otel.parse_timeout_env(raw: str) -> std.time.Duration fails { Error }
+fn otel.resource_from_env() -> Resource needs { std.sys.Env }
+const otel.grpc.TRACE_PATH: str = "/opentelemetry.proto.collector.trace.v1.TraceService/Export"
+const otel.grpc.METRICS_PATH: str = "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export"
+const otel.grpc.LOGS_PATH: str = "/opentelemetry.proto.collector.logs.v1.LogsService/Export"
+struct otel.grpc.Config { compression: otel.Compression = .Identity, headers: Vec<otel.Header> = [], timeout: Option<std.time.Duration> = .Some(std.time.millis(10_000)) }
+fn otel.grpc.Config.from_env() -> Config needs { std.sys.Env } fails { otel.Error }
+fn otel.grpc.Config.call_options(config: Config) -> grpc.CallOptions fails { otel.Error }
+struct otel.grpc.Exporter { .. }
+fn otel.grpc.Exporter.new(move config: Config = Config {}) -> Exporter
+fn otel.grpc.Exporter.export_traces(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportTraceRequest,) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_spans(exporter: Exporter, mut channel: grpc.Channel, resource: otel.Resource, spans: [otel.SpanData],) -> otel.ExportTraceResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_metrics(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportMetricsRequest,) -> otel.ExportMetricsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+fn otel.grpc.Exporter.export_logs(exporter: Exporter, mut channel: grpc.Channel, request: otel.ExportLogsRequest,) -> otel.ExportLogsResponse needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { otel.Error, grpc.Status }
+enum otel.http.Error { Transport { status: Option<u16>, retryable: bool, message: str }, InvalidEndpoint { endpoint: str }, UserinfoNotAllowed, InvalidHeader { name: str }, InvalidDuration { field: str }, UnsupportedProtocol, InvalidQueueCapacity, InvalidBatchSize }
+enum otel.http.Signal { Traces, Metrics, Logs }
+enum otel.http.Protocol { Protobuf, Json }
+fn otel.http.Protocol.content_type(p: Protocol) -> str
+enum otel.http.Config.Endpoint { Base(str), Exact(str) }
+struct otel.http.Config { endpoint: Config.Endpoint = .Base("http://127.0.0.1:4318"), protocol: Protocol = .Protobuf, compression: otel.Compression = .Identity, headers: Vec<otel.Header> = [], timeout: std.time.Duration = std.time.millis(10_000), max_retries: u32 = 3, initial_backoff: std.time.Duration = std.time.millis(100), max_backoff: std.time.Duration = std.time.millis(2_000), jitter: bool = true, max_response_bytes: u64 = 1_048_576 }
+fn otel.http.Config.from_env(signal: Signal = .Traces) -> Config needs { std.sys.Env } fails { otel.Error, Error }
+fn otel.http.Config.validate(config: Config) fails { Error }
+fn otel.http.traces_url(endpoint: str) -> str
+fn otel.http.metrics_url(endpoint: str) -> str
+fn otel.http.logs_url(endpoint: str) -> str
+fn otel.http.Config.url(config: Config, signal: Signal) -> str
+fn otel.http.is_retryable_status(status: u16) -> bool
+fn otel.http.Config.client_fetch_config(config: Config) -> http.ClientFetchConfig
+struct otel.http.Exporter { .. }
+fn otel.http.Exporter.new(move config: Config = Config {}) -> Exporter
+fn otel.http.Exporter.export_traces(mut exp: Exporter, req: otel.ExportTraceRequest,) -> otel.ExportTraceResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.export_spans(mut exp: Exporter, resource: otel.Resource, spans: [otel.SpanData],) -> otel.ExportTraceResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.export_metrics(mut exp: Exporter, req: otel.ExportMetricsRequest,) -> otel.ExportMetricsResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.export_logs(mut exp: Exporter, req: otel.ExportLogsRequest,) -> otel.ExportLogsResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.flush_batch(mut exp: Exporter, mut batch: otel.BatchProcessor,) -> otel.ExportTraceResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.flush_all(mut exp: Exporter, mut batch: otel.BatchProcessor,) -> otel.BatchStats needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.flush_shared_batch(mut exp: Exporter, shared: otel.SharedBatchProcessor,) -> otel.ExportTraceResponse needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.Exporter.flush_shared_all(mut exp: Exporter, shared: otel.SharedBatchProcessor,) -> otel.BatchStats needs { http.Client, std.sys.Clock } fails { otel.Error, Error }
+fn otel.http.inject_trace_context(ctx: otel.TraceContext, mut headers: http.ClientHeaders) fails { otel.Error }
+fn otel.http.extract_trace_context(headers: http.ClientHeaders) -> Option<otel.TraceContext>
+fn otel.http.inject_baggage(bag: otel.Baggage, mut headers: http.ClientHeaders) fails { otel.Error }
+fn otel.http.extract_baggage(headers: http.ClientHeaders) -> otel.Baggage
+struct otel.http.LogSink.Config { service_name: str = "blood", min_level: std.log.Level = .Info, batch_size: u64 = 256, flush_interval: std.time.Duration = std.time.millis(1_000), shutdown_timeout: std.time.Duration = std.time.millis(2_000), logs: Config = Config {}, traces: Config = Config {} }
+fn otel.http.LogSink.Config.from_env(default_service: str = "blood",) -> LogSink.Config needs { std.sys.Env } fails { otel.Error, Error }
+fn otel.http.LogSink.Config.validate(config: LogSink.Config) fails { Error }
+fn otel.http.LogSink.Config.client_fetch_config(config: LogSink.Config) -> http.ClientFetchConfig
+struct otel.http.Queue { .. }
+fn otel.http.Queue.new(capacity: u64 = 4096) -> Queue fails { Error }
+fn otel.http.Queue.capacity(q: Queue) -> u64
+fn otel.http.Queue.len(q: Queue) -> u64
+fn otel.http.Queue.is_closed(q: Queue) -> bool
+fn otel.http.Queue.dropped(q: Queue) -> u64
+fn otel.http.Queue.failed(q: Queue) -> u64
+fn otel.http.Queue.last_error(q: Queue) -> Option<str>
+fn otel.http.Queue.shutdown(q: Queue)
+fn otel.http.Queue.close(move q: Queue)
+layer otel.http.LogSink(queue: Queue, min_level: std.log.Level): std.Log needs { std.Log, std.sys.Clock }
+fn otel.http.drain_once(queue: Queue, config: LogSink.Config,) -> u64 needs { http.Client, std.sys.Clock } fails { Error }
+fn otel.http.run_worker(queue: Queue, config: LogSink.Config, owner_tid: Option<u64> = .None,) needs { http.Client, std.sys.Clock } fails { Error }
+fn otel.http.with_worker<R: ?Discard>(queue: Queue, config: LogSink.Config, body: () -> R from { body } fails E,) -> R needs { http.Client, std.sys.Clock, std.tasks.Tasks } fails { Error, E }
 const otel.TRACESTATE_MAX_ENTRIES: u64 = 32u64
 const otel.TRACESTATE_MAX_FIELD_LEN: u64 = 256u64
-enum otel.Error { InvalidTraceId { detail: str }, InvalidSpanId { detail: str }, InvalidTraceState { detail: str }, InvalidBaggage { detail: str }, Proto { err: proto.Error }, Http { detail: str, status: u16, retryable: bool }, Encode { detail: str }, InvalidConfig { detail: str }, Shutdown }
+enum otel.Error { InvalidTraceId { detail: str }, InvalidSpanId { detail: str }, InvalidTraceState { detail: str }, InvalidBaggage { detail: str }, Proto { err: proto.Error }, Encode { detail: str }, InvalidConfig { detail: str }, Shutdown }
 const otel.TRACE_FLAG_SAMPLED: u8 = 1u8
 const otel.TRACE_FLAG_RANDOM: u8 = 2u8
 struct otel.TraceStateEntry { key: str, value: str }
@@ -9622,51 +10435,46 @@ fn otel.is_valid_tracestate_key(key: str) -> bool
 fn otel.is_valid_tracestate_value(value: str) -> bool
 fn otel.TraceState.insert(mut ts: TraceState, key: str, value: str) fails { Error }
 fn otel.TraceState.delete(mut ts: TraceState, key: str)
+fn otel.TraceState.wire_len(ts: TraceState) -> u64
 fn otel.TraceState.push_header(ts: TraceState, mut out: std.bytes.Bytes)
 fn otel.TraceState.to_header(ts: TraceState) -> str
 struct otel.TraceContext { span: std.log.SpanContext, trace_state: TraceState = TraceState.empty() }
+enum otel.Locality { Unknown, Local, Remote }
 fn otel.TraceContext.otlp_flags(ctx: TraceContext) -> u32
 struct otel.IdGenerator { .. }
 fn otel.IdGenerator.seeded(seed: u64) -> IdGenerator
 fn otel.IdGenerator.from_random() -> IdGenerator needs { std.sys.Random } fails { std.os.Errno }
 fn otel.IdGenerator.next_trace_id(mut g: IdGenerator) -> std.log.TraceId
 fn otel.IdGenerator.next_span_id(mut g: IdGenerator) -> std.log.SpanId
-const otel.DEFAULT_OTLP_HTTP_ENDPOINT: str = "http://localhost:4318/v1/traces"
-enum otel.OtlpProtocol { Protobuf, Json }
-fn otel.OtlpProtocol.content_type(p: OtlpProtocol) -> str
-enum otel.Compression { None, Gzip }
-struct otel.OtlpHttpConfig { endpoint: str = DEFAULT_OTLP_HTTP_ENDPOINT, protocol: OtlpProtocol = .Protobuf, compression: Compression = .None, headers: Vec<(str, str)> = [], timeout_ms: u64 = 10_000u64, max_retries: u32 = 3u32, initial_backoff_ms: u64 = 100u64, max_backoff_ms: u64 = 2000u64, max_response_bytes: u64 = 1_048_576u64 }
-impl std.Show for otel.OtlpHttpConfig
-fn otel.OtlpHttpConfig.default() -> OtlpHttpConfig
-fn otel.normalize_traces_endpoint(base: str) -> str
-fn otel.parse_otlp_headers_env(raw: str) -> Vec<(str, str)>
-fn otel.OtlpHttpConfig.from_env() -> OtlpHttpConfig needs { std.sys.Env } fails { Error }
-fn otel.resource_from_env() -> Resource needs { std.sys.Env }
-fn otel.is_otlp_retryable_status(status: u16) -> bool
-struct otel.OtlpHttpExporter { config: OtlpHttpConfig, .. }
-fn otel.OtlpHttpExporter.new(move config: OtlpHttpConfig = OtlpHttpConfig.default()) -> OtlpHttpExporter
-fn otel.OtlpHttpExporter.export_request(mut exp: OtlpHttpExporter, req: ExportTraceRequest,) -> ExportResponse needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.OtlpHttpExporter.export_spans(mut exp: OtlpHttpExporter, resource: Resource, spans: [SpanData],) -> ExportResponse needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.OtlpHttpExporter.flush_batch(mut exp: OtlpHttpExporter, mut batch: BatchProcessor,) -> ExportResponse needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.OtlpHttpExporter.flush_all(mut exp: OtlpHttpExporter, mut batch: BatchProcessor,) -> BatchStats needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.OtlpHttpExporter.flush_shared_batch(mut exp: OtlpHttpExporter, shared: SharedBatchProcessor,) -> ExportResponse needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.OtlpHttpExporter.flush_shared_all(mut exp: OtlpHttpExporter, shared: SharedBatchProcessor,) -> BatchStats needs { http.Client, std.sys.Clock } fails { Error }
-fn otel.encode_export_trace_json_into(req: ExportTraceRequest, mut out: std.bytes.Bytes)
-fn otel.encode_export_trace_json(req: ExportTraceRequest) -> str
-fn otel.encode_spans_json_into(resource: Resource, spans: [SpanData], mut out: std.bytes.Bytes)
-fn otel.encode_spans_json(resource: Resource, spans: [SpanData]) -> str
-fn otel.decode_export_trace_response_json(data: [u8]) -> ExportResponse fails { Error }
-struct otel.ScopeSpans { scope: Scope = Scope {}, spans: Vec<SpanData> = [], schema_url: str = "" }
-struct otel.ResourceSpans { resource: Resource = Resource.empty(), scope_spans: Vec<ScopeSpans> = [], schema_url: str = "" }
-struct otel.ExportTraceRequest { resource_spans: Vec<ResourceSpans> = [] }
-struct otel.PartialSuccess { rejected_spans: i64 = 0i64, error_message: str = "" }
-struct otel.ExportResponse { partial_success: Option<PartialSuccess> = .None }
-fn otel.encode_export_trace_request_into(req: ExportTraceRequest, mut out: std.bytes.Bytes)
-fn otel.encode_export_trace_request(req: ExportTraceRequest) -> Vec<u8>
-fn otel.encode_spans_proto_into(resource: Resource, spans: [SpanData], mut out: std.bytes.Bytes)
-fn otel.encode_spans_proto(resource: Resource, spans: [SpanData]) -> Vec<u8>
-fn otel.decode_export_trace_request(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportTraceRequest fails { Error }
-fn otel.decode_export_trace_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportResponse fails { Error }
+enum otel.SeverityNumber { Unspecified, Trace, Trace2, Trace3, Trace4, Debug, Debug2, Debug3, Debug4, Info, Info2, Info3, Info4, Warn, Warn2, Warn3, Warn4, Error, Error2, Error3, Error4, Fatal, Fatal2, Fatal3, Fatal4 }
+fn otel.SeverityNumber.to_i32(s: SeverityNumber) -> i32
+fn otel.SeverityNumber.from_level(level: std.log.Level) -> SeverityNumber
+struct otel.LogRecord { time_unix_nano: u64 = 0u64, severity_number: SeverityNumber = .Unspecified, severity_text: str = "", body: Option<AttrValue> = .None, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, flags: u8 = 0, trace_id: Option<std.log.TraceId> = .None, span_id: Option<std.log.SpanId> = .None, observed_time_unix_nano: u64 = 0u64, event_name: str = "" }
+struct otel.ScopeLogs { scope: Scope = Scope {}, log_records: Vec<LogRecord> = [], schema_url: str = "" }
+struct otel.ResourceLogs { resource: Resource = Resource.empty(), scope_logs: Vec<ScopeLogs> = [], schema_url: str = "" }
+struct otel.ExportLogsRequest { resource_logs: Vec<ResourceLogs> = [] }
+struct otel.LogsPartialSuccess { rejected_log_records: i64 = 0i64, error_message: str = "" }
+struct otel.ExportLogsResponse { partial_success: Option<LogsPartialSuccess> = .None }
+fn otel.encode_export_logs_request(request: ExportLogsRequest) -> Vec<u8>
+fn otel.decode_export_logs_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportLogsResponse fails { Error }
+enum otel.NumberValue { Float(f64), Int(i64) }
+struct otel.NumberDataPoint { start_time_unix_nano: u64 = 0u64, time_unix_nano: u64 = 0u64, value: Option<NumberValue> = .None, attributes: Vec<Attribute> = [], flags: u32 = 0u32 }
+struct otel.Gauge { data_points: Vec<NumberDataPoint> = [] }
+enum otel.AggregationTemporality { Unspecified, Delta, Cumulative }
+fn otel.AggregationTemporality.to_i32(t: AggregationTemporality) -> i32
+struct otel.Sum { data_points: Vec<NumberDataPoint> = [], aggregation_temporality: AggregationTemporality = .Unspecified, is_monotonic: bool = false }
+struct otel.HistogramDataPoint { start_time_unix_nano: u64 = 0u64, time_unix_nano: u64 = 0u64, count: u64 = 0u64, sum: Option<f64> = .None, bucket_counts: Vec<u64> = [], explicit_bounds: Vec<f64> = [], attributes: Vec<Attribute> = [], flags: u32 = 0u32, min: Option<f64> = .None, max: Option<f64> = .None }
+fn otel.HistogramDataPoint.from_cumulative(bounds: [f64], cumulative_counts: [u64], count: u64, time_unix_nano: u64, sum: Option<f64> = .None,) -> HistogramDataPoint fails { Error }
+struct otel.Histogram { data_points: Vec<HistogramDataPoint> = [], aggregation_temporality: AggregationTemporality = .Unspecified }
+enum otel.MetricData { Gauge(Gauge), Sum(Sum), Histogram(Histogram) }
+struct otel.Metric { name: str, description: str = "", unit: str = "", data: MetricData, metadata: Vec<Attribute> = [] }
+struct otel.ScopeMetrics { scope: Scope = Scope {}, metrics: Vec<Metric> = [], schema_url: str = "" }
+struct otel.ResourceMetrics { resource: Resource = Resource.empty(), scope_metrics: Vec<ScopeMetrics> = [], schema_url: str = "" }
+struct otel.ExportMetricsRequest { resource_metrics: Vec<ResourceMetrics> = [] }
+struct otel.MetricsPartialSuccess { rejected_data_points: i64 = 0i64, error_message: str = "" }
+struct otel.ExportMetricsResponse { partial_success: Option<MetricsPartialSuccess> = .None }
+fn otel.encode_export_metrics_request(request: ExportMetricsRequest) -> Vec<u8> fails { Error }
+fn otel.decode_export_metrics_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportMetricsResponse fails { Error }
 const otel.HEADER_TRACEPARENT: str = "traceparent"
 const otel.HEADER_TRACESTATE: str = "tracestate"
 const otel.HEADER_BAGGAGE: str = "baggage"
@@ -9675,8 +10483,6 @@ const otel.BAGGAGE_MAX_BYTES: u64 = 8192u64
 fn otel.parse_tracestate_bytes(b: [u8]) -> TraceState fails { Error }
 fn otel.parse_tracestate(header: str) -> TraceState fails { Error }
 fn otel.extract_trace_context_from_str(traceparent: str, tracestate: str) -> Option<TraceContext>
-fn otel.inject_trace_context(ctx: TraceContext, mut headers: http.ClientHeaders) fails { Error }
-fn otel.extract_trace_context(headers: http.ClientHeaders) -> Option<TraceContext>
 struct otel.BaggageProperty { key: str, value: Option<str> = .None }
 struct otel.BaggageEntry { key: str, value: str, properties: Vec<BaggageProperty> = [] }
 struct otel.Baggage { .. }
@@ -9690,10 +10496,12 @@ fn otel.Baggage.insert(mut b: Baggage, key: str, value: str) fails { Error }
 fn otel.Baggage.insert_with_properties(mut b: Baggage, key: str, value: str, move properties: Vec<BaggageProperty>,) fails { Error }
 fn otel.Baggage.delete(mut b: Baggage, key: str)
 fn otel.parse_baggage(header: str) -> Baggage
+struct otel.Baggage.Parser { .. }
+fn otel.Baggage.Parser.new() -> Baggage.Parser
+fn otel.Baggage.Parser.finish(move p: Baggage.Parser) -> Baggage
+fn otel.Baggage.Parser.feed(mut p: Baggage.Parser, header: [u8])
 fn otel.Baggage.push_header(b: Baggage, mut out: std.bytes.Bytes)
 fn otel.Baggage.to_header(b: Baggage) -> str
-fn otel.inject_baggage(bag: Baggage, mut headers: http.ClientHeaders) fails { Error }
-fn otel.extract_baggage(headers: http.ClientHeaders) -> Baggage
 enum otel.SamplingDecision { Drop, RecordOnly, RecordAndSample }
 fn otel.SamplingDecision.is_recording(d: SamplingDecision) -> bool
 fn otel.SamplingDecision.is_sampled(d: SamplingDecision) -> bool
@@ -9715,10 +10523,10 @@ const otel.DEFAULT_MAX_QUEUE_SIZE: u64 = 2048u64
 const otel.DEFAULT_MAX_EXPORT_BATCH_SIZE: u64 = 512u64
 const otel.DEFAULT_SCHEDULED_DELAY_MS: u64 = 5000u64
 const otel.DEFAULT_EXPORT_TIMEOUT_MS: u64 = 30_000u64
-struct otel.SpanData { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_is_remote: bool = false, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, end_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = SpanStatus.unset(), scope: Scope = Scope {} }
+struct otel.SpanData { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_locality: Locality = .Local, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, end_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {} }
 fn otel.SpanData.otlp_flags(s: SpanData) -> u32
 fn otel.SpanData.duration_ns(s: SpanData) -> u64
-struct otel.Span { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_is_remote: bool = false, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = SpanStatus.unset(), scope: Scope = Scope {}, limits: SpanLimits = SpanLimits.default(), is_recording: bool = false }
+struct otel.Span { context: TraceContext, parent_span_id: Option<std.log.SpanId> = .None, parent_locality: Locality = .Local, name: str = "", kind: SpanKind = .Internal, start_time_unix_nano: u64 = 0u64, attributes: Vec<Attribute> = [], dropped_attributes_count: u32 = 0u32, events: Vec<Event> = [], dropped_events_count: u32 = 0u32, links: Vec<Link> = [], dropped_links_count: u32 = 0u32, status: SpanStatus = .Unset, scope: Scope = Scope {}, limits: SpanLimits = SpanLimits.default(), is_recording: bool = false }
 fn otel.Span.non_recording(move context: TraceContext) -> Span
 fn otel.Span.is_recording(s: Span) -> bool
 fn otel.Span.update_name(mut s: Span, name: str)
@@ -9727,7 +10535,7 @@ fn otel.Span.set_str(mut s: Span, key: str, value: str)
 fn otel.Span.set_int(mut s: Span, key: str, value: i64)
 fn otel.Span.set_float(mut s: Span, key: str, value: f64)
 fn otel.Span.set_bool(mut s: Span, key: str, value: bool)
-fn otel.Span.set_status(mut s: Span, code: StatusCode, message: str = "")
+fn otel.Span.set_status(mut s: Span, move status: SpanStatus)
 fn otel.Span.add_event(mut s: Span, name: str, time_unix_nano: u64, move attributes: Vec<Attribute>)
 fn otel.Span.record_error(mut s: Span, err_type: str, err_message: str, time_unix_nano: u64)
 fn otel.Span.add_link(mut s: Span, move context: TraceContext, move attributes: Vec<Attribute>)
@@ -9784,6 +10592,22 @@ fn otel.MemoryExporter.export(mut e: MemoryExporter, move batch: Vec<SpanData>)
 fn otel.MemoryExporter.spans(e: MemoryExporter) -> [SpanData]
 fn otel.MemoryExporter.len(e: MemoryExporter) -> u64
 fn otel.MemoryExporter.clear(mut e: MemoryExporter)
+fn otel.encode_export_trace_json_into(req: ExportTraceRequest, mut out: std.bytes.Bytes)
+fn otel.encode_export_trace_json(req: ExportTraceRequest) -> str
+fn otel.encode_spans_json_into(resource: Resource, spans: [SpanData], mut out: std.bytes.Bytes)
+fn otel.encode_spans_json(resource: Resource, spans: [SpanData]) -> str
+fn otel.decode_export_trace_response_json(data: [u8]) -> ExportTraceResponse fails { Error }
+struct otel.ScopeSpans { scope: Scope = Scope {}, spans: Vec<SpanData> = [], schema_url: str = "" }
+struct otel.ResourceSpans { resource: Resource = Resource.empty(), scope_spans: Vec<ScopeSpans> = [], schema_url: str = "" }
+struct otel.ExportTraceRequest { resource_spans: Vec<ResourceSpans> = [] }
+struct otel.TracePartialSuccess { rejected_spans: i64 = 0i64, error_message: str = "" }
+struct otel.ExportTraceResponse { partial_success: Option<TracePartialSuccess> = .None }
+fn otel.encode_export_trace_request_into(req: ExportTraceRequest, mut out: std.bytes.Bytes)
+fn otel.encode_export_trace_request(req: ExportTraceRequest) -> Vec<u8>
+fn otel.encode_spans_proto_into(resource: Resource, spans: [SpanData], mut out: std.bytes.Bytes)
+fn otel.encode_spans_proto(resource: Resource, spans: [SpanData]) -> Vec<u8>
+fn otel.decode_export_trace_request(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportTraceRequest fails { Error }
+fn otel.decode_export_trace_response(data: [u8], options: proto.Options = proto.Options.standard(),) -> ExportTraceResponse fails { Error }
 enum parquet.PhysicalType { Boolean, Int32, Int64, Int96, Float, Double, ByteArray, FixedLenByteArray }
 fn parquet.PhysicalType.label(pt: PhysicalType) -> str
 enum parquet.RepetitionType { Required, Optional, Repeated }
@@ -9833,6 +10657,25 @@ fn parquet.I128.add_assign(mut a: I128, other: I128)
 fn parquet.I128.push_decimal(a: I128, mut out: std.bytes.Bytes)
 struct parquet.ThriftCursor { .. }
 fn parquet.ThriftCursor.new(start: u64, end: u64) -> ThriftCursor
+enum parquet.TimeUnit { Millis, Micros, Nanos }
+enum parquet.ColumnType { Boolean, Int8, Int16, Int32, Int64, Uint8, Uint16, Uint32, Uint64, Float, Double, Binary, String, Json, Bson, FixedBinary { len: u32 }, Uuid, Date, Time { unit: TimeUnit, utc: bool }, Timestamp { unit: TimeUnit, utc: bool }, Decimal32 { precision: u32, scale: u32 }, Decimal64 { precision: u32, scale: u32 }, DecimalFixed { len: u32, precision: u32, scale: u32 } }
+fn parquet.ColumnType.physical_type(t: ColumnType) -> PhysicalType
+struct parquet.Field { name: str, column_type: ColumnType, nullable: bool = false, field_id: Option<i32> = .None, dictionary: Option<bool> = .None, codec: Option<CompressionCodec> = .None }
+enum parquet.Column.Values { Boolean(Vec<bool>), Int32(Vec<i32>), Int64(Vec<i64>), Uint32(Vec<u32>), Uint64(Vec<u64>), Float(Vec<f32>), Double(Vec<f64>), String(Vec<str>), Binary(Vec<Vec<u8>>) }
+struct parquet.Column { values: Column.Values, valid: Option<Vec<bool>> = .None }
+fn parquet.Column.len(col: Column) -> u64
+enum parquet.Writer.Error { InvalidOptions { message: str }, InvalidSchema { message: str }, InvalidData { message: str }, UnsupportedCodec { codec: CompressionCodec }, SizeLimit, Overflow }
+struct parquet.Writer.Options { codec: CompressionCodec = .Snappy, dictionary: bool = true, max_page_bytes: u64 = 1_048_576, max_dictionary_bytes: u64 = 1_048_576, max_dictionary_entries: u64 = 65_536, max_statistics_bytes: u64 = 4_096, statistics: bool = true, page_crc: bool = false }
+struct parquet.Writer { .. }
+fn parquet.Writer.new(schema: [Field], options: Writer.Options = Writer.Options {},) -> Writer fails { Writer.Error }
+fn parquet.Writer.set_created_by(mut w: Writer, created_by: Option<str>) fails { Writer.Error }
+fn parquet.Writer.push_metadata(mut w: Writer, key: str, value: Option<str>) fails { Writer.Error }
+fn parquet.Writer.bytes_written(w: Writer) -> u64
+fn parquet.Writer.num_rows(w: Writer) -> u64
+fn parquet.Writer.num_row_groups(w: Writer) -> u64
+fn parquet.Writer.write_row_group(mut w: Writer, columns: [Column], mut out: Vec<u8>,) fails { Writer.Error }
+fn parquet.Writer.finish(move w: Writer, mut out: Vec<u8>) fails { Writer.Error }
+fn parquet.encode(schema: [Field], columns: [Column], options: Writer.Options = Writer.Options {},) -> Vec<u8> fails { Writer.Error }
 struct pdf.Lexer { .. }
 fn pdf.Lexer.new(start: u64, end: u64) -> Lexer
 const pdf.MAX_FILE_SIZE: u64 = 536_870_912
@@ -9928,32 +10771,32 @@ fn pg.Conn.dropped_params(c: Conn) -> u64
 fn pg.Conn.clear_stmt_cache(mut c: Conn)
 fn pg.Conn.drain_notices(mut c: Conn) -> Vec<ServerError>
 fn pg.Conn.drain_notifications(mut c: Conn) -> Vec<Notification>
-fn pg.Conn.listen(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.unlisten(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.unlisten_all(mut c: Conn) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.notify(mut c: Conn, channel: str, payload: str) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.check_idle(mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.poll_notification(mut c: Conn) -> Option<Notification> needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.connect(config: Config) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn pg.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn pg.connect_with_stream(config: Config, move stream: TcpTransport) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn pg.connect_with_stream_roots(config: Config, move stream: TcpTransport, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn pg.Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.simple_query(mut c: Conn, sql: str) -> Vec<QueryResult> needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.exec(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> i64 needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.Conn.query(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> QueryResult needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.listen(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.unlisten(mut c: Conn, channel: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.unlisten_all(mut c: Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.notify(mut c: Conn, channel: str, payload: str) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.check_idle(mut c: Conn) -> bool needs { std.sys.Net, tls.Tls }
+fn pg.Conn.poll_notification(mut c: Conn) -> Option<Notification> needs { std.sys.Net, tls.Tls } fails { Error }
+fn pg.connect(config: Config) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_stream(config: Config, move stream: TcpTransport) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.connect_with_stream_roots(config: Config, move stream: TcpTransport, move roots: tls.TrustStore) -> Conn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { Error }
+fn pg.Conn.close(move c: Conn) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.Conn.simple_query(mut c: Conn, sql: str) -> Vec<QueryResult> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.exec(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> i64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.Conn.query(mut c: Conn, sql: str, params: [Param], stmt_id: u64, prepare: PrepareMode) -> QueryResult needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 fn pg.quote_ident(ident: str) -> str fails { Error }
 fn pg.quote_literal(s: str) -> str fails { Error }
-fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: [u8] -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.copy_out_chunks(mut c: Conn, sql: str) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.copy_out(mut c: Conn, sql: str, on_chunk: [u8] -> () from { on_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.copy_out_chunks(mut c: Conn, sql: str) -> Vec<Vec<u8>> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 linear struct pg.CopyIn { .. }
 enum pg.CopyInOpen { Opened { writer: CopyIn }, Failed { conn: Conn, error: Error } }
-fn pg.CopyIn.open(move c: Conn, sql: str) -> CopyInOpen needs { std.sys.Net, std.sys.Poll }
-fn pg.CopyIn.write(mut w: CopyIn, data: [u8]) needs { std.sys.Net, std.sys.Poll } fails { Error }
-fn pg.CopyIn.finish(move w: CopyIn) -> (Conn, Result<u64, Error>) needs { std.sys.Net, std.sys.Poll }
-fn pg.CopyIn.abort(move w: CopyIn, reason: str) -> Conn needs { std.sys.Net, std.sys.Poll }
-fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: (mut Vec<u8>) -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.copy_in_chunks(mut c: Conn, sql: str, chunks: [Vec<u8>]) -> u64 needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.CopyIn.open(move c: Conn, sql: str) -> CopyInOpen needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.CopyIn.write(mut w: CopyIn, data: [u8]) needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
+fn pg.CopyIn.finish(move w: CopyIn) -> (Conn, Result<u64, Error>) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.CopyIn.abort(move w: CopyIn, reason: str) -> Conn needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn pg.Conn.copy_in(mut c: Conn, sql: str, next_chunk: (mut Vec<u8>) -> bool from { next_chunk } fails E,) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.copy_in_chunks(mut c: Conn, sql: str, chunks: [Vec<u8>]) -> u64 needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 struct pg.ServerError { severity: str = "", code: str = "", message: str = "", detail: str = "", hint: str = "", position: u32 = 0u32, schema: str = "", table: str = "", column: str = "", constraint: str = "" }
 fn pg.ServerError.is_unique(e: ServerError) -> bool
 fn pg.ServerError.is_foreign_key(e: ServerError) -> bool
@@ -10011,12 +10854,12 @@ fn pg.Pipeline.add_query(mut p: Pipeline, sql: str, move params: Vec<Param>)
 fn pg.Pipeline.add_exec_stmt(mut p: Pipeline, sql: str, move params: Vec<Param>, stmt_id: u64, prepare: PrepareMode)
 fn pg.Pipeline.add_query_stmt(mut p: Pipeline, sql: str, move params: Vec<Param>, stmt_id: u64, prepare: PrepareMode)
 fn pg.Pipeline.discard(move p: Pipeline)
-fn pg.Conn.run_pipeline(mut c: Conn, move p: Pipeline) -> Vec<PipelineResult> needs { std.sys.Net, std.sys.Poll } fails { Error }
+fn pg.Conn.run_pipeline(mut c: Conn, move p: Pipeline) -> Vec<PipelineResult> needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error }
 const pg.SCRAM_MAX_ITERATIONS: u32 = 1_000_000u32
 struct pg.ScramClient { .. }
 fn pg.ScramClient.client_first(nonce: str) -> (ScramClient, str) fails { Error }
 fn pg.ScramClient.client_first_with_user(user: str, nonce: str) -> (ScramClient, str) fails { Error }
-fn pg.ScramClient.handle_server_first(mut sc: ScramClient, password: str, msg: str) -> str fails { Error }
+fn pg.ScramClient.handle_server_first(mut sc: ScramClient, password: str, msg: str) -> str needs { crypto.Crypto } fails { Error }
 fn pg.ScramClient.verify_server_final(mut sc: ScramClient, msg: str) fails { Error }
 linear struct pg.TcpTransport { .. }
 fn pg.TcpTransport.new(move fd: std.os.Fd) -> TcpTransport
@@ -10027,23 +10870,17 @@ fn pg.dial_tcp(host: str, port: u16, timeout_ms: u64) -> TcpTransport needs { st
 enum pg.Isolation { ReadUncommitted, ReadCommitted, RepeatableRead, Serializable }
 struct pg.TxOptions { isolation: Isolation = .ReadCommitted, read_only: bool = false, deferrable: bool = false }
 fn pg.format_begin_sql(options: TxOptions) -> str
-fn pg.Conn.tx<T>(mut c: Conn, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
-fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll } fails { Error, E }
+fn pg.Conn.tx<T>(mut c: Conn, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.tx_with<T>(mut c: Conn, options: TxOptions, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
+fn pg.Conn.savepoint<T>(mut c: Conn, name: str, body: (mut Conn) -> T from { body } fails E,) -> T needs { std.sys.Net, std.sys.Poll, tls.Tls } fails { Error, E }
 struct pg.Jsonb { .. }
 fn pg.Jsonb.parse(s: str) -> Jsonb fails { Error }
 fn pg.Jsonb.from_binary(data: [u8]) -> Jsonb fails { Error }
 fn pg.Jsonb.to_text(j: Jsonb) -> str
 fn pg.Jsonb.to_binary(j: Jsonb) -> Vec<u8>
 fn pg.Jsonb.to_param(j: Jsonb) -> Param
-struct pg.Uuid { bytes: [u8; 16] }
-fn pg.Uuid.nil() -> Uuid
-fn pg.Uuid.from_bytes(bytes: [u8; 16]) -> Uuid
-fn pg.Uuid.parse(s: str) -> Uuid fails { Error }
-fn pg.Uuid.push_text(u: Uuid, mut out: str)
-fn pg.Uuid.to_text(u: Uuid) -> str
-impl std.Show for pg.Uuid
-fn pg.Uuid.to_param(u: Uuid) -> Param
+fn pg.decode_uuid(s: str) -> std.Uuid fails { Error }
+fn pg.Param.uuid(u: std.Uuid) -> Param
 struct pg.Date { days: i32 }
 fn pg.Date.from_days(days: i32) -> Date
 fn pg.Date.from_ymd(year: i32, month: u8, day: u8) -> Date fails { Error }
@@ -10084,8 +10921,7 @@ fn pg.TextArray.new(move items: Vec<str>) -> TextArray
 fn pg.TextArray.parse(s: str) -> TextArray fails { Error }
 fn pg.TextArray.to_text(a: TextArray) -> str
 fn pg.TextArray.to_param(a: TextArray) -> Param
-enum pg.Bound<T> { Unbounded, Inclusive(T), Exclusive(T) }
-enum pg.Range<T> { Empty, Bounded { lower: Bound<T>, upper: Bound<T> } }
+enum pg.Range<T> { Empty, Bounded { lower: std.Bound<T>, upper: std.Bound<T> } }
 fn pg.decode_range_raw(s: str) -> Range<str> fails { Error }
 fn pg.encode_range_raw(r: Range<str>) -> str
 fn pg.decode_range<T>(s: str, parse_elem: str -> T from {} fails E,) -> Range<T> fails { Error, E }
@@ -10240,7 +11076,7 @@ struct proto.gen.RawMessage { name: str, members: Vec<RawMember>, nested_enums: 
 struct proto.gen.RawMethod { name: str, input: str, output: str, client_streaming: bool, server_streaming: bool, deprecated: bool = false, span: Span }
 struct proto.gen.RawService { name: str, methods: Vec<RawMethod>, deprecated: bool = false, span: Span }
 struct proto.gen.RawImport { path: str, public: bool, span: Span }
-struct proto.gen.RawFile { path: str, syntax: str, has_syntax: bool, package: str, imports: Vec<RawImport>, enums: Vec<RawEnum>, messages: Vec<RawMessage>, services: Vec<RawService>, deprecated: bool = false, span: Span, source_sha256: str = "", from_descriptor: bool = false }
+struct proto.gen.RawFile { path: str, syntax: Option<str>, package: str, imports: Vec<RawImport>, enums: Vec<RawEnum>, messages: Vec<RawMessage>, services: Vec<RawService>, deprecated: bool = false, span: Span, source_sha256: str = "", from_descriptor: bool = false }
 enum proto.gen.Scalar { Double, Float, Int32, Int64, Uint32, Uint64, Sint32, Sint64, Fixed32, Fixed64, Sfixed32, Sfixed64, Bool, String, Bytes }
 fn proto.gen.scalar_from_name(name: str) -> Option<Scalar>
 fn proto.gen.Scalar.proto_name(s: Scalar) -> str
@@ -10360,6 +11196,7 @@ fn proto.UnknownFields.merge(mut u: UnknownFields, other: UnknownFields)
 fn proto.UnknownFields.iter(u: UnknownFields) -> Reader fails { Error }
 fn proto.UnknownFields.get(u: UnknownFields, field: u32) -> Vec<Field> fails { Error }
 fn proto.UnknownFields.remove(mut u: UnknownFields, field: u32) -> u64 fails { Error }
+struct proto.MethodDesc { name: str, path: str, input_proto: str, output_proto: str, input_blood: str, output_blood: str, client_streaming: bool, server_streaming: bool }
 struct proto.Writer { .. }
 fn proto.Writer.new() -> Writer
 fn proto.Writer.with_capacity(cap: u64) -> Writer
@@ -10838,84 +11675,84 @@ fn redis.Client.client_id(c: Client) -> i64
 fn redis.Client.queued_pushes(c: Client) -> u64
 fn redis.Client.dropped_pushes(c: Client) -> u64
 fn redis.Client.pop_push(mut c: Client) -> Option<Vec<Value>>
-fn redis.Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll }
-fn redis.Client.next_push(mut c: Client) -> Vec<Value> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.connect(config: Config) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn redis.Client.connect_url(url: str) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { Error }
-fn redis.Client.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { Error }
-fn redis.Client.connect_with_fd(config: Config, move fd: std.os.Fd) -> Client needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.close(move c: Client) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn redis.Client.next_push(mut c: Client) -> Vec<Value> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.connect(config: Config) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { Error }
+fn redis.Client.connect_url(url: str) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls } fails { Error }
+fn redis.Client.connect_with_roots(config: Config, move roots: tls.TrustStore) -> Client needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { Error }
+fn redis.Client.connect_with_fd(config: Config, move fd: std.os.Fd) -> Client needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 struct redis.SetOptions { ex_seconds: Option<u64> = .None, px_millis: Option<u64> = .None, nx: bool = false, xx: bool = false, keep_ttl: bool = false, get: bool = false }
 struct redis.ScanResult { cursor: u64, keys: Vec<str> }
 struct redis.ScoredMember { member: str, score: f64 }
-fn redis.Client.cmd(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.cmd_raw(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.cmd_strs(mut c: Client, args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ping(mut c: Client) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ping_msg(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.echo(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.select(mut c: Client, db: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.dbsize(mut c: Client) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.flushdb(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get(mut c: Client, key: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_str(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_i64(mut c: Client, key: str) -> Option<i64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.get_f64(mut c: Client, key: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set(mut c: Client, key: str, value: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_bytes(mut c: Client, key: str, value: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_ex(mut c: Client, key: str, value: str, seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_nx(mut c: Client, key: str, value: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.set_with(mut c: Client, key: str, value: [u8], options: SetOptions) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mget_str(mut c: Client, keys: [str]) -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mget(mut c: Client, keys: [str]) -> Vec<Option<Vec<u8>>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.mset(mut c: Client, pairs: [(str, str)]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.append(mut c: Client, key: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.getdel(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.incr_by_float(mut c: Client, key: str, delta: f64) -> f64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.decr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.decr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.del(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.del_many(mut c: Client, keys: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exists(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.expire(mut c: Client, key: str, seconds: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.pexpire(mut c: Client, key: str, millis: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.ttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.pttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.persist(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.key_type(mut c: Client, key: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.scan(mut c: Client, cursor: u64, pattern: Option<str>, count: Option<u64>) -> ScanResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hget_str(mut c: Client, key: str, field: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hget(mut c: Client, key: str, field: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hset(mut c: Client, key: str, field: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hdel(mut c: Client, key: str, field: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hlen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hgetall(mut c: Client, key: str) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.hincrby(mut c: Client, key: str, field: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.rpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.rpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.llen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.lrange(mut c: Client, key: str, start: i64, stop: i64) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.sadd(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.srem(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.sismember(mut c: Client, key: str, member: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.scard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.smembers(mut c: Client, key: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zadd(mut c: Client, key: str, score: f64, member: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zscore(mut c: Client, key: str, member: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zcard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.zrange_with_scores(mut c: Client, key: str, start: i64, stop: i64) -> Vec<ScoredMember> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.publish(mut c: Client, channel: str, message: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.subscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.unsubscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.multi(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec(mut c: Client) -> Option<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.discard_tx(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.watch(mut c: Client, keys: [str]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.unwatch(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.eval(mut c: Client, script: str, keys: [str], args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.cmd(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.cmd_raw(mut c: Client, args: [Arg]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.cmd_strs(mut c: Client, args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ping(mut c: Client) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ping_msg(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.echo(mut c: Client, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.select(mut c: Client, db: u32) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.dbsize(mut c: Client) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.flushdb(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get(mut c: Client, key: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_str(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_i64(mut c: Client, key: str) -> Option<i64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.get_f64(mut c: Client, key: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set(mut c: Client, key: str, value: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_bytes(mut c: Client, key: str, value: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_ex(mut c: Client, key: str, value: str, seconds: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_nx(mut c: Client, key: str, value: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.set_with(mut c: Client, key: str, value: [u8], options: SetOptions) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mget_str(mut c: Client, keys: [str]) -> Vec<Option<str>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mget(mut c: Client, keys: [str]) -> Vec<Option<Vec<u8>>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.mset(mut c: Client, pairs: [(str, str)]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.append(mut c: Client, key: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.getdel(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.incr_by_float(mut c: Client, key: str, delta: f64) -> f64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.decr(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.decr_by(mut c: Client, key: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.del(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.del_many(mut c: Client, keys: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exists(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.expire(mut c: Client, key: str, seconds: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.pexpire(mut c: Client, key: str, millis: i64) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.ttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.pttl(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.persist(mut c: Client, key: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.key_type(mut c: Client, key: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.scan(mut c: Client, cursor: u64, pattern: Option<str>, count: Option<u64>) -> ScanResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hget_str(mut c: Client, key: str, field: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hget(mut c: Client, key: str, field: str) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hset(mut c: Client, key: str, field: str, value: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hdel(mut c: Client, key: str, field: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hlen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hgetall(mut c: Client, key: str) -> Vec<(str, str)> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.hincrby(mut c: Client, key: str, field: str, delta: i64) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.rpush(mut c: Client, key: str, values: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.rpop(mut c: Client, key: str) -> Option<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.llen(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.lrange(mut c: Client, key: str, start: i64, stop: i64) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.sadd(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.srem(mut c: Client, key: str, members: [str]) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.sismember(mut c: Client, key: str, member: str) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.scard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.smembers(mut c: Client, key: str) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zadd(mut c: Client, key: str, score: f64, member: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zscore(mut c: Client, key: str, member: str) -> Option<f64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zcard(mut c: Client, key: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.zrange_with_scores(mut c: Client, key: str, start: i64, stop: i64) -> Vec<ScoredMember> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.publish(mut c: Client, channel: str, message: str) -> i64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.subscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.unsubscribe(mut c: Client, channels: [str]) -> Vec<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.multi(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec(mut c: Client) -> Option<Vec<Value>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.discard_tx(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.watch(mut c: Client, keys: [str]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.unwatch(mut c: Client) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.eval(mut c: Client, script: str, keys: [str], args: [str]) -> Value needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 enum redis.TlsMode { Disable, Require, VerifyFull }
 struct redis.Config { host: str = "127.0.0.1", port: u16 = 6379, username: str = "", password: str = "", db: u32 = 0, protocol: Protocol = .Resp3, client_name: str = "", tls: TlsMode = .Disable, connect_timeout_ms: u64 = 10_000, read_timeout_ms: u64 = 0, write_timeout_ms: u64 = 0, limits: Limits = Limits {}, max_pipeline_rx_bytes: u64 = 67_108_864, max_queued_pushes: u64 = 1024 }
 impl std.Show for redis.Config
@@ -10976,9 +11813,9 @@ fn redis.Pipeline.lpush(mut p: Pipeline, key: str, value: str)
 fn redis.Pipeline.rpush(mut p: Pipeline, key: str, value: str)
 fn redis.Pipeline.sadd(mut p: Pipeline, key: str, member: str)
 fn redis.Pipeline.zadd(mut p: Pipeline, key: str, score: f64, member: str)
-fn redis.Client.exec_pipeline(mut c: Client, move p: Pipeline) -> Vec<Result<Value, ServerError>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec_pipeline_tape(mut c: Client, move p: Pipeline, mut tape: RespTape) -> Vec<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
-fn redis.Client.exec_pipeline_ok(mut c: Client, move p: Pipeline) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Error }
+fn redis.Client.exec_pipeline(mut c: Client, move p: Pipeline) -> Vec<Result<Value, ServerError>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec_pipeline_tape(mut c: Client, move p: Pipeline, mut tape: RespTape) -> Vec<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
+fn redis.Client.exec_pipeline_ok(mut c: Client, move p: Pipeline) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { Error }
 enum redis.Protocol { Resp2, Resp3 }
 struct redis.Limits { max_depth: u64 = 64, max_bulk_len: u64 = 536_870_912, max_aggregate_len: u64 = 1_048_576, max_frame_bytes: u64 = 67_108_864, max_line_len: u64 = 65_536 }
 fn redis.Limits.default() -> Limits
@@ -11105,6 +11942,7 @@ fn regex.Matcher.is_match_bytes_at_scratch(m: Matcher, hay: [u8], from: u64, mut
 fn regex.is_match_bytes(m: Matcher, d: [u8]) -> bool
 fn regex.Matcher.find_bytes_at(m: Matcher, hay: [u8], from: u64) -> Option<Span>
 fn regex.Matcher.find_bytes_at_scratch(m: Matcher, hay: [u8], from: u64, mut scratch: Scratch) -> Option<Span>
+fn regex.Matcher.captures_bytes_span_scratch(m: Matcher, hay: [u8], span: Span, mut scratch: Scratch) -> Option<Captures>
 fn regex.find_bytes(m: Matcher, d: [u8]) -> Option<Span>
 fn regex.matches_empty_at(m: Matcher, d: [u8], at: u64) -> bool
 fn regex.Matcher.find_all_bytes_into(m: Matcher, hay: [u8], mut out: buf<Span>)
@@ -11143,7 +11981,7 @@ struct regex.PcreScratch { .. }
 fn regex.PcreScratch.budget_exceeded(sc: PcreScratch) -> bool
 fn regex.Parsed.allows_whole_buf(parsed: Parsed) -> bool
 fn regex.Parsed.allows_line_mode(parsed: Parsed, crlf: bool) -> bool
-struct regex.PcreOptions { case_insensitive: bool = false, multi_line: bool = false, dot_all: bool = false, crlf: bool = false, need_captures: bool = true }
+struct regex.PcreOptions { case_insensitive: bool = false, multi_line: bool = false, dot_all: bool = false, crlf: bool = false, need_captures: bool = true, script_extensions: bool = true }
 fn regex.compile_pcre(pattern: str) -> PcreMatcher fails { Refused }
 fn regex.compile_pcre_with(pattern: str, opts: PcreOptions) -> PcreMatcher fails { Refused }
 fn regex.PcreMatcher.has_reset_start(m: PcreMatcher) -> bool
@@ -11224,7 +12062,7 @@ enum regex.Cut { At { end: u64 }, Pending }
 fn regex.Scanner.empty() -> Scanner
 fn regex.Scanner.from_tables(first: [u16; 128], eof: u64, move edges: buf<Edge>, move pages: buf<u16>, move cells: buf<u8>, move runs: buf<Run>,) -> Option<Scanner>
 fn regex.reader_tables_valid(t: Table, alphabet: Alphabet) -> bool
-fn regex.reader(t: Table, alphabet: Alphabet) -> Scanner
+fn regex.reader(t: Table, alphabet: Alphabet) -> Option<Scanner>
 fn regex.end(s: Scanner, d: [u8], i: u64) -> u64
 fn regex.end_open(s: Scanner, d: [u8], i: u64) -> Cut
 enum regex.MatchKind { LeftmostFirst, LeftmostLongest }
@@ -11853,7 +12691,7 @@ fn sql.BatchResults.opt<T: Row>(r: BatchResults, slot: OptSlot<T>) -> Option<T> 
 fn sql.BatchResults.one<T: Row>(r: BatchResults, slot: OneSlot<T>) -> T fails { Error }
 enum sql.Step { Continue, Stop }
 fn sql.column<T: FromVal>(q: Query) -> Vec<T> needs { Db } fails { Error }
-fn sql.each<T: Row>(q: Query, f: (move T) -> Step from { f } fails E,) needs { Db } fails { Error, E }
+fn sql.each<T: Row + std.Storable>(q: Query, f: (move T) -> Step from { f } fails E,) needs { Db } fails { Error, E }
 fn sql.load_many<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], key_of: T -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
 fn sql.load_many_chunked<T: Row, K: ToVal + std.Eq + std.Hash + std.Clone>(table: str, fk_col: str, ids: [K], max_binds: u64, key_of: T -> K from { key_of } fails E,) -> Map<K, Vec<T>> needs { Db } fails { Error, E }
 fn sql.load_many_with_key<T: Row, K: ToVal + std.Eq + std.SipHash + std.Clone>(table: str, fk_col: str, ids: [K], key: std.crypto.SipKey, key_of: T -> K from { key_of } fails E,) -> std.SecureMap<K, Vec<T>> needs { Db } fails { Error, E }
@@ -11894,6 +12732,7 @@ enum sql.TxScope { Auto, In(u64) }
 enum sql.BatchKind { Exec, Query, Returning }
 struct sql.BatchOp { kind: BatchKind, sql: str, params: Vec<Val>, stmt_id: u64 = 0u64 }
 enum sql.BatchOut { Exec { changes: i64 }, Rows { rows: Rows } }
+enum sql.ForeignKeysMode { Off, On }
 enum sql.SavepointOp { Save, Release, Rollback }
 service sql.Db
 fn sql.Db.dialect() -> Dialect
@@ -11904,6 +12743,7 @@ fn sql.Db.begin(mode: TxMode) -> u64 fails { Error }
 fn sql.Db.commit(tx_id: u64) fails { Error }
 fn sql.Db.rollback(tx_id: u64) fails { Error }
 fn sql.Db.run_savepoint(tx_id: u64, op: SavepointOp, seq: u64) fails { Error }
+fn sql.Db.begin_with_foreign_keys(_mode: ForeignKeysMode) -> (u64, ForeignKeysMode) fails { Error }
 fn sql.query_as<T: Row>(s: str, params: [Val]) -> Vec<T> needs { Db } fails { Error }
 fn sql.query_one<T: Row>(s: str, params: [Val]) -> T needs { Db } fails { Error }
 fn sql.query_opt<T: Row>(s: str, params: [Val]) -> Option<T> needs { Db } fails { Error }
@@ -12001,10 +12841,10 @@ fn sql.patch_one<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> T need
 fn sql.patch_opt<T: Table + Row, P: Patch, I: ToVal>(id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
 fn sql.Tx.patch_one<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> T needs { Db } fails { Error }
 fn sql.Tx.patch_opt<T: Table + Row, P: Patch, I: ToVal>(tx: Tx, id: I, patch: P,) -> Option<T> needs { Db } fails { Error }
-layer sql.pg.Open(config: PoolConfig): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-layer sql.pg.OpenWithRoots(config: PoolConfig, move roots: tls.TrustStore): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
-layer sql.pg.Pooled(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
-layer sql.pg.PooledWithRoots(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.pg.Open(config: PoolConfig): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+layer sql.pg.OpenWithRoots(config: PoolConfig, move roots: tls.TrustStore): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
+layer sql.pg.Pooled(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls }
+layer sql.pg.PooledWithRoots(pool: Pool): sql.Db, Pg needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 service sql.pg.Pg
 fn sql.pg.Pg.begin_with(options: pg.TxOptions) -> u64 fails { sql.Error }
 fn sql.pg.Pg.notify(channel: str, payload: str) fails { sql.Error }
@@ -12016,7 +12856,6 @@ const sql.pg.DEFAULT_ACQUIRE_TIMEOUT_MS: u64 = 5_000u64
 struct sql.pg.PoolConfig { pg: pg.Config, max_size: u64 = DEFAULT_MAX_SIZE, min_idle: u64 = 0u64, idle_ttl_ns: u64 = 0u64, max_lifetime_ns: u64 = 0u64, acquire_timeout_ms: u64 = DEFAULT_ACQUIRE_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, test_on_checkout: bool = false }
 fn sql.pg.PoolConfig.from_pg(config: pg.Config) -> PoolConfig
 fn sql.pg.PoolConfig.to_pool_config(config: PoolConfig) -> pool.Config
-impl std.Show for sql.pg.PoolConfig
 linear struct sql.pg.Lease { conn: pg.Conn, .. }
 struct sql.pg.Pool { .. }
 fn sql.pg.Pool.open(config: PoolConfig) -> Pool fails { sql.Error }
@@ -12025,14 +12864,14 @@ fn sql.pg.Pool.open_with_roots(config: PoolConfig, move roots: tls.TrustStore) -
 fn sql.pg.Pool.stats(p: Pool) -> pool.Stats
 fn sql.pg.Pool.last_server_error(p: Pool) -> Option<pg.ServerError>
 fn sql.pg.Pool.clear_stmt_caches(p: Pool)
-fn sql.pg.Pool.evict_expired(p: Pool) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.close(move p: Pool) needs { std.sys.Net, std.sys.Poll }
-fn sql.pg.Pool.acquire(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-fn sql.pg.Pool.acquire_with_roots(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
-fn sql.pg.Pool.release(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.discard(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
-fn sql.pg.Pool.warmup(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error }
-fn sql.pg.Pool.warmup_with_roots(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { sql.Error }
+fn sql.pg.Pool.evict_expired(p: Pool) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.close(move p: Pool) needs { std.sys.Net, std.sys.Poll, tls.Tls }
+fn sql.pg.Pool.acquire(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.acquire_with_roots(p: Pool) -> Lease needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.release(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.discard(p: Pool, move lease: Lease) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
+fn sql.pg.Pool.warmup(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto, tls.Tls } fails { sql.Error }
+fn sql.pg.Pool.warmup_with_roots(p: Pool) -> u64 needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, crypto.Crypto, tls.Tls } fails { sql.Error }
 const sql.pg.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
 struct sql.Query { .. }
 struct sql.QueryBuilder { .. }
@@ -12099,7 +12938,7 @@ fn sql.Stmt.scalar_opt<T: FromVal>(st: Stmt, params: [Val]) -> Option<T> needs {
 fn sql.Stmt.returning_one<T: Row>(st: Stmt, params: [Val]) -> T needs { Db } fails { Error }
 fn sql.Stmt.returning_opt<T: Row>(st: Stmt, params: [Val]) -> Option<T> needs { Db } fails { Error }
 fn sql.Stmt.returning_all<T: Row>(st: Stmt, params: [Val]) -> Vec<T> needs { Db } fails { Error }
-enum sql.RecordedCall { Dialect, Query { sql: str, params: Vec<Val> }, Exec { sql: str, params: Vec<Val> }, ExecScript { sql: str }, Returning { sql: str, params: Vec<Val> }, Begin { mode: TxMode }, Commit { tx_id: u64 }, Rollback { tx_id: u64 }, TxQuery { tx_id: u64, sql: str, params: Vec<Val> }, TxExec { tx_id: u64, sql: str, params: Vec<Val> }, TxReturning { tx_id: u64, sql: str, params: Vec<Val> } }
+enum sql.RecordedCall { Dialect, Query { sql: str, params: Vec<Val> }, Exec { sql: str, params: Vec<Val> }, ExecScript { sql: str }, Returning { sql: str, params: Vec<Val> }, Begin { mode: TxMode }, BeginWithForeignKeys { mode: ForeignKeysMode }, Commit { tx_id: u64 }, Rollback { tx_id: u64 }, TxQuery { tx_id: u64, sql: str, params: Vec<Val> }, TxExec { tx_id: u64, sql: str, params: Vec<Val> }, TxReturning { tx_id: u64, sql: str, params: Vec<Val> } }
 service sql.RecorderCtrl
 fn sql.RecorderCtrl.push_rows(rows: Rows)
 fn sql.RecorderCtrl.push_rows_err(err: Error)
@@ -12109,6 +12948,7 @@ fn sql.RecorderCtrl.push_script_ok()
 fn sql.RecorderCtrl.push_script_err(err: Error)
 fn sql.RecorderCtrl.push_begin(tx_id: u64)
 fn sql.RecorderCtrl.push_begin_err(err: Error)
+fn sql.RecorderCtrl.push_foreign_keys_prior(prior: ForeignKeysMode)
 fn sql.RecorderCtrl.push_commit_ok()
 fn sql.RecorderCtrl.push_commit_err(err: Error)
 fn sql.RecorderCtrl.push_rollback_ok()
@@ -12130,9 +12970,10 @@ fn sql.internal.decode_at<T: FromVal>(r: Record, map: [u32], slot: u64) -> T fro
 fn sql.resolve_columns(requested: [str], available: [str]) -> Vec<u32> fails { Error }
 struct sql.sqlite.OpenOptions { readers: u64 = 0u64, busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, trusted: bool = false, scratch: Option<str> = .None }
 struct sql.sqlite.MemoryOptions { busy_ms: u64 = DEFAULT_BUSY_TIMEOUT_MS, stmt_cache: sql.StmtCache = .Lru { cap: DEFAULT_STMT_CACHE_CAP }, migrations: Vec<sql.Migration> = [] }
-layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock } fails { sql.Error }
-layer sql.sqlite.Memory: sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
-layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock } fails { sql.Error }
+layer sql.sqlite.Open(path: str, options: OpenOptions): sql.Db, Sqlite needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.Memory: sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.MemoryWith(options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
+layer sql.sqlite.OpenBytes(move image: Vec<u8>, options: MemoryOptions): sql.Db, Sqlite needs { std.sys.Clock, std.sys.Random } fails { sql.Error }
 const sql.sqlite.DEFAULT_BUSY_TIMEOUT_MS: u64 = 5_000u64
 enum sql.sqlite.CheckpointMode { Passive, Full, Restart, Truncate }
 struct sql.sqlite.CheckpointStatus { busy: i64, log: i64, checkpointed: i64 }
@@ -12144,6 +12985,7 @@ fn sql.sqlite.Sqlite.last_insert_rowid() -> i64 fails { sql.Error }
 fn sql.sqlite.Sqlite.changes() -> i64 fails { sql.Error }
 fn sql.sqlite.Sqlite.wal_checkpoint_mode(mode: CheckpointMode) -> CheckpointStatus fails { sql.Error }
 fn sql.sqlite.Sqlite.wal_checkpoint() -> CheckpointStatus fails { sql.Error }
+fn sql.sqlite.Sqlite.export_bytes() -> Vec<u8> fails { sql.Error }
 const sql.sqlite.DEFAULT_STMT_CACHE_CAP: u64 = 64u64
 struct sql.Col<T> { .. }
 fn sql.Col.new<T>(table: str, name: str) -> Col<T> fails { Error }
@@ -12465,7 +13307,6 @@ fn terminal.rect_empty(r: ui.tokens.Area) -> bool
 fn terminal.rect_contains(r: ui.tokens.Area, col: u64, row: u64) -> bool
 fn terminal.rect_intersect(a: ui.tokens.Area, b: ui.tokens.Area) -> ui.tokens.Area
 fn terminal.border_glyphs(b: Border) -> BorderGlyphs
-enum terminal.ColorDepth { Mono, C16, C256, Truecolor }
 enum terminal.Kind { Unknown, Ghostty, Libghostty, Kitty, WezTerm, Foot, ITerm2, Tmux, Screen, Zellij, Alacritty, Vte, XTerm, XTermJs, VSCode, WindowsTerminal, AppleTerminal, Konsole, Rxvt }
 enum terminal.Mux { None, Tmux, Screen, Zellij }
 enum terminal.NotifyProto { None, Osc9, Osc777, Osc99 }
@@ -12480,7 +13321,7 @@ fn terminal.parse_version_triple(s: str) -> (u16, u16, u16)
 fn terminal.ghostty_wide_graphemes(kind: Kind, major: u16, minor: u16) -> bool
 fn terminal.tmux_supports_graphemes(major: u16, minor: u16) -> bool
 struct terminal.Env { term_name: str = "", colorterm: str = "", glyph: Option<str> = Option<str>.None, program: Option<str> = Option<str>.None, program_version: Option<str> = Option<str>.None, no_color: bool = false, has_tmux: bool = false, has_sty: bool = false, has_zellij: bool = false, has_wt_session: bool = false, remote: bool = false, has_vhs: bool = false, has_vte: bool = false, has_xterm: bool = false, has_konsole: bool = false, has_termux: bool = false, has_alacritty: bool = false, force_hyperlink: Option<bool> = Option<bool>.None, force_truecolor: bool = false, force_width: Option<ui.tokens.WidthMethod> = Option<ui.tokens.WidthMethod>.None, force_explicit_width: Option<bool> = .None, graphics: Option<str> = .None, image_protocol: Option<str> = .None, notification_protocol: Option<str> = .None, notifications: Option<str> = .None, term_features: Option<str> = .None, vte_version: Option<str> = .None }
-struct terminal.Caps { color: ColorDepth, glyphs: Glyphs, glyph_override: bool, osc8: bool = false, osc52: bool = false, rep: bool = false, bce: bool = true, grapheme_clusters: bool = false, mux: Mux = Mux.None, kind: Kind = Kind.Unknown, ver_major: u16 = 0u16, ver_minor: u16 = 0u16, ver_patch: u16 = 0, from_xtversion: bool = false, remote: bool = false, in_screen: bool = false, env_tmux_inner: bool = false, env_wcwidth_hint: bool = false, env_grapheme_hint: bool = false, kitty_keyboard: bool = true, explicit_cursor_pos: bool = false, mode_2027: u8 = MODE_2027_UNKNOWN, force_width: Option<ui.tokens.WidthMethod> = Option<ui.tokens.WidthMethod>.None, width_method: ui.tokens.WidthMethod = ui.tokens.WidthMethod.Unicode, notify: NotifyProto = NotifyProto.None, force_truecolor: bool = false, force_hyperlink: Option<bool> = Option<bool>.None, explicit_width: bool = false, scaled_text: bool = false, sgr_pixels: bool = false, kitty_graphics: bool = false, sixel: bool = false, sync: bool = false, bracketed_paste: bool = false, focus_tracking: bool = false, color_scheme_updates: bool = false, program_status: bool = false, osc52_support: Support = .Unknown, image_protocol: ImageProtocol = .Auto, graphics_disabled: bool = false, kitty_graphics_queried: bool = false, sixel_queried: bool = false, reply_settled: bool = false, term_name: str = "", term_version: str = "", sync_mode: SyncOutputMode = .Auto, notify_override: Option<NotifyProto> = .None, force_explicit_width: Option<bool> = .None, explicit_width_probed: bool = false, bracketed_paste_queried: bool = false, notify_queried: bool = false, kitty_keyboard_queried: bool = false, cpr_startup_seen: bool = false, explicit_width_probe_first_col: u16 = 0, xt_hyperlink: bool = false, xt_sixel: bool = false, probed_explicit_width: bool = false, probed_scaled_text: bool = false, probed_notify: NotifyProto = .None }
+struct terminal.Caps { color: std.sys.ColorDepth, glyphs: Glyphs, glyph_override: bool, osc8: bool = false, osc52: bool = false, rep: bool = false, bce: bool = true, grapheme_clusters: bool = false, mux: Mux = Mux.None, kind: Kind = Kind.Unknown, ver_major: u16 = 0u16, ver_minor: u16 = 0u16, ver_patch: u16 = 0, from_xtversion: bool = false, remote: bool = false, in_screen: bool = false, env_tmux_inner: bool = false, env_wcwidth_hint: bool = false, env_grapheme_hint: bool = false, kitty_keyboard: bool = true, explicit_cursor_pos: bool = false, mode_2027: u8 = MODE_2027_UNKNOWN, force_width: Option<ui.tokens.WidthMethod> = Option<ui.tokens.WidthMethod>.None, width_method: ui.tokens.WidthMethod = ui.tokens.WidthMethod.Unicode, notify: NotifyProto = NotifyProto.None, force_truecolor: bool = false, force_hyperlink: Option<bool> = Option<bool>.None, explicit_width: bool = false, scaled_text: bool = false, sgr_pixels: bool = false, kitty_graphics: bool = false, sixel: bool = false, sync: bool = false, bracketed_paste: bool = false, focus_tracking: bool = false, color_scheme_updates: bool = false, program_status: bool = false, osc52_support: Support = .Unknown, image_protocol: ImageProtocol = .Auto, graphics_disabled: bool = false, kitty_graphics_queried: bool = false, sixel_queried: bool = false, reply_settled: bool = false, term_name: str = "", term_version: str = "", sync_mode: SyncOutputMode = .Auto, notify_override: Option<NotifyProto> = .None, force_explicit_width: Option<bool> = .None, explicit_width_probed: bool = false, bracketed_paste_queried: bool = false, notify_queried: bool = false, kitty_keyboard_queried: bool = false, cpr_startup_seen: bool = false, explicit_width_probe_first_col: u16 = 0, xt_hyperlink: bool = false, xt_sixel: bool = false, probed_explicit_width: bool = false, probed_scaled_text: bool = false, probed_notify: NotifyProto = .None }
 fn terminal.Caps.apply_explicit_width_cpr(mut c: Caps, first_col: u16, second_col: u16) -> bool
 fn terminal.Caps.apply_term_width(mut c: Caps, name: str, version: str) -> bool
 fn terminal.Caps.infer_explicit_width(mut c: Caps) -> bool
@@ -12524,7 +13365,8 @@ fn terminal.draw_box(mut g: Grid, r: ui.tokens.Area, border: Border, style: Styl
 fn terminal.draw_divider_h(mut g: Grid, r: ui.tokens.Area, row: u64, border: Border, style: Style)
 fn terminal.draw_divider_v(mut g: Grid, r: ui.tokens.Area, col: u64, border: Border, style: Style)
 fn terminal.put_lanes(mut g: Grid, row: u64, x0: u64, a: [u64], b: [u64]) -> u64
-struct terminal.Encoder { sync: bool, rep: bool = false, bce: bool = true, lf: bool = true, hard_scroll: bool = true, rows_clamped: bool = false, explicit_cursor_pos: bool = false, explicit_width: bool = false, stats: EncoderStats = EncoderStats {}, depth: ColorDepth = ColorDepth.Truecolor, palette: CapPalette = cap_palette(), has_frame: bool = false, pen_known: bool, pen_attr: u64, pen_b: u64, pos_known: bool, col: u64, row: u64, cursor_known: bool, cursor_shown: bool, osc8: bool = false, pen_link: u64 = 0, emit_link_ids: bool = false, pal_table: buf<u64> = std.buf.new<u64>(), color_cache: buf<u64> = tg_make_u64_buf(512, 0), pal_colors: Vec<u32> = [], pal_on: bool = false, pal_sent: bool = false, pal_reset_to: u64 = 0, pal_set_to: u64 = 0, pal_pending_to: u64 = 0, pal_gen: u64 = 0, pal_dirty: bool = false, depth_dirty: bool = false, pal_wait: Vec<u64> = [], inline: bool = false, area: u64 = 0 }
+fn terminal.blend_rect(mut g: Grid, area: ui.tokens.Area, rgb24: u32, alpha: u8, backdrop_rgb24: u32,)
+struct terminal.Encoder { sync: bool, rep: bool = false, bce: bool = true, lf: bool = true, hard_scroll: bool = true, rows_clamped: bool = false, explicit_cursor_pos: bool = false, explicit_width: bool = false, stats: EncoderStats = EncoderStats {}, depth: std.sys.ColorDepth = std.sys.ColorDepth.Truecolor, palette: CapPalette = cap_palette(), has_frame: bool = false, pen_known: bool, pen_attr: u64, pen_b: u64, pos_known: bool, col: u64, row: u64, cursor_known: bool, cursor_shown: bool, osc8: bool = false, pen_link: u64 = 0, emit_link_ids: bool = false, pal_table: buf<u64> = std.buf.new<u64>(), color_cache: buf<u64> = tg_make_u64_buf(512, 0), pal_colors: Vec<u32> = [], pal_on: bool = false, pal_sent: bool = false, pal_reset_to: u64 = 0, pal_set_to: u64 = 0, pal_pending_to: u64 = 0, pal_gen: u64 = 0, pal_dirty: bool = false, depth_dirty: bool = false, pal_wait: Vec<u64> = [], inline: bool = false, area: u64 = 0 }
 fn terminal.new_encoder(sync: bool) -> Encoder
 fn terminal.encoder_inline(mut e: Encoder)
 fn terminal.inline_area(mut e: Encoder, rows: u64)
@@ -12598,8 +13440,11 @@ fn terminal.cell_width(g: Grid, col: u64, row: u64) -> u8 requires col < g.cols 
 fn terminal.cell_style(g: Grid, col: u64, row: u64) -> Style requires col < g.cols && row < g.rows
 fn terminal.cell_text(g: Grid, col: u64, row: u64) -> str requires col < g.cols && row < g.rows
 fn terminal.write_cell_utf8(g: Grid, a: u64, mut out: std.bytes.Bytes)
+fn terminal.is_kitty_placeholder(pool: GraphemePool, a: u64) -> bool
 fn terminal.cell_link(a: u64) -> u64
 fn terminal.link_slot(mut g: Grid, url: str) -> u64
+fn terminal.link_generation(g: Grid) -> u64
+fn terminal.set_link(mut g: Grid, col: u64, row: u64, width: u64, slot: u64)
 fn terminal.put_u64(mut g: Grid, col: u64, row: u64, w: u64, v: u64, style: Style) -> u64
 fn terminal.new_pool() -> GraphemePool
 fn terminal.pool_len(p: GraphemePool) -> u64
@@ -12640,9 +13485,9 @@ const terminal.HOST_READ_SHORT_BUF: i64 = -2i64
 fn terminal.Host.set_in_paste(mut h: Host, active: bool)
 fn terminal.Host.sync_input_deadline(mut h: Host, due: u64)
 fn terminal.Host.from_fds(in_fd: i32, out_fd: i32) -> Host
-fn terminal.Host.open() -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup }
-fn terminal.Host.open_options(opts: HostOptions) -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup }
-fn terminal.host_open_fds(input: i32, output: i32, opts: HostOptions) -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup }
+fn terminal.Host.open() -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
+fn terminal.Host.open_options(opts: HostOptions) -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
+fn terminal.host_open_fds(input: i32, output: i32, opts: HostOptions) -> Host needs { HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
 fn terminal.Host.inline_rows(h: Host) -> u16
 fn terminal.Host.set_inline_rows(mut h: Host, rows: u16) -> bool needs { HostSys, std.os.Libc, std.os.ExitCleanup }
 fn terminal.Host.is_tty(h: Host) -> bool
@@ -12763,7 +13608,7 @@ fn terminal.Screen.keys_from_start(mut u: Screen)
 fn terminal.Screen.keys_from_host(mut u: Screen, h: Host)
 fn terminal.Host.show(mut h: Host, mut u: Screen, bytes: u64) -> bool needs { HostSys, std.os.Libc, std.os.ExitCleanup }
 struct terminal.Spot { col: u16, row: u16 }
-struct terminal.Look { theme: ui.tokens.Theme, depth: ColorDepth, undercurl: bool = false, links: bool = false, bce: bool = true, glyphs: Glyphs = Glyphs.Octant, glyph_override: bool = false, explicit_cursor_pos: bool = false, width_method: ui.tokens.WidthMethod = ui.tokens.WidthMethod.Unicode, block_truecolor: bool = false, force_truecolor: bool = false, force_hyperlink: Option<bool> = Option<bool>.None, hover: Option<Spot> = Option<Spot>.None, ground: Ground = Ground {} }
+struct terminal.Look { theme: ui.tokens.Theme, depth: std.sys.ColorDepth, undercurl: bool = false, links: bool = false, bce: bool = true, glyphs: Glyphs = Glyphs.Octant, glyph_override: bool = false, explicit_cursor_pos: bool = false, width_method: ui.tokens.WidthMethod = ui.tokens.WidthMethod.Unicode, block_truecolor: bool = false, force_truecolor: bool = false, force_hyperlink: Option<bool> = Option<bool>.None, hover: Option<Spot> = Option<Spot>.None, ground: Ground = Ground {} }
 struct terminal.Pen { fg: Color, attr: Attr }
 fn terminal.tone_color(look: Look, t: ui.tokens.Tone) -> Color
 fn terminal.ink_pen(look: Look, ink: ui.tokens.Ink, flags: u16) -> Pen
@@ -12830,6 +13675,70 @@ fn terminal.WinTestConsole.open() -> WinTestConsole needs { HostSys }
 fn terminal.WinTestConsole.is_open(tc: WinTestConsole) -> bool
 fn terminal.WinTestConsole.input(tc: WinTestConsole) -> WinTestInput
 fn terminal.WinTestConsole.close(move tc: WinTestConsole) needs { HostSys }
+fn text.font.Face.glyph_bounds(face: Face, glyph: GlyphId) -> Option<Bounds> fails { Error }
+fn text.font.Face.outline_into<S: OutlineSink>(face: Face, glyph: GlyphId, mut scratch: Scratch, mut out: S,) fails { Error }
+const text.font.MAX_FONT_BYTES: u64 = 268_435_456
+const text.font.MAX_TABLES: u16 = 256
+const text.font.MAX_COLLECTION_FACES: u32 = 256
+const text.font.MAX_COMPOUND_DEPTH: u32 = 32
+const text.font.MAX_COMPOUND_COMPONENTS: u32 = 1024
+const text.font.MAX_OUTLINE_POINTS: u32 = 65_536
+const text.font.MAX_OUTLINE_COORDINATE: f32 = 67_108_864.0
+struct text.font.FaceId { .. }
+fn text.font.FaceId.from_u32(raw: u32) -> Option<FaceId>
+fn text.font.FaceId.to_u32(id: FaceId) -> u32
+struct text.font.GlyphId { .. }
+const text.font.GlyphId.NOTDEF: GlyphId = GlyphId { raw: 0 }
+fn text.font.GlyphId.from_u16(raw: u16) -> GlyphId
+fn text.font.GlyphId.from_u32(raw: u32) -> Option<GlyphId>
+fn text.font.GlyphId.to_u32(id: GlyphId) -> u32
+struct text.font.Tag { .. }
+fn text.font.Tag.from_u32(raw: u32) -> Tag
+fn text.font.Tag.from_bytes(bytes: [u8; 4]) -> Tag
+fn text.font.Tag.to_u32(tag: Tag) -> u32
+struct text.font.Error { kind: Error.Kind, at: u64 }
+enum text.font.Error.Kind { InvalidMagic, InvalidIndex, Truncated, OffsetOverflow, ChecksumMismatch, MissingTable, InvalidTable, CyclicGlyph, LimitExceeded, UnsupportedOutline, UnsupportedVariation, InvalidSize }
+fn text.font.Error.message(err: Error) -> str
+struct text.font.Bounds { x_min: i16, y_min: i16, x_max: i16, y_max: i16 }
+enum text.font.OutlineFormat { TrueType, Cff, Cff2, AppleHvgl, BitmapOnly }
+trait text.font.OutlineSink
+fn text.font.OutlineSink.move_to(mut sink: Self, x: f32, y: f32)
+fn text.font.OutlineSink.line_to(mut sink: Self, x: f32, y: f32)
+fn text.font.OutlineSink.quad_to(mut sink: Self, cx: f32, cy: f32, x: f32, y: f32)
+fn text.font.OutlineSink.cubic_to(mut sink: Self, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32)
+fn text.font.OutlineSink.close(mut sink: Self)
+struct text.font.Scratch { .. }
+fn text.font.Scratch.new() -> Scratch
+struct text.font.Face.Metrics { units_per_em: u16, ascent: i32, descent: i32, line_gap: i32, cap_height: i32, x_height: i32, underline_offset: i32, underline_thickness: i32, strikeout_offset: i32, strikeout_thickness: i32 }
+struct text.font.Face.LineMetrics { ascent: f32, descent: f32, line_gap: f32, line_height: f32 }
+struct text.font.Face { .. }
+fn text.font.Face.metrics(face: Face) -> Face.Metrics
+fn text.font.Face.coordinates(face: Face) -> [i16] from { face }
+fn text.font.Face.with_coordinates(face: Face, coordinates: [i16],) -> Face from { face, coordinates } fails { Error }
+fn text.font.Face.line_metrics(face: Face, pixels_per_em: f32) -> Face.LineMetrics fails { Error }
+fn text.font.Face.outline_format(face: Face) -> OutlineFormat
+fn text.font.Face.glyph_count(face: Face) -> u16
+fn text.font.Face.bounds(face: Face) -> Bounds
+struct text.font.Store { .. }
+fn text.font.Store.new() -> Store
+fn text.font.Store.len(store: Store) -> u64
+fn text.font.Store.is_empty(store: Store) -> bool
+fn text.font.Store.insert(mut store: Store, move bytes: Vec<u8>, index: u32 = 0,) -> FaceId fails { Error }
+fn text.font.Store.insert_collection_into(mut store: Store, move bytes: Vec<u8>, mut out: Vec<FaceId>,) fails { Error }
+fn text.font.Store.face(store: Store, id: FaceId) -> Option<Face> from { store }
+fn text.font.collection_count(bytes: [u8]) -> u32 fails { Error }
+fn text.font.verify_checksums(bytes: [u8], index: u32 = 0) fails { Error }
+fn text.font.Face.from_bytes(bytes: [u8], index: u32 = 0) -> Face from { bytes } fails { Error }
+fn text.font.Face.table_bytes(face: Face, tag: Tag) -> Option<[u8]> from { face }
+fn text.font.Face.glyph_id(face: Face, scalar: u32, variation_selector: Option<u32> = .None,) -> Option<GlyphId>
+fn text.font.Face.kern_advance(face: Face, left: GlyphId, right: GlyphId) -> i16
+fn text.font.Face.advance_width(face: Face, glyph: GlyphId) -> u16
+fn text.font.Face.left_side_bearing(face: Face, glyph: GlyphId) -> i16
+fn text.font.Face.name(face: Face, name_id: u16) -> Option<str>
+fn text.font.Face.family_name(face: Face) -> Option<str>
+fn text.font.Face.subfamily_name(face: Face) -> Option<str>
+fn text.font.Face.full_name(face: Face) -> Option<str>
+fn text.font.Face.postscript_name(face: Face) -> Option<str>
 const time.DEFAULT_ZONEINFO_DIR: str = "/usr/share/zoneinfo"
 fn time.is_valid_zone_name(name: str) -> bool
 fn time.load_from_dir(dir: str, name: str) -> TimeZone needs { std.sys.Fs } fails { TzError, std.sys.IoError }
@@ -12944,6 +13853,8 @@ fn tls.AeadKey.seal(k: AeadKey, nonce: [u8; 12], aad: [u8], plain: [u8], mut out
 fn tls.AeadKey.open(k: AeadKey, nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
 fn tls.aes_gcm_seal(key: [u8], nonce: [u8; 12], aad: [u8], plain: [u8], mut out: std.bytes.Bytes)
 fn tls.aes_gcm_open(key: [u8], nonce: [u8; 12], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { BadTag }
+layer tls.awslc.Live: tls.Tls needs { Sys }
+shareable extern service tls.awslc.Sys
 fn tls.array32(src: [u8]) -> [u8; 32] requires src.len == 32
 linear struct tls.WipeGuard { .. }
 fn tls.WipeGuard.new() -> WipeGuard
@@ -12988,9 +13899,10 @@ fn tls.KeySchedule.early(hash: HashAlg) -> KeySchedule requires hash.len() <= 48
 fn tls.KeySchedule.enter_handshake(mut ks: KeySchedule, move shared: Secret32)
 fn tls.KeySchedule.enter_master(mut ks: KeySchedule)
 fn tls.KeySchedule.derive(ks: KeySchedule, label: str, transcript_hash: [u8], mut out: [u8]) requires transcript_hash.len == ks.hash.len() && out.len == ks.hash.len()
-fn tls.Client.from_shared(move server_name: ServerName, move roots: std.sync.Shared<TrustStore>, move alpn: Vec<str>, move sig_schemes: Vec<SigScheme>,) -> Client
+fn tls.Client.from_shared(move server_name: ServerName, move roots: std.sync.Shared<TrustStore>, move alpn: Vec<str>, move sig_schemes: Vec<SigScheme>, move groups: Vec<Group> = [],) -> Client
 fn tls.Client.from_config(move config: ClientConfig) -> Client
 fn tls.Client.handshake(c: Client, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
+fn tls.Client.open(c: Client, seed: [u8; 32], now: std.time.Timestamp) -> Conn needs { Tls } fails { Error }
 fn tls.Client.close(move c: Client)
 fn tls.TlsHandshake.client(move cfg: ClientConfig, seed: [u8; 32], now: std.time.Timestamp) -> TlsHandshake
 fn tls.TlsHandshake.step(move hs: TlsHandshake, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> Progress fails { Error }
@@ -13007,6 +13919,7 @@ fn tls.Session.open(mut s: Session, mut rx: std.bytes.Bytes, mut plain: std.byte
 fn tls.Session.close_notify(move s: Session, mut tx: std.bytes.Bytes)
 fn tls.Session.close_notify_in_place(mut s: Session, mut tx: std.bytes.Bytes)
 fn tls.Session.abort(move s: Session)
+fn tls.ServerConfig.validate(config: ServerConfig) fails { ServerConfigError }
 fn tls.TlsServer.from_config(move cfg: ServerConfig) -> TlsServer fails { ServerConfigError }
 fn tls.TlsServer.handshake(s: TlsServer, seed: [u8; 32]) -> ServerHandshake
 fn tls.TlsServer.close(move s: TlsServer)
@@ -13020,18 +13933,18 @@ struct tls.io.Handshake { .. }
 struct tls.io.Stream { .. }
 enum tls.io.HandshakeError { Timeout, Io, Protocol }
 enum tls.io.Drive { Waiting { hs: Handshake } Open { stream: Stream } }
-fn tls.io.Handshake.server_manual(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32]) -> Handshake
-fn tls.io.Handshake.client_manual(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
-fn tls.io.Handshake.from_client_manual(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp) -> Handshake
-fn tls.io.Handshake.server(server: tls.TlsServer, move fd: std.os.Fd, seed: [u8; 32], now_ms: u64, timeout_ms: u64) -> Handshake
-fn tls.io.Handshake.client(move cfg: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
-fn tls.io.Handshake.from_client(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64) -> Handshake
+fn tls.io.Handshake.server_manual(server: tls.Server, move fd: std.os.Fd, seed: [u8; 32],) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.client_manual(move config: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.from_client_manual(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.server(server: tls.Server, move fd: std.os.Fd, seed: [u8; 32], now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.client(move config: tls.ClientConfig, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Handshake.from_client(client: tls.Client, move fd: std.os.Fd, seed: [u8; 32], now: std.time.Timestamp, now_ms: u64, timeout_ms: u64,) -> Handshake needs { std.sys.Net, tls.Tls } fails { tls.Error }
 fn tls.io.Handshake.borrow_fd(h: Handshake) -> std.os.BorrowedFd from { h }
 fn tls.io.Stream.borrow_fd(s: Stream) -> std.os.BorrowedFd from { s }
 fn tls.io.Handshake.wants_write(h: Handshake) -> bool from { h }
 fn tls.io.Handshake.pending_write(h: Handshake) -> u64
 fn tls.io.Handshake.buffered_read(h: Handshake) -> u64
-fn tls.io.Stream.from_session(move wire: Wire, move session: tls.Session, alpn: Option<str>) -> Stream
+fn tls.io.Stream.from_conn(move wire: Wire, move conn: tls.Conn, alpn: Option<str>,) -> Stream needs { tls.Tls }
 fn tls.io.Stream.alpn(s: Stream) -> Option<str>
 fn tls.io.Stream.is_alive(s: Stream) -> bool
 fn tls.io.Stream.peer_closed(s: Stream) -> bool
@@ -13041,14 +13954,14 @@ fn tls.io.Stream.sent_bytes(s: Stream) -> u64
 fn tls.io.Stream.buffered_read(s: Stream) -> u64
 fn tls.io.Stream.needs_recv(s: Stream) -> bool
 fn tls.io.Stream.readable(s: Stream) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
-fn tls.io.Handshake.close(move hs: Handshake) needs { std.sys.Net }
-fn tls.io.Handshake.drive(move state: Handshake, now_ms: u64) -> Drive needs { std.sys.Net } fails { HandshakeError }
-fn tls.io.Handshake.advance(move state: Handshake) -> Drive needs { std.sys.Net } fails { tls.Error }
-fn tls.io.Stream.read(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.read_buffered(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.write(move s: Stream, plain: [u8]) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.write_pair(move s: Stream, head: [u8], body: [u8]) -> (Stream, Flow) needs { std.sys.Net }
-fn tls.io.Stream.flush(mut s: Stream) -> Flush needs { std.sys.Net }
+fn tls.io.Handshake.close(move hs: Handshake) needs { std.sys.Net, tls.Tls }
+fn tls.io.Handshake.drive(move state: Handshake, now_ms: u64,) -> Drive needs { std.sys.Net, tls.Tls } fails { HandshakeError }
+fn tls.io.Handshake.advance(move state: Handshake) -> Drive needs { std.sys.Net, tls.Tls } fails { tls.Error }
+fn tls.io.Stream.read(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.read_buffered(move s: Stream, mut plain: std.bytes.Bytes) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.write(move s: Stream, plain: [u8]) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.write_pair(move s: Stream, head: [u8], body: [u8]) -> (Stream, Flow) needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.flush(mut s: Stream) -> Flush needs { std.sys.Net, tls.Tls }
 struct tls.io.Closing { .. }
 enum tls.io.Shutdown { Done, Pending { closing: Closing }, Failed { error: tls.Error } }
 fn tls.io.Closing.borrow(c: Closing) -> std.os.BorrowedFd from { c }
@@ -13056,10 +13969,10 @@ fn tls.io.Closing.wants_write(c: Closing) -> bool
 fn tls.io.Closing.close(move c: Closing) needs { std.sys.Net }
 fn tls.io.Closing.finish(move c: Closing) -> Shutdown needs { std.sys.Net }
 fn tls.io.Shutdown.close(move s: Shutdown) -> Flush needs { std.sys.Net }
-fn tls.io.Stream.close_notify(move s: Stream) -> Wire
-fn tls.io.Stream.shutdown_write(move s: Stream) -> Shutdown needs { std.sys.Net }
-fn tls.io.Stream.into_fd(move s: Stream) -> std.os.Fd
-fn tls.io.Stream.close(move s: Stream) needs { std.sys.Net }
+fn tls.io.Stream.close_notify(move s: Stream) -> Wire needs { tls.Tls }
+fn tls.io.Stream.shutdown_write(move s: Stream) -> Shutdown needs { std.sys.Net, tls.Tls }
+fn tls.io.Stream.into_fd(move s: Stream) -> std.os.Fd needs { tls.Tls }
+fn tls.io.Stream.close(move s: Stream) needs { std.sys.Net, tls.Tls }
 enum tls.io.Flow { Moved { n: u64 }, Blocked, Ended, Failed { error: tls.Error } }
 enum tls.io.Flush { Done, Pending, Failed { error: tls.Error } }
 struct tls.io.Wire { .. }
@@ -13073,7 +13986,7 @@ fn tls.io.Wire.queue_write(mut w: Wire, bytes: [u8])
 fn tls.io.Wire.queue_read(mut w: Wire, bytes: [u8])
 fn tls.io.Wire.take_read(mut w: Wire, mut dst: std.bytes.Bytes)
 fn tls.io.Wire.clear_read(mut w: Wire)
-fn tls.io.Wire.step_client_handshake(mut w: Wire, move hs: tls.TlsHandshake) -> tls.Progress fails { tls.Error }
+fn tls.io.Wire.step_handshake(mut w: Wire, conn: tls.Conn) -> tls.Step needs { tls.Tls } fails { tls.Error }
 fn tls.io.Wire.readable(w: Wire) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
 fn tls.io.Wire.half_close(w: Wire) needs { std.sys.Net } fails { std.sys.IoError }
 fn tls.io.Wire.drain(mut w: Wire) -> Result<bool, tls.Error> needs { std.sys.Net }
@@ -13113,6 +14026,35 @@ fn tls.cfg_chain_pem(pem: [u8]) -> Vec<Vec<u8>> fails { ServerConfigError }
 fn tls.ServerKey.from_pem(pem: [u8]) -> ServerKey fails { ServerConfigError }
 fn tls.cfg_validate_chain(chain: Vec<Vec<u8>>) fails { ServerConfigError }
 fn tls.ServerIdentity.from_pem(chain_pem: [u8], key_pem: [u8], move names: Vec<str>) -> ServerIdentity fails { ServerConfigError }
+struct tls.Conn.Issuer { .. }
+fn tls.Conn.Issuer.next() -> Conn.Issuer
+fn tls.Conn.Issuer.id(issuer: Conn.Issuer) -> u64
+linear struct tls.Conn { .. }
+fn tls.Conn.mint(issuer: Conn.Issuer, slot: u32, gen: u32) -> Conn
+fn tls.Conn.parts(c: Conn, issuer: Conn.Issuer) -> Option<(u32, u32)>
+fn tls.Conn.into_parts(move c: Conn, issuer: Conn.Issuer) -> Result<(u32, u32), Conn>
+fn tls.Conn.abandon(move c: Conn)
+linear struct tls.Server { .. }
+fn tls.Server.mint(issuer: Conn.Issuer, slot: u32, gen: u32) -> Server
+fn tls.Server.parts(s: Server, issuer: Conn.Issuer) -> Option<(u32, u32)>
+fn tls.Server.into_parts(move s: Server, issuer: Conn.Issuer) -> Result<(u32, u32), Server>
+fn tls.Server.abandon(move s: Server)
+enum tls.Step { NeedMore, Established { peer: PeerInfo }, ServerEstablished { peer: ServerPeer } }
+shareable service tls.Tls
+fn tls.Tls.open_client(server_name: ServerName, roots: std.sync.Shared<TrustStore>, alpn: [str], sig_schemes: [SigScheme], seed: [u8; 32], now: std.time.Timestamp,) -> Conn fails { Error }
+fn tls.Tls.open_server(move config: ServerConfig) -> Server fails { Error, ServerConfigError }
+fn tls.Tls.accept(server: Server, seed: [u8; 32]) -> Conn fails { Error }
+fn tls.Tls.close_server(move server: Server)
+fn tls.Tls.step(c: Conn, mut rx: Vec<u8>, mut tx: Vec<u8>) -> Step fails { Error }
+fn tls.Tls.open_record(c: Conn, mut rx: Vec<u8>, mut plain: Vec<u8>, mut tx: Vec<u8>,) -> Opened fails { Error }
+fn tls.Tls.seal_pair(c: Conn, head: [u8], body: [u8], mut tx: Vec<u8>) fails { Error }
+fn tls.Tls.update_keys(c: Conn, request: UpdateRequest, mut tx: Vec<u8>) fails { Error }
+fn tls.Tls.is_alive(c: Conn) -> bool
+fn tls.Tls.peer_closed(c: Conn) -> bool
+fn tls.Tls.close_notify(move c: Conn, mut tx: Vec<u8>) -> bool
+fn tls.Tls.close(move c: Conn)
+fn tls.Tls.seal(c: Conn, plain: [u8], mut tx: Vec<u8>) needs { Tls } fails { Error }
+layer tls.Disabled: Tls
 struct tls.Sha2 { .. }
 fn tls.Sha2.new(alg: HashAlg) -> Sha2
 fn tls.Sha2.alg(h: Sha2) -> HashAlg
@@ -13141,9 +14083,11 @@ fn tls.ecdsa_p256_sign(d: [u8; 32], digest: [u8]) -> Vec<u8>
 fn tls.ecdsa_p384_sign(d: [u8; 48], digest: [u8]) -> Vec<u8>
 fn tls.TrustStore.new() -> TrustStore
 fn tls.TrustStore.len(t: TrustStore) -> u64
+fn tls.TrustStore.anchors(t: TrustStore) -> [TrustAnchor] from { t }
 fn tls.TrustStore.skipped(t: TrustStore) -> u64
 fn tls.TrustStore.fingerprint(t: TrustStore) -> [u8; 32]
 fn tls.TrustStore.insert_denied_der(mut t: TrustStore, der: [u8])
+fn tls.TrustStore.has_denied(t: TrustStore) -> bool
 fn tls.TrustStore.is_denied(t: TrustStore, der: [u8]) -> bool
 fn tls.TrustStore.insert_der(mut t: TrustStore, der: [u8]) fails { CertRejected }
 fn tls.TrustStore.from_pem(pem: [u8]) -> TrustStore fails { Error }
@@ -13164,7 +14108,7 @@ fn tls.CipherSuite.hash(s: CipherSuite) -> HashAlg
 fn tls.CipherSuite.aead(s: CipherSuite) -> AeadAlg
 fn tls.CipherSuite.from_code(code: u16) -> Option<CipherSuite>
 enum tls.Group { X25519, Secp256r1, Secp384r1 }
-const tls.GROUPS: [Group; 2] = [Group.X25519, Group.Secp256r1]
+const tls.GROUPS: [Group; 3] = [.X25519, .Secp256r1, .Secp384r1]
 fn tls.Group.code(g: Group) -> u16
 fn tls.Group.share_len(g: Group) -> u64
 fn tls.Group.from_code(code: u16) -> Option<Group>
@@ -13185,7 +14129,7 @@ enum tls.Rule { BadRecord RecordOverflow BadRecordMac SeqOverflow UnexpectedMess
 fn tls.Rule.alert(r: Rule) -> Alert
 enum tls.CertError { BadEncoding NotVersion3 UnsupportedKey UnsupportedSignature BadSignature NotYetValid Expired UnknownIssuer NotCa CaAsLeaf PathLenExceeded ChainTooDeep KeyUsage ExtendedKeyUsage UnknownCriticalExtension NameMismatch NameConstraints ConstraintBudget SignatureBudget }
 fn tls.CertError.alert(e: CertError) -> Alert
-enum tls.Error { Cert { fault: CertError, depth: u8 } Alert { code: u8, at: Phase } Protocol { rule: Rule, at: Phase } Truncated { at: Phase } Io { fault: std.sys.IoError } }
+enum tls.Error { Cert { fault: CertError, depth: u8 } Alert { code: u8, at: Phase } Protocol { rule: Rule, at: Phase } Truncated { at: Phase } Io { fault: std.sys.IoError } Disabled }
 fn tls.Error.alert(e: Error) -> Option<Alert>
 struct tls.BadTag {}
 struct tls.BadKeyShare { group: Group }
@@ -13206,6 +14150,7 @@ fn tls.ServerKey.p256(scalar: [u8; 32]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.p384(scalar: [u8; 48]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.rsa(n: [u8], e: [u8], d: [u8], p: [u8], q: [u8], dp: [u8], dq: [u8], q_inv: [u8]) -> ServerKey fails { ServerConfigError }
 fn tls.ServerKey.kind(k: ServerKey) -> ServerKeyKind
+fn tls.ServerKey.expose_secret(k: ServerKey) -> [u8]
 fn tls.ServerKey.duplicate(k: ServerKey) -> ServerKey
 fn tls.ServerKey.zeroize(mut k: ServerKey)
 fn tls.internal.disarm_server_key(move k: ServerKey)
@@ -13225,7 +14170,7 @@ linear struct tls.TlsServer { .. }
 linear struct tls.ServerHandshake { .. }
 enum tls.ServerProgress { NeedMore { hs: ServerHandshake } Established { session: Session, peer: ServerPeer } }
 struct tls.ServerPeer { suite: CipherSuite, group: Group, alpn: Option<str> }
-struct tls.ClientConfig { server_name: ServerName, roots: TrustStore, alpn: Vec<str> = [], sig_schemes: Vec<SigScheme> = [] }
+struct tls.ClientConfig { server_name: ServerName, roots: TrustStore, alpn: Vec<str> = [], sig_schemes: Vec<SigScheme> = [], groups: Vec<Group> = [] }
 linear struct tls.Client { .. }
 struct tls.TrustAnchor { der: Vec<u8>, cert: Cert }
 struct tls.TrustStore { .. }
@@ -13246,6 +14191,7 @@ struct tls.Session { .. }
 linear struct tls.TlsHandshake { .. }
 enum tls.Progress { NeedMore { hs: TlsHandshake } Established { session: Session, peer: PeerInfo } }
 enum tls.Opened { NeedMore Data Handled PeerClosed }
+layer tls.Unaudited: Tls
 struct tls.KeyUsage { digital_signature: bool, key_cert_sign: bool }
 struct tls.Eku { server_auth: bool, client_auth: bool, any_eku: bool = false }
 struct tls.Cert { tbs: std.bytes.Span, sig_alg: SigAlg, signature: std.bytes.Span, issuer: std.bytes.Span, subject: std.bytes.Span, not_before: i64, not_after: i64, spki: std.bytes.Span, key: PublicKey, ca: bool, path_len: Option<u8>, key_usage: Option<KeyUsage>, eku: Option<Eku>, san: Option<std.bytes.Span>, name_constraints: Option<std.bytes.Span>, .. }
@@ -13254,15 +14200,18 @@ fn tls.Cert.parse_anchor(der: [u8]) -> Cert fails { CertRejected }
 fn tls.ServerName.parse(host: str) -> ServerName fails { BadServerName }
 fn tls.looks_like_ipv4(host: [u8]) -> bool
 fn tls.dns_name_matches(pattern: [u8], host: [u8]) -> bool
+enum tls.Cert.San { Dns(str) Uri(str) Ip(std.sys.IpAddr) Email(str) }
+fn tls.Cert.sans(cert: Cert, der: [u8]) -> Vec<Cert.San> fails { BadDer }
 fn tls.verify_signature(alg: SigAlg, key: PublicKey, key_src: [u8], msg: [u8], sig: [u8]) fails { BadSignature }
 struct tls.Verified { leaf: Cert, chain_len: u8 }
 fn tls.verify_server_chain(roots: TrustStore, src: [u8], certs: Vec<std.bytes.Span>, name: ServerName, now: std.time.Timestamp) -> Verified fails { CertRejected }
 struct tls.CertValidity { not_before: std.time.Timestamp, not_after: std.time.Timestamp }
 struct tls.CertAuthority { common_name: str, key: [u8; 32], serial: [u8; 16], validity: CertValidity }
 fn tls.CertAuthority.wipe(mut a: CertAuthority)
-enum tls.CertWriteError { EmptyName InvalidValidity LongName InvalidNameEncoding NameNul InvalidSerial BadKey BadHost BadCa { fault: CertError } CaKeyMismatch }
+enum tls.CertWriteError { EmptyName InvalidValidity LongName InvalidNameEncoding NameNul InvalidSerial BadKey BadHost BadUri BadCa { fault: CertError } CaKeyMismatch }
 fn tls.cert_ca_p256(move authority: CertAuthority) -> Vec<u8> fails { CertWriteError }
 fn tls.cert_leaf_p256(host: str, validity: CertValidity, ca_der: [u8], ca_key: [u8; 32], leaf_key: [u8; 32], serial: [u8; 16]) -> Vec<u8> fails { CertWriteError }
+fn tls.cert_client_leaf_p256(uri: str, validity: CertValidity, ca_der: [u8], ca_key: [u8; 32], leaf_key: [u8; 32], serial: [u8; 16]) -> Vec<u8> fails { CertWriteError }
 fn tls.p256_pkcs8(key: [u8; 32]) -> Vec<u8> fails { CertWriteError }
 fn tls.cert_pem(der: [u8]) -> Vec<u8>
 fn tls.p256_pkcs8_pem(key: [u8; 32]) -> Vec<u8> fails { CertWriteError }
@@ -13936,19 +14885,13 @@ fn trie.IpTable.overlaps<V>(t: IpTable<V>, net: IpNet) -> bool
 fn trie.IpTable.for_each<V>(t: IpTable<V>, f: (IpNet, V) -> () fails E) fails E
 impl<V> std.Default for trie.IpTable<V>
 enum trie.Error { InvalidPrefixLen { len: u8, max: u8 }, NonZeroHostBits, MalformedCidr { at: u64 } }
-struct tui.Color { raw: u32 = 0 }
-const tui.COLOR_DEFAULT: Color = Color { raw: 0u32 }
-fn tui.Color.default() -> Color
-fn tui.Color.from_raw(raw: u32) -> Color
-fn tui.Color.raw(c: Color) -> u32
-fn tui.Color.is_default(c: Color) -> bool
-fn tui.Color.rgb(r: u8, g: u8, b: u8) -> Color
-fn tui.Color.hex(hex: u32) -> Color
-fn tui.Color.palette(idx: u8) -> Color
-fn tui.Color.ansi(idx: u8) -> Color
-fn tui.Color.tint(base: Color, overlay: Color, alpha: u8) -> Color
-fn tui.Color.to_term(c: Color) -> terminal.Color
-fn tui.to_term_style(foreground: Color, background: Color, attributes: u16) -> terminal.Style
+fn tui.node_visible_rect(d: tui.engine.Decl, l: tui.engine.Laid, node: u64) -> ui.tokens.Area
+fn tui.canvas_area(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<ui.tokens.Area>
+fn tui.canvas_area_by_tag(d: tui.engine.Decl, l: tui.engine.Laid, tag: u32) -> Option<ui.tokens.Area>
+fn tui.canvas_origin(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<(i64, i64)>
+fn tui.paint_canvas(d: tui.engine.Decl, l: tui.engine.Laid, target: Id, mut g: terminal.Grid, draw: (ui.tokens.Area, mut terminal.Grid) -> ())
+fn tui.paint_each_canvas(d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid, draw: (tui.engine.CanvasSlot, ui.tokens.Area, mut terminal.Grid) -> ())
+fn tui.to_term_style(foreground: ui.tokens.PackedColor, background: ui.tokens.PackedColor, attributes: u16) -> terminal.Style
 struct tui.KeyChord { code: u32, mods: u8 }
 fn tui.chord(code: u32, mods: u8) -> KeyChord
 fn tui.matches_chord(c: KeyChord, ev: terminal.Event) -> bool
@@ -13980,7 +14923,7 @@ fn tui.Runtime.flush<Msg>(mut rt: Runtime<Msg>, mut h: terminal.Host) -> bool ne
 fn tui.Runtime.compact_rx<Msg>(mut rt: Runtime<Msg>)
 fn tui.Runtime.step_host_bytes<Msg>(mut rt: Runtime<Msg>, bytes: [u8], is_report: bool, now_ns: u64, mut out: Vec<terminal.Event>)
 fn tui.Runtime.step_bytes<Msg>(mut rt: Runtime<Msg>, bytes: [u8], now_ns: u64, mut out: Vec<terminal.Event>)
-fn tui.open_host(config: RunConfig) -> terminal.Host needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup }
+fn tui.open_host(config: RunConfig) -> terminal.Host needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
 fn tui.Runtime.poll_host<Msg>(mut rt: Runtime<Msg>, mut h: terminal.Host, wch: terminal.WakeChannel, deadline: u64, mut scratch: [u8],) -> i32 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
 fn tui.engine.tui_is_printable_ascii(bytes: [u8], from: u64, to: u64) -> bool
 fn tui.engine.tui_rich_text_span(d: Decl, i: u64) -> (bool, u64, u64)
@@ -14048,7 +14991,7 @@ fn tui.Runtime.paint_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: (
 fn tui.Runtime.commit<Msg>(mut rt: Runtime<Msg>) -> u64
 fn tui.Runtime.render_with_canvas<Msg>(mut rt: Runtime<Msg>, now_ns: u64, draw: (mut View<Msg>) -> (), after_paint: (tui.engine.Decl, tui.engine.Laid, mut terminal.Grid) -> (),) -> u64
 fn tui.Runtime.route_event<Msg>(mut rt: Runtime<Msg>, ev: terminal.Event) -> Option<u32>
-fn tui.run<S: std.Storable, Msg: std.Portable + std.Clone + std.Storable>(mut rt: Runtime<Msg>, mut state: S, config: RunConfig, wch: terminal.WakeChannel, rx_ch: std.sync.Channel<Msg>, draw: (mut S, mut View<Msg>) -> (), on: (mut S, move Msg) -> Action, on_event: (mut S, terminal.Event, [u8]) -> Action,) -> i32 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup }
+fn tui.run<S: std.Storable, Msg: std.Portable + std.Clone + std.Storable>(mut rt: Runtime<Msg>, mut state: S, config: RunConfig, wch: terminal.WakeChannel, rx_ch: std.sync.Channel<Msg>, draw: (mut S, mut View<Msg>) -> (), on: (mut S, move Msg) -> Action, on_event: (mut S, terminal.Event, [u8]) -> Action,) -> i32 needs { terminal.HostSys, terminal.TermWakeCtlSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env }
 const tui.engine.NO_NODE: u32 = 0xffff_ffffu32
 const tui.engine.NO_MSG: i32 = -1i32
 const tui.engine.FOCUS_CAN: u8 = 1u8
@@ -14062,11 +15005,12 @@ const tui.engine.FOCUS_COLLAPSED: u8 = 128u8
 const tui.engine.MAX_TREE_DEPTH: u64 = 128u64
 enum tui.engine.NodeKind { Box, Row, Col, Text, RichText, Spacer, Divider, DividerV, Button, Badge, Progress, Scroll, Overlay, Canvas, Input }
 struct tui.engine.RichSpan { off: u32, len: u32, fg: u32, bg: u32 }
+struct tui.engine.SpanLink { span: u32, off: u32, len: u32 }
 struct tui.engine.CanvasSlot { id: tui.Id, node: u32, tag: u32 }
 struct tui.engine.InputSlot { id: tui.Id, node: u32, cursor_col: u32, cursor_row: u32, scroll_x: u32, scroll_y: u32, multiline: bool, is_placeholder: bool }
 struct tui.engine.ScrollSlot { id: tui.Id, node: u32, offset_y: u32, offset_x: u32, scrollbar: bool }
 struct tui.engine.OverlaySlot { node: u32, anchor: u8, backdrop_alpha: u8, offset_x: i16, offset_y: i16, backdrop_msg_idx: i32 }
-struct tui.engine.Decl { id: Vec<tui.Id>, kind: Vec<NodeKind>, parent: Vec<u32>, first_child: Vec<u32>, last_child: Vec<u32>, next_sibling: Vec<u32>, style: Vec<TuiStyle>, w: Vec<tui.Sizing>, h: Vec<tui.Sizing>, min_w: Vec<u16>, max_w: Vec<u16>, min_h: Vec<u16>, max_h: Vec<u16>, text_off: Vec<u32>, text_len: Vec<u32>, span_off: Vec<u32>, span_len: Vec<u32>, aux_color: Vec<u32>, slot: Vec<u32>, msg_idx: Vec<i32>, hover_msg_idx: Vec<i32>, pad_sides: Vec<u32>, focus_flags: Vec<u8>, text: str, spans: Vec<RichSpan>, span_attr: Vec<u16>, canvases: Vec<CanvasSlot>, active_canvas_slot: u32 = NO_NODE, inputs: Vec<InputSlot>, scrolls: Vec<ScrollSlot>, overlays: Vec<OverlaySlot> }
+struct tui.engine.Decl { id: Vec<tui.Id>, kind: Vec<NodeKind>, parent: Vec<u32>, first_child: Vec<u32>, last_child: Vec<u32>, next_sibling: Vec<u32>, style: Vec<TuiStyle>, w: Vec<tui.Sizing>, h: Vec<tui.Sizing>, min_w: Vec<u16>, max_w: Vec<u16>, min_h: Vec<u16>, max_h: Vec<u16>, text_off: Vec<u32>, text_len: Vec<u32>, span_off: Vec<u32>, span_len: Vec<u32>, aux_color: Vec<u32>, slot: Vec<u32>, msg_idx: Vec<i32>, hover_msg_idx: Vec<i32>, pad_sides: Vec<u32>, focus_flags: Vec<u8>, text: str, spans: Vec<RichSpan>, span_attr: Vec<u16>, link_text: str = "", span_links: Vec<SpanLink> = [], canvases: Vec<CanvasSlot>, active_canvas_slot: u32 = NO_NODE, inputs: Vec<InputSlot>, scrolls: Vec<ScrollSlot>, overlays: Vec<OverlaySlot> }
 fn tui.engine.Decl.new(cap: u64) -> Decl
 fn tui.engine.Decl.len(d: Decl) -> u64
 fn tui.engine.Decl.clear(mut d: Decl)
@@ -14088,12 +15032,6 @@ fn tui.engine.paint(d: Decl, l: Laid, theme: tui.Theme, mut g: terminal.Grid)
 fn tui.engine.node_bounds(d: Decl, l: Laid, node: u64) -> (i64, i64, ui.tokens.Area, ui.tokens.Area)
 fn tui.engine.node_visible_inner_rect(d: Decl, l: Laid, node: u64) -> ui.tokens.Area
 fn tui.engine.active_canvas_range(d: Decl) -> (u64, u64)
-fn tui.node_visible_rect(d: tui.engine.Decl, l: tui.engine.Laid, node: u64) -> ui.tokens.Area
-fn tui.canvas_area(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<ui.tokens.Area>
-fn tui.canvas_area_by_tag(d: tui.engine.Decl, l: tui.engine.Laid, tag: u32) -> Option<ui.tokens.Area>
-fn tui.canvas_origin(d: tui.engine.Decl, l: tui.engine.Laid, target: Id) -> Option<(i64, i64)>
-fn tui.paint_canvas(d: tui.engine.Decl, l: tui.engine.Laid, target: Id, mut g: terminal.Grid, draw: (ui.tokens.Area, mut terminal.Grid) -> ())
-fn tui.paint_each_canvas(d: tui.engine.Decl, l: tui.engine.Laid, mut g: terminal.Grid, draw: (tui.engine.CanvasSlot, ui.tokens.Area, mut terminal.Grid) -> ())
 fn tui.engine.ascii_run_end(bytes: [u8], pos: u64, se: u64, lim: u64) -> u64
 fn tui.engine.paint_scrollbar(d: Decl, mut g: terminal.Grid, theme: tui.Theme, l: Laid, idx: u64, slot: ScrollSlot, eff_bg: u32, sel_attr: u16, ix: i64, iy: i64, inner_w: u64, inner_h: u64,)
 struct tui.TestApp<Msg> { rt: Runtime<Msg>, now_ns: u64 }
@@ -14152,7 +15090,7 @@ fn tui.TextInputState.cursor_coords(mut s: TextInputState) -> (u64, u64)
 fn tui.TextInputState.handle_key(mut s: TextInputState, key: KeyEvent) -> InputAction
 fn tui.TextInputState.sync_scroll(mut s: TextInputState, view_w: u16, view_h: u16)
 fn tui.TextInputState.sync_scroll_with(mut s: TextInputState, view_w: u16, view_h: u16, method: ui.tokens.WidthMethod)
-struct tui.TextInputOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, placeholder_color: Color = Color {}, padding: Insets = Insets {}, width: Sizing = .Fill, height: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, disabled: bool = false }
+struct tui.TextInputOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), placeholder_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets {}, width: Sizing = .Fill, height: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, disabled: bool = false }
 fn tui.TextInputOptions.resolved_attributes(o: TextInputOptions) -> u16
 impl std.Eq for tui.TextInputOptions
 fn tui.text_input<Msg>(mut v: View<Msg>, key: str, mut state: TextInputState, placeholder: str, options: TextInputOptions = TextInputOptions {})
@@ -14175,7 +15113,7 @@ enum tui.kit.ToastKind { Info, Ok, Warn, Danger }
 enum tui.kit.SpinnerStyle { Braille, Ascii }
 fn tui.kit.spinner_glyph(frame: u64, style: SpinnerStyle = SpinnerStyle.Braille) -> str
 fn tui.kit.toast<Msg>(mut v: tui.View<Msg>, key: str, kind: ToastKind, msg: str)
-struct tui.kit.TableCol { title: str, width: tui.Sizing, align: tui.TextAlign = .Start, sortable: bool = true }
+struct tui.kit.TableCol { title: str, width: tui.Sizing, align: ui.tokens.TextAlign = .Start, sortable: bool = true }
 struct tui.kit.TableSort { col: u64, desc: bool = true }
 struct tui.kit.TableState { selected: u64 = 0, offset: u64 = 0, sort: Option<TableSort> = .None }
 fn tui.kit.TableState.new() -> TableState
@@ -14189,11 +15127,12 @@ fn tui.kit.table_resolve_widths_with(cols: Vec<TableCol>, rows: Vec<Vec<str>>, s
 fn tui.kit.table_resolve_widths(cols: Vec<TableCol>, rows: Vec<Vec<str>>, st: TableState) -> Vec<TableCol>
 fn tui.kit.table_header<Msg>(mut v: tui.View<Msg>, key: str, cols: Vec<TableCol>, st: TableState, gap: u8)
 fn tui.kit.table_row<Msg>(mut v: tui.View<Msg>, row_idx: u64, selected: bool, gap: u8, body: (mut tui.View<Msg>) -> ())
-fn tui.kit.table_cell<Msg>(mut v: tui.View<Msg>, text: str, col: TableCol, foreground: tui.Color, attributes: u16)
+fn tui.kit.table_cell<Msg>(mut v: tui.View<Msg>, text: str, col: TableCol, foreground: ui.tokens.PackedColor, attributes: u16)
 fn tui.View.text<Msg>(mut v: View<Msg>, s: str, options: TextOptions = TextOptions {})
 fn tui.View.text_with_suffix<Msg>(mut v: View<Msg>, s: str, suffix: str, options: TextOptions = TextOptions {})
 fn tui.View.text_untrusted<Msg>(mut v: View<Msg>, s: str, options: TextOptions = TextOptions {})
 fn tui.View.span<Msg>(mut v: View<Msg>, s: str, style: Style = Style {})
+fn tui.View.link_span<Msg>(mut v: View<Msg>, s: str, url: str, style: Style = Style {})
 fn tui.View.spacer<Msg>(mut v: View<Msg>, width: Sizing, height: Sizing)
 fn tui.View.divider<Msg>(mut v: View<Msg>, options: DividerOptions = DividerOptions {})
 fn tui.View.button<Msg>(mut v: View<Msg>, key: str, label: str, move on_press: Msg, options: ButtonOptions = ButtonOptions {})
@@ -14247,7 +15186,6 @@ fn tui.Border.is_partial(b: Border) -> bool
 fn tui.Border.insets(b: Border) -> Insets
 enum tui.Align { Stretch, Start, Center, End }
 enum tui.Justify { Start, Center, End, SpaceBetween, SpaceAround }
-enum tui.TextAlign { Start, Center, End }
 enum tui.Anchor { Center, TopCenter, TopRight, Right, Absolute }
 enum tui.Sizing { Hug, Fixed { cells: u16 }, Fill, FillWeight { weight: u8 }, Percent { percent: u8 } }
 fn tui.Sizing.hug() -> Sizing
@@ -14261,45 +15199,45 @@ fn tui.Insets.all(cells: u8) -> Insets
 fn tui.Insets.xy(horizontal: u8, vertical: u8) -> Insets
 fn tui.Insets.x(horizontal: u8) -> Insets
 fn tui.Insets.y(vertical: u8) -> Insets
-struct tui.Style { foreground: Color = Color {}, background: Color = Color {}, attributes: u16 = 0, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false }
+struct tui.Style { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attributes: u16 = 0, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false }
 fn tui.Style.plain() -> Style
 fn tui.Style.from_pen(pen: InkPen) -> Style
 fn tui.Style.resolved_attributes(s: Style) -> u16
 fn tui.Style.to_text(s: Style) -> TextOptions
 impl std.Eq for tui.Style
 impl std.Hash for tui.Style
-struct tui.Box { background: Color = Color {}, hover_background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets {}, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, clip: bool = false, focusable: bool = false, selected: bool = false }
+struct tui.Box { background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), hover_background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets {}, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, clip: bool = false, focusable: bool = false, selected: bool = false }
 fn tui.Box.fill() -> Box
 fn tui.Box.hug() -> Box
 fn tui.Box.fixed(width: u16, height: u16) -> Box
 fn tui.Box.row(gap: u8) -> Box
 fn tui.Box.to_scroll(b: Box) -> Scroll
 fn tui.Box.to_overlay(b: Box) -> Overlay
-struct tui.Scroll { background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets {}, offset_x: u32 = 0, offset_y: u32 = 0, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, focusable: bool = false, selected: bool = false, scrollbar: bool = true }
+struct tui.Scroll { background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets {}, offset_x: u32 = 0, offset_y: u32 = 0, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, focusable: bool = false, selected: bool = false, scrollbar: bool = true }
 fn tui.Scroll.to_box(s: Scroll) -> Box
-struct tui.Overlay { background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets {}, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, offset_x: i16 = 0, offset_y: i16 = 0, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, anchor: Anchor = .Center, backdrop_alpha: u8 = 0, focusable: bool = false, selected: bool = false, backdrop: bool = true, trap_focus: bool = true }
+struct tui.Overlay { background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets {}, width: Sizing = .Hug, height: Sizing = .Hug, min_width: u16 = 0, max_width: u16 = 65535, min_height: u16 = 0, max_height: u16 = 65535, offset_x: i16 = 0, offset_y: i16 = 0, gap: u8 = 0, align: Align = .Stretch, justify: Justify = .Start, border: Border = .None, anchor: Anchor = .Center, backdrop_alpha: u8 = 0, focusable: bool = false, selected: bool = false, backdrop: bool = true, trap_focus: bool = true }
 fn tui.Overlay.to_box(o: Overlay) -> Box
-struct tui.TextOptions { foreground: Color = Color {}, background: Color = Color {}, width: Sizing = .Hug, height: Sizing = .Hug, attributes: u16 = 0, cut: ui.tokens.Cut = .Right, align: TextAlign = .Start, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, wrap: bool = false }
+struct tui.TextOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), width: Sizing = .Hug, height: Sizing = .Hug, attributes: u16 = 0, cut: ui.tokens.Cut = .Right, align: ui.tokens.TextAlign = .Start, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, wrap: bool = false }
 fn tui.TextOptions.resolved_attributes(o: TextOptions) -> u16
 fn tui.TextOptions.to_style(o: TextOptions) -> Style
 impl std.Eq for tui.TextOptions
-struct tui.DividerOptions { foreground: Color = Color {}, background: Color = Color {}, attributes: u16 = 0, border: Border = .Single, axis: Axis = .Horizontal }
-struct tui.ButtonOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, padding: Insets = Insets { right: 1, left: 1 }, width: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, emphasis: Emphasis = .Secondary, disabled: bool = false }
+struct tui.DividerOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attributes: u16 = 0, border: Border = .Single, axis: Axis = .Horizontal }
+struct tui.ButtonOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets { right: 1, left: 1 }, width: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, emphasis: Emphasis = .Secondary, disabled: bool = false }
 fn tui.ButtonOptions.resolved_attributes(o: ButtonOptions) -> u16
 impl std.Eq for tui.ButtonOptions
-struct tui.ProgressOptions { foreground: Color = Color {}, background: Color = Color {}, track_color: Color = Color {}, width: Sizing = .Fill, attributes: u16 = 0, permille: u16 = 0 }
-struct tui.CanvasOptions { background: Color = Color {}, tag: u32 = 0, width: Sizing = .Fill, height: Sizing = .Fill, focusable: bool = false }
-struct tui.InputOptions { foreground: Color = Color {}, background: Color = Color {}, border_color: Color = Color {}, placeholder_color: Color = Color {}, padding: Insets = Insets {}, cursor_col: u32 = 0, cursor_row: u32 = 0, scroll_x: u32 = 0, scroll_y: u32 = 0, width: Sizing = .Fill, height: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, multiline: bool = false, is_placeholder: bool = false, disabled: bool = false }
+struct tui.ProgressOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), track_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), width: Sizing = .Fill, attributes: u16 = 0, permille: u16 = 0 }
+struct tui.CanvasOptions { background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), tag: u32 = 0, width: Sizing = .Fill, height: Sizing = .Fill, focusable: bool = false }
+struct tui.InputOptions { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), background: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), placeholder_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), padding: Insets = Insets {}, cursor_col: u32 = 0, cursor_row: u32 = 0, scroll_x: u32 = 0, scroll_y: u32 = 0, width: Sizing = .Fill, height: Sizing = .Hug, attributes: u16 = 0, border: Border = .None, bold: bool = false, dim: bool = false, italic: bool = false, underline: bool = false, reverse: bool = false, strike: bool = false, multiline: bool = false, is_placeholder: bool = false, disabled: bool = false }
 fn tui.InputOptions.resolved_attributes(o: InputOptions) -> u16
 impl std.Eq for tui.InputOptions
-struct tui.InkPen { foreground: Color = Color {}, attributes: u16 = 0 }
-struct tui.Theme { sunken: Color = Color {}, base: Color = Color {}, raised: Color = Color {}, overlay: Color = Color {}, selected: Color = Color {}, text: InkPen = InkPen {}, title: InkPen = InkPen {}, quiet: InkPen = InkPen {}, faint: InkPen = InkPen {}, accent: InkPen = InkPen {}, link: InkPen = InkPen {}, ok: InkPen = InkPen {}, warn: InkPen = InkPen {}, danger: InkPen = InkPen {}, border: Color = Color {}, border_focus: Color = Color {}, depth: terminal.ColorDepth = .Truecolor, mode: ui.tokens.Theme = .Dark }
-fn tui.Theme.from_ground(mode: ui.tokens.Theme, depth: terminal.ColorDepth, ground: terminal.Ground) -> Theme
-fn tui.Theme.from(mode: ui.tokens.Theme, depth: terminal.ColorDepth) -> Theme
-fn tui.Theme.dark(depth: terminal.ColorDepth) -> Theme
-fn tui.Theme.light(depth: terminal.ColorDepth) -> Theme
+struct tui.InkPen { foreground: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attributes: u16 = 0 }
+struct tui.Theme { sunken: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), base: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), raised: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), overlay: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), selected: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), text: InkPen = InkPen {}, title: InkPen = InkPen {}, quiet: InkPen = InkPen {}, faint: InkPen = InkPen {}, accent: InkPen = InkPen {}, link: InkPen = InkPen {}, ok: InkPen = InkPen {}, warn: InkPen = InkPen {}, danger: InkPen = InkPen {}, border: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), border_focus: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), depth: std.sys.ColorDepth = .Truecolor, mode: ui.tokens.Theme = .Dark }
+fn tui.Theme.from_ground(mode: ui.tokens.Theme, depth: std.sys.ColorDepth, ground: terminal.Ground) -> Theme
+fn tui.Theme.from(mode: ui.tokens.Theme, depth: std.sys.ColorDepth) -> Theme
+fn tui.Theme.dark(depth: std.sys.ColorDepth) -> Theme
+fn tui.Theme.light(depth: std.sys.ColorDepth) -> Theme
 fn tui.Theme.ink(t: Theme, ink: ui.tokens.Ink) -> InkPen
-fn tui.Theme.tone(t: Theme, tone: ui.tokens.Tone) -> Color
+fn tui.Theme.tone(t: Theme, tone: ui.tokens.Tone) -> ui.tokens.PackedColor
 linear struct tui.Group { .. }
 linear struct tui.RichGroup { .. }
 linear struct tui.IdScope { .. }
@@ -14310,7 +15248,7 @@ fn tui.View.width<Msg>(mut v: View<Msg>) -> u16
 fn tui.View.height<Msg>(mut v: View<Msg>) -> u16
 fn tui.View.now<Msg>(v: View<Msg>) -> u64
 fn tui.View.theme<Msg>(v: View<Msg>) -> Theme
-fn tui.View.color_depth<Msg>(v: View<Msg>) -> terminal.ColorDepth
+fn tui.View.color_depth<Msg>(v: View<Msg>) -> std.sys.ColorDepth
 fn tui.View.swap_theme<Msg>(mut v: View<Msg>, move next: Theme) -> Theme
 fn tui.View.with_theme<Msg>(mut v: View<Msg>, next: Theme, body: (mut View<Msg>) -> ())
 fn tui.View.scope_id<Msg>(v: View<Msg>) -> Id
@@ -14377,12 +15315,6 @@ fn tui.VList.visible_range(l: VList, viewport_h: i64, overscan: u64) -> VisibleR
 enum ui.engine.Role { Group Grid ScrollView List ListItem Heading Label Button TextField Switch Dialog Embed RadioButton Image }
 fn ui.engine.Role.raw(r: ui.engine.Role) -> u8
 struct ui.engine.A11yNode { id: u64, parent: u64, x: f32, y: f32, w: f32, h: f32, label_at: u32, label_len: u32, value_at: u32, value_len: u32, pos_in_set: u32, set_size: u32, role: u8, flags: u8, reserved: u16, pad: u32 }
-const ui.CHECKED: u8 = 1u8
-const ui.EXPANDED: u8 = 2u8
-const ui.SELECTED: u8 = 4u8
-const ui.DISABLED: u8 = 8u8
-const ui.SELECTABLE: u8 = 16u8
-const ui.READ_ONLY: u8 = 32u8
 struct ui.engine.Sem { id: ui.Id, parent: ui.Id, role: ui.engine.Role, label_at: u32, label_len: u32, label: u64, value_at: u32, value_len: u32, value: u64, flags: u8, pos_in_set: u64, set_size: u64, bounds: ui.Rect }
 struct ui.engine.SemTree { .. }
 fn ui.engine.SemTree.new(cap: u64) -> ui.engine.SemTree
@@ -14398,6 +15330,7 @@ struct ui.engine.Access { curr: ui.engine.SemTree, was: ui.engine.SemTree, updat
 fn ui.engine.Access.new(cap: u64) -> ui.engine.Access
 fn ui.engine.a11y_inner_clip_rect(shown: ui.engine.Shown, i: u64) -> ui.Rect
 fn ui.engine.a11y_viewport_open(shown: ui.engine.Shown, i: u64, area: ui.Rect) -> bool
+fn ui.engine.a11y_node_rect(decl: ui.engine.Decl, shown: ui.engine.Shown, i: u64) -> ui.Rect
 fn ui.engine.offscreen_row(decl: Decl, shown: ui.engine.Shown, curr: SemTree, old: Sem) -> bool
 fn ui.engine.Access.swap_defer_sync(mut a: ui.engine.Access, deferred: bool) -> bool
 fn ui.engine.Access.begin(mut a: ui.engine.Access)
@@ -14409,6 +15342,58 @@ fn ui.engine.Access.pack_full(a: ui.engine.Access, mut nodes: Vec<ui.engine.A11y
 fn ui.engine.Access.pack_coalesced(a: ui.engine.Access, mut nodes: Vec<ui.engine.A11yNode>, mut removed: Vec<u64>, mut bytes: Vec<u8>,) -> Option<ui.Id>
 fn ui.engine.Access.node(a: ui.engine.Access, id: ui.Id) -> Option<ui.engine.Sem>
 fn ui.engine.Access.speak(a: ui.engine.Access, id: ui.Id) -> str
+struct ui.Color { r: f32, g: f32, b: f32, a: f32 }
+impl std.Eq for ui.Color
+fn ui.Color.clear() -> ui.Color
+fn ui.linear_to_srgb_u8(v: f32) -> u8
+fn ui.Color.srgb(r: u8, g: u8, b: u8, a: f32) -> ui.Color
+fn ui.rgb_bytes(rgb: u32) -> [u8; 3]
+fn ui.Color.from_rgb(rgb: u32, a: f32) -> ui.Color
+fn ui.Color.over_srgb(bg: ui.Color, fg: ui.Color, alpha: f32) -> ui.Color
+fn ui.Color.mix_srgb(a: ui.Color, b: ui.Color, t: f32) -> ui.Color
+fn ui.Color.with_alpha(c: ui.Color, a: f32) -> ui.Color
+fn ui.Color.scale_alpha(c: ui.Color, factor: f32) -> ui.Color
+enum ui.Glass { Flat, Surface, Pill }
+impl std.Eq for ui.Glass
+enum ui.CornerShape { Sharp Rounded Squircle Capsule Circle }
+enum ui.TextAlign { Left, Center, Right }
+enum ui.TextTrim { None, Cap }
+struct ui.Gradient { from: ui.Color, to: ui.Color, vertical: bool = false, rim_alpha: f32 = 0.0 }
+struct ui.GlassRim { width: f32 = 0.5, glow_spread: f32 = 4.0, glow: f32 = 0.0, prism: f32 = 0.0, sheen: f32 = 0.6, corner: f32 = 0.5, wash: f32 = 0.0 }
+enum ui.GlassStyle { Regular, Clear }
+enum ui.GlassAppearance { Dark, Light }
+struct ui.GlassKnobs { glass_opacity: f32, frost_opacity: f32, tint_alpha: f32, corner_radius: f32, tint_rgb: u32, style: ui.GlassStyle, appearance: ui.GlassAppearance }
+fn ui.GlassKnobs.off() -> ui.GlassKnobs
+fn ui.GlassKnobs.glass(style: ui.GlassStyle, radius: f32) -> ui.GlassKnobs
+const ui.CAP_ROUND: u32 = 1u32
+const ui.CAP_DASH: u32 = 16u32
+fn ui.has_clip_radii(r: [f32; 4]) -> bool
+struct ui.CornerRadii { tl: f32 = 0.0, tr: f32 = 0.0, br: f32 = 0.0, bl: f32 = 0.0 }
+fn ui.CornerRadii.new(tl: f32, tr: f32, br: f32, bl: f32) -> ui.CornerRadii
+fn ui.CornerRadii.zero() -> ui.CornerRadii
+fn ui.CornerRadii.from_array(a: [f32; 4]) -> ui.CornerRadii
+fn ui.CornerRadii.to_array(c: ui.CornerRadii) -> [f32; 4]
+fn ui.max_clip_radius(r: [f32; 4]) -> f32
+const ui.FACE_REGULAR: u8 = 0u8
+const ui.FACE_MEDIUM: u8 = 1u8
+const ui.FACE_SEMIBOLD: u8 = 2u8
+const ui.FACE_BOLD: u8 = 3u8
+const ui.FACE_MONO: u8 = 4u8
+const ui.FACE_LIGHT: u8 = 5u8
+const ui.FACE_TABULAR_MONO: u8 = 6u8
+const ui.FACE_USER: u8 = 16u8
+struct ui.ImageId { raw: u32 }
+fn ui.ImageId.none() -> ui.ImageId
+fn ui.ImageId.is_none(id: ui.ImageId) -> bool
+const ui.IMAGE_EXTERNAL: u32 = 2147483648u32
+const ui.MAX_EXTERNAL: u32 = 64u32
+struct ui.ExternalSlot { raw: u32 }
+fn ui.ExternalSlot.new(n: u32) -> Option<ui.ExternalSlot>
+fn ui.ImageId.external(slot: ui.ExternalSlot) -> ui.ImageId
+fn ui.ImageId.is_external(id: ui.ImageId) -> bool
+enum ui.ExternalSource { MetalTexture, PixelBuffer, Surface }
+enum ui.PixelOrder { Rgba8, Bgra8 }
+fn ui.clamp01(x: f32) -> f32
 const ui.android.EV_ACCESS: u32 = 263u32
 const ui.android.EV_ACCESS_ACTION: u32 = 264u32
 const ui.android.LONG_CLICK: u32 = 4u32
@@ -14417,9 +15402,13 @@ const ui.android.SCROLL_BACKWARD: u32 = 6u32
 const ui.android.SET_TEXT: u32 = 7u32
 const ui.android.CUSTOM: u32 = 8u32
 const ui.android.SET_PROGRESS: u32 = 9u32
+const ui.android.EXPAND: u32 = 10u32
+const ui.android.COLLAPSE: u32 = 11u32
+const ui.android.DISMISS: u32 = 12u32
 fn ui.android.Surface.scroll_page<Msg>(mut s: Surface<Msg>, ev: ui.engine.HostEvent) -> bool
 fn ui.android.Surface.reader_enabled<Msg>(mut s: Surface<Msg>, ev: ui.engine.HostEvent) -> bool
-struct ui.android.ReaderAction { id: ui.Id, label: str, long_click: bool = false }
+struct ui.android.ReaderAction { id: ui.Id, label: str, kind: ReaderAction.Kind = .Custom }
+enum ui.android.ReaderAction.Kind { Custom, LongClick, Expand, Collapse, Dismiss }
 fn ui.android.Surface.project_reader<Msg>(s: Surface<Msg>, actions: [ReaderAction]) -> Vec<u8>
 fn ui.android.font(handle: u64, face: u8, path: str, weight: u16, italic: bool) -> bool needs { ui.WindowHost }
 const ui.android.REQ_WANTS_FRAME: u32 = 1u32
@@ -14446,18 +15435,28 @@ fn ui.android.Surface.step<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, han
 fn ui.android.Surface.show<Msg>(mut s: Surface<Msg>, handle: u64) needs { ui.WindowHost }
 fn ui.android.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
 fn ui.android.Surface.requests<Msg>(s: Surface<Msg>, editor_bytes: u32, dirty: bool) -> u32 requires editor_bytes <= MAX_EDITOR_BYTES
+fn ui.android.Surface.next_wake_delay_ns<Msg>(s: Surface<Msg>) -> i64
+fn ui.android.Surface.view_requests<Msg>(s: Surface<Msg>, handle: u64, editor_bytes: u32, dirty: bool) -> u32 needs { ui.AndroidViewHost } requires editor_bytes <= MAX_EDITOR_BYTES
 const ui.android.EV_EDIT: u32 = 260u32
 const ui.android.EV_SUBMIT: u32 = 261u32
 const ui.android.EV_EDITOR_HEIGHT: u32 = 262u32
 const ui.android.EV_EDITOR_READY: u32 = 269u32
 const ui.android.EV_EDITOR_DISMISS: u32 = 270u32
+const ui.android.EV_EDITOR_TAP: u32 = 271u32
+const ui.android.EDITOR_TAP_LAST_VISIBLE_LINE: u32 = 1u32
+const ui.android.EDITOR_TAP_BYTES: u64 = 56u64
+struct ui.android.EditorTap { field: ui.Id, revision: u64, local_x: f32, local_y: f32, field_w: f32, viewport_h: f32, began_ms: u64, ended_ms: u64, utf8_offset: u32, on_last_visible_line: bool }
+fn ui.android.EditorTap.decode(data: [u8]) -> Option<EditorTap>
 enum ui.android.Keyboard { Text, Message, Password, Link, Number, Plain }
 enum ui.android.ReturnKey { Done, Next, Send, Newline, Search, Go }
+const ui.android.IME_FOLLOW_SCALE: u32 = 10000u32
+enum ui.android.ImeFollow { Follow(f32), FinishHidden, FinishShown, HideWhileHeld }
+fn ui.android.ImeFollow.encode(f: ImeFollow) -> u32
 const ui.android.EDITOR_SPAN_MEDIUM: u32 = 1u32
 struct ui.android.EditorSpan { start: u32 = 0u32, end: u32 = 0u32, rgb: u32 = 0u32, flags: u32 = 0u32 }
-struct ui.android.Editor { value: str = "", selection: ui.FieldSelection = ui.FieldSelection {}, placeholder: str = "", hint_rgb: u32 = 0x888888u32, keyboard: Keyboard = .Text, action: ReturnKey = .Done, height: f32 = 44.0, max_height: f32 = 160.0, line_height: f32 = 22.0, size: f32 = 16.0, face: u8 = 0u8, rgb: u32 = 0xFFFFFFu32, caret_rgb: Option<u32> = .None, spans: Vec<EditorSpan> = [], dock_to_ime: bool = false, hold_ime: bool = false, no_cap_sentences: bool = false, show_ime_while_held: bool = false, forward_arrows: bool = false, top_inset: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false, revision: u64 = 0u64 }
+struct ui.android.Editor { value: str = "", selection: ui.doc.Selection = ui.doc.Selection {}, placeholder: str = "", hint_rgb: u32 = 0x888888u32, keyboard: Keyboard = .Text, action: ReturnKey = .Done, height: f32 = 44.0, max_height: f32 = 160.0, line_height: f32 = 22.0, size: f32 = 16.0, face: u8 = 0u8, rgb: u32 = 0xFFFFFFu32, caret_rgb: Option<u32> = .None, spans: Vec<EditorSpan> = [], dock_to_ime: bool = false, hold_ime: bool = false, no_cap_sentences: bool = false, show_ime_while_held: bool = false, forward_arrows: bool = false, top_inset: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false, hide_paint: bool = false, ime_follow: Option<ImeFollow> = .None, bg_rgb: Option<u32> = .None, revision: u64 = 0u64 }
 fn ui.android.Editor.set(mut e: Editor, move value: str, anchor: u64, caret: u64)
-enum ui.android.EditResult { Ignored Applied Conflict { revision: u64, value: str, selection: ui.FieldSelection } }
+enum ui.android.EditResult { Ignored Applied Conflict { revision: u64, value: str, selection: ui.doc.Selection } }
 fn ui.android.Editor.receive(mut e: Editor, id: ui.Id, ev: ui.engine.HostEvent, data: [u8]) -> bool
 fn ui.android.Editor.receive_checked(mut e: Editor, id: ui.Id, ev: ui.engine.HostEvent, data: [u8]) -> EditResult
 fn ui.android.Editor.display(e: Editor) -> str
@@ -14478,8 +15477,10 @@ fn ui.android.scroll_velocity(data: [u8]) -> (f32, f32)
 const ui.android.EV_EXTERNAL: u32 = 265u32
 const ui.android.EV_TEXT_SCALE: u32 = 266u32
 const ui.android.EV_IME: u32 = 268u32
+const ui.android.EV_DISPLAY_RATE: u32 = 272u32
 const ui.android.EV_EDGES: u32 = 257u32
 const ui.android.EV_PINCH: u32 = 259u32
+const ui.android.MOD_NON_FINGER: u32 = 0x00800000u32
 struct ui.android.Edges { status: Insets, navigation: Insets, cutout: Insets, ime: Insets }
 fn ui.android.Edges.decode(data: [u8]) -> Option<Edges>
 fn ui.android.Edges.combined(e: Edges) -> Insets
@@ -14500,7 +15501,6 @@ fn ui.Cmds.animate<Msg>(mut c: ui.Cmds<Msg>, key: ui.Id, prop: ui.Prop, to: f32,
 fn ui.Cmds.quit<Msg>(mut c: ui.Cmds<Msg>)
 fn ui.Cmds.fullscreen<Msg>(mut c: ui.Cmds<Msg>)
 fn ui.Cmds.scope<Msg, Child, R>(mut c: ui.Cmds<Msg>, wrap: (move Child) -> Msg, body: (mut ui.Cmds<Child>) -> R from { body }) -> R
-enum ui.engine.AuthorityChange { Enable { id: ui.Id, enabled: bool } Revoke { id: ui.Id } Retire { id: ui.Id } }
 fn ui.Cmds.set_enabled<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id, enabled: bool)
 fn ui.Cmds.revoke<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
 fn ui.Cmds.retire<Msg>(mut c: ui.Cmds<Msg>, id: ui.Id)
@@ -14557,7 +15557,6 @@ fn ui.app.Runner.begin_windowless_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg
 fn ui.app.Runner.end_windowless_on<WinId: std.Copy, Msg>(mut r: ui.app.Runner<WinId, Msg>, move sink: ui.Cmds<Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost }
 fn ui.app.Runner.after_draw<WinId: std.Copy + std.Eq, Msg: std.Clone>(mut r: ui.app.Runner<WinId, Msg>) -> ui.app.TurnPump<Msg> needs { ui.WindowHost }
 fn ui.app.Runner.begin_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64) -> ui.Cmds<Msg>
-fn ui.app.Runner.end_on<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64, move sink: ui.Cmds<Msg>)
 fn ui.app.Runner.begin_send<WinId: std.Eq, Msg>(r: ui.app.Runner<WinId, Msg>, id: WinId) -> Option<(u64, u64)>
 fn ui.app.Runner.take_slot_cmds<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64) -> ui.Cmds<Msg>
 fn ui.app.Runner.advance_slot_send<WinId, Msg>(mut r: ui.app.Runner<WinId, Msg>, slot: u64, floor: u64, move sink: ui.Cmds<Msg>,) -> Option<Msg>
@@ -14593,14 +15592,12 @@ fn ui.app.shell_title_slice<WinId, Msg>(sh: ui.app.Shell<WinId, Msg>, idx: u64) 
 fn ui.app.shell_name_slice<WinId, Msg>(sh: ui.app.Shell<WinId, Msg>, off: u64, len: u64) -> [u8]
 struct ui.app.Main {}
 const ui.app.MAIN: ui.app.Main = ui.app.Main {}
-struct ui.app.Size { w: f32, h: f32 }
-fn ui.app.Size.new(w: f32, h: f32) -> ui.app.Size
 struct ui.app.Point { x: f32, y: f32 }
 fn ui.app.Point.new(x: f32, y: f32) -> ui.app.Point
 enum ui.app.Toolbar { None Unified { pub sidebar_w: f32 = 0.0 } }
 enum ui.app.ClosePolicy { Close Hide Ask }
 enum ui.app.QuitPolicy { LastWindowClosed Explicit Ask }
-enum ui.app.WindowKind { Standard { pub initial_size: ui.app.Size pub initial_origin: Option<ui.app.Point> = .None pub min: Option<ui.app.Size> = .None pub toolbar: ui.app.Toolbar = .None pub close: ui.app.ClosePolicy = .Close pub visible: bool = true pub tabbed: bool = false } FloatingPanel { pub size: ui.app.Size pub origin: Option<ui.app.Point> = .None pub min: Option<ui.app.Size> = .None pub focus: ui.PanelFocus = ui.PanelFocus.NonActivating pub ignores_mouse: bool = false pub close: ui.app.ClosePolicy = .Hide pub visible: bool = true } OverlayHud { pub size: ui.app.Size pub origin: Option<ui.app.Point> = .None pub ignores_mouse: bool = false pub level: ui.WindowLevel = ui.WindowLevel.Status pub close: ui.app.ClosePolicy = .Hide pub visible: bool = true } }
+enum ui.app.WindowKind { Standard { pub initial_size: ui.Size pub initial_origin: Option<ui.app.Point> = .None pub min: Option<ui.Size> = .None pub toolbar: ui.app.Toolbar = .None pub close: ui.app.ClosePolicy = .Close pub visible: bool = true pub tabbed: bool = false } FloatingPanel { pub size: ui.Size pub origin: Option<ui.app.Point> = .None pub min: Option<ui.Size> = .None pub focus: ui.PanelFocus = ui.PanelFocus.NonActivating pub ignores_mouse: bool = false pub close: ui.app.ClosePolicy = .Hide pub visible: bool = true } OverlayHud { pub size: ui.Size pub origin: Option<ui.app.Point> = .None pub ignores_mouse: bool = false pub level: ui.WindowLevel = ui.WindowLevel.Status pub close: ui.app.ClosePolicy = .Hide pub visible: bool = true } }
 struct ui.app.WindowSpec { kind: ui.app.WindowKind, theme: ui.tokens.Theme = ui.tokens.Theme.Dark, motion: ui.MotionPref = ui.MotionPref.Full, screen_share_private: bool = false, capacity: u64 = 256u64 }
 fn ui.app.theme_eq(a: ui.tokens.Theme, b: ui.tokens.Theme) -> bool
 impl std.Eq for ui.app.WindowSpec
@@ -14617,6 +15614,9 @@ const ui.app.ACTIVE_WAIT_MS: u64 = 16u64
 const ui.app.DEGRADED_FD_WAIT_MS: u64 = 4u64
 fn ui.app.WindowKind.surface_mode(k: ui.app.WindowKind, start_hidden: bool) -> ui.SurfaceMode
 fn ui.app.WindowKind.headless_mode(k: ui.app.WindowKind, scale: ui.BackingScale) -> ui.SurfaceMode
+fn ui.Scene.release_unmounted<Msg>(mut w: Scene<Msg>) -> bool
+fn ui.Scene.release_occluded<Msg>(mut w: Scene<Msg>) -> bool
+fn ui.Scene.release_stale<Msg>(mut w: Scene<Msg>)
 const ui.authority.NO_IDX: u32 = 0xffff_ffff
 struct ui.authority.Member { target: Target, parent: u32, enabled: bool = true, eligible: bool, first_job: u32 = NO_IDX }
 struct ui.authority.Job { ticket: Ticket, next: u32 }
@@ -14680,7 +15680,7 @@ fn ui.authority.DisplayedLatch.confirm(mut l: DisplayedLatch, receipt: Submissio
 fn ui.authority.DisplayedLatch.routes(l: DisplayedLatch) -> view RouteTable from { l }
 fn ui.authority.pick(routes: RouteTable, lane: Lane, x: f32, y: f32) -> Option<Pick>
 fn ui.authority.pick_below(routes: RouteTable, lane: Lane, x: f32, y: f32, before: u64) -> Option<(Pick, u64)>
-fn ui.authority.lookup(routes: RouteTable, key: u64) -> Option<Pick>
+fn ui.authority.lookup(routes: RouteTable, key: u64, lane: Lane = .Control) -> Option<Pick>
 fn ui.authority.field_route(routes: RouteTable, p: Pick) -> Option<FieldRoute>
 fn ui.authority.admit(a: ControlRegistry, p: Pick) -> Option<Target>
 fn ui.authority.rect_ok(r: Region) -> bool
@@ -14744,8 +15744,6 @@ fn ui.Time.seconds(t: ui.Time) -> f64
 fn ui.Time.millis(t: ui.Time) -> f64
 fn ui.Time.cycle_ns(t: ui.Time, period_ns: u64) -> f32
 fn ui.Time.cycle_ms(t: ui.Time, period_ms: u64) -> f32
-fn ui.canvas.scaled(st: ui.engine.StrokeInst, kx: f32, ky: f32 = 0.0) -> ui.engine.StrokeInst
-fn ui.canvas.tri_scaled(t: ui.engine.TriInst, kx: f32, ky: f32 = 0.0) -> ui.engine.TriInst
 trait ui.Choice
 fn ui.Choice.count() -> u64
 fn ui.Choice.index(v: Self) -> u64
@@ -14852,6 +15850,9 @@ fn ui.desktop.decode_nul_paths(bytes: [u8]) -> Vec<str> fails { Error }
 fn ui.desktop.decode_single_utf8(bytes: [u8], label: str) -> str fails { Error }
 layer ui.desktop.Host.Live: Host needs { DesktopSys }
 struct ui.doc.Selection { anchor: u64 = 0, caret: u64 = 0 }
+fn ui.doc.Selection.start(s: Selection) -> u64
+fn ui.doc.Selection.end(s: Selection) -> u64
+fn ui.doc.Selection.is_empty(s: Selection) -> bool
 struct ui.doc.ByteSpan { start: u64 = 0, end: u64 = 0 }
 fn ui.doc.ByteSpan.len(span: ByteSpan) -> u64
 enum ui.doc.Edge { Before, After }
@@ -14863,6 +15864,7 @@ fn ui.doc.Document.new(move text: str, limit: HistoryLimit) -> Document
 fn ui.doc.Document.rev(doc: Document) -> u64
 fn ui.doc.Document.undo_len(doc: Document) -> u64
 fn ui.doc.Document.redo_len(doc: Document) -> u64
+fn ui.doc.Document.last_caret(doc: Document) -> Option<u64>
 fn ui.doc.Document.len(doc: Document) -> u64
 fn ui.doc.Document.line_count(doc: Document) -> u64
 fn ui.doc.Document.push_text(doc: Document, mut out: str)
@@ -14874,7 +15876,6 @@ fn ui.doc.remap_selection(sel: Selection, delta: EditDelta) -> Selection
 fn ui.doc.remap_span(span: ByteSpan, delta: EditDelta, start_edge: Edge, end_edge: Edge) -> Option<ByteSpan>
 struct ui.doc.EditorSession<Key> { owner: Key, selection: Selection = Selection {}, scroll_y: f32 = 0.0, rev: u64 = 0 }
 fn ui.doc.EditorSession.remap<Key>(mut pane: EditorSession<Key>, doc: Document, delta: EditDelta) -> bool
-struct ui.doc.Change { delta: EditDelta, removed: str, inserted: str }
 const ui.doc.HISTORY_SLOTS: u64 = 64
 struct ui.doc.History { .. }
 fn ui.doc.History.new(limit: HistoryLimit) -> History
@@ -14886,6 +15887,12 @@ fn ui.doc.map_offset_biased(pos: u64, delta: EditDelta, edge: Edge) -> u64
 fn ui.doc.map_offset_tracked(pos: u64, delta: EditDelta, edge: Edge) -> Option<u64>
 fn ui.doc.map_offset(pos: u64, delta: EditDelta) -> u64
 fn ui.doc.reconcile(sel: Selection, seen: u64, doc: Document, delta: EditDelta) -> Option<Selection>
+enum ui.doc.LengthLimit.Unit { Bytes Utf16 Graphemes }
+struct ui.doc.LengthLimit { unit: LengthLimit.Unit, max: u64 }
+fn ui.doc.LengthLimit.measure(limit: LengthLimit, text: str) -> u64
+fn ui.doc.LengthLimit.fits(limit: LengthLimit, text: str) -> bool
+fn ui.doc.LengthLimit.fit_prefix(limit: LengthLimit, text: str) -> u64
+fn ui.doc.LengthLimit.fit_replace(limit: LengthLimit, base: str, selection: Selection, insert: str,) -> u64
 const ui.DOCUMENT: u32 = 4
 const ui.PANE: u32 = 5
 struct ui.SharedDocument { owner: ui.authority.Owner, lifetimes: ui.authority.ControlRegistry, .. }
@@ -14941,18 +15948,14 @@ fn ui.smoke.gradient_bgra(side: u64) -> Vec<u8>
 fn ui.smoke.main() -> u8
 fn ui.smoke.run() -> u8 needs { ui.WindowHost }
 enum ui.FieldAction { Pass Handled Changed Copy Cut Paste }
-struct ui.FieldSelection { anchor: u64 = 0, caret: u64 = 0 }
-fn ui.FieldSelection.start(s: FieldSelection) -> u64
-fn ui.FieldSelection.end(s: FieldSelection) -> u64
-fn ui.FieldSelection.empty(s: FieldSelection) -> bool
 enum ui.FieldEdit { Separate, Typing, Backspace, Delete }
-struct ui.FieldUndo { value: str, selection: FieldSelection }
+struct ui.FieldUndo { value: str, selection: ui.doc.Selection }
 struct ui.FieldStack { entries: std.VecDeque<FieldUndo> = std.VecDeque.new<FieldUndo>(), bytes: u64 = 0 }
-struct ui.TextField { read_only: bool = false, ended_preedit: bool = false, value: str = "", rev: u64 = 0, selection: FieldSelection = FieldSelection {}, marked_line: str = "", marked: FieldSelection = FieldSelection {}, clause: FieldSelection = FieldSelection {}, undo_stack: FieldStack = FieldStack {}, redo_stack: FieldStack = FieldStack {}, group: FieldEdit = FieldEdit.Separate, last_edit_ns: u64 = 0, pointer: FieldPointer = FieldPointer {}, line: FieldLine = FieldLine {} }
+struct ui.TextField { read_only: bool = false, ended_preedit: bool = false, value: str = "", rev: u64 = 0, selection: ui.doc.Selection = ui.doc.Selection {}, marked_line: str = "", marked: ui.doc.Selection = ui.doc.Selection {}, clause: ui.doc.Selection = ui.doc.Selection {}, undo_stack: FieldStack = FieldStack {}, redo_stack: FieldStack = FieldStack {}, group: FieldEdit = FieldEdit.Separate, last_edit_ns: u64 = 0, pointer: FieldPointer = FieldPointer {}, line: FieldLine = FieldLine {} }
 const ui.FIELD_HISTORY_BYTES: u64 = 1_048_576
 const ui.FIELD_HISTORY_COUNT: u64 = 64
 const ui.FIELD_GROUP_NS: u64 = 750_000_000
-fn ui.FieldStack.remember(mut stack: FieldStack, value: str, selection: FieldSelection)
+fn ui.FieldStack.remember(mut stack: FieldStack, value: str, selection: ui.doc.Selection)
 fn ui.FieldStack.take(mut stack: FieldStack) -> Option<FieldUndo>
 fn ui.field_single_line(text: str) -> str
 fn ui.TextField.set(mut f: TextField, text: str)
@@ -14981,26 +15984,26 @@ fn ui.FieldBlink.focus(b: FieldBlink, active: bool) -> FieldFocus
 fn ui.FieldBlink.wake(mut b: FieldBlink)
 fn ui.FieldBlink.tick(mut b: FieldBlink, now_ns: u64) -> bool
 fn ui.TextField.describe(f: TextField, mut sh: ui.Window, id: u64, label: str, r: ui.Rect, focused: bool)
-fn ui.field_run(s: str, at: u64) -> FieldSelection
+fn ui.field_run(s: str, at: u64) -> ui.doc.Selection
 fn ui.TextField.key(mut f: TextField, ev: ui.engine.HostEvent) -> FieldAction
-struct ui.FieldPointer { down: bool = false, time: u64 = 0, x: f32 = 0.0, clicks: u32 = 0, origin: FieldSelection = FieldSelection {} }
+struct ui.FieldPointer { down: bool = false, time: u64 = 0, x: f32 = 0.0, clicks: u32 = 0, origin: ui.doc.Selection = ui.doc.Selection {} }
 fn ui.FieldPointer.repeated(p: FieldPointer, x: f32, ns: u64) -> bool
 fn ui.TextField.press(mut f: TextField, at: u64, x: f32, extend: bool, ns: u64)
 fn ui.TextField.drag(mut f: TextField, at: u64)
 fn ui.TextField.release(mut f: TextField)
 enum ui.FieldOperation { Select, Type, Commit, Paste, Backspace, ForwardDelete, Cut, Undo, Redo }
-struct ui.FieldChange { operation: FieldOperation, selection: FieldSelection, text: str = "", time_ns: u64 = 0, basis: Option<u64> = .None }
+struct ui.FieldChange { operation: FieldOperation, selection: ui.doc.Selection, text: str = "", time_ns: u64 = 0, basis: Option<u64> = .None }
 fn ui.TextField.accepts(f: TextField, displayed_rev: u64, change: FieldChange) -> bool
 fn ui.TextField.apply_change(mut f: TextField, change: FieldChange) -> FieldAction
 struct ui.FieldFont { size: f32 = 13.0, face: u8 = 0, letter_spacing: f32 = 0.0, tabular_digits: bool = false }
 fn ui.FieldFont.text_font(font: FieldFont) -> ui.Font
-struct ui.FieldLine { dirty: bool = true, host: u64 = 0, font: FieldFont = FieldFont {}, bytes: Vec<u64> = [], x: Vec<f32> = [], width: f32 = 0.0, scroll: f32 = 0.0, ordered: bool = true }
+struct ui.FieldLine { dirty: bool = true, host: u64 = 0, font: FieldFont = FieldFont {}, bytes: Vec<u64> = [], x: Vec<f32> = [], width: f32 = 0.0, scroll: f32 = 0.0, ordered: bool = true, .. }
 fn ui.FieldLine.shape(mut line: FieldLine, text: str, host: u64, font: FieldFont) needs { ui.WindowHost }
 fn ui.FieldLine.offset(line: FieldLine, byte: u64) -> f32
 fn ui.FieldLine.nearest(line: FieldLine, target: f32) -> u64
 fn ui.TextField.hit(f: TextField, x: f32) -> u64
 fn ui.field_limit(x: f32, lo: f32, hi: f32) -> f32
-fn ui.field_range(f: TextField) -> FieldSelection
+fn ui.field_range(f: TextField) -> ui.doc.Selection
 fn ui.TextField.layout(mut f: TextField, host: u64, font: FieldFont, width: f32) needs { ui.WindowHost }
 fn ui.TextField.caret_x(f: TextField) -> f32
 fn ui.TextField.byte_x(f: TextField, byte: u64) -> Option<f32>
@@ -15008,7 +16011,7 @@ fn ui.TextField.ime_cursor(f: TextField, viewport: ui.Rect) -> ui.ImeCursor
 enum ui.FieldFocus { Inactive, Visible, BlinkingOff }
 struct ui.FieldInk { text: ui.Color, placeholder: ui.Color, selection: ui.Color, caret: ui.Color, caret_width: f32 = 1.5 }
 fn ui.field_bar(mut fb: ui.engine.FrameBuffers, clip: ui.Rect, x: f32, y: f32, w: f32, h: f32, color: ui.Color)
-fn ui.field_span(mut fb: ui.engine.FrameBuffers, line: FieldLine, clip: ui.Rect, span: FieldSelection, y: f32, h: f32, color: ui.Color)
+fn ui.field_span(mut fb: ui.engine.FrameBuffers, line: FieldLine, clip: ui.Rect, span: ui.doc.Selection, y: f32, h: f32, color: ui.Color)
 fn ui.field_run_text(mut fb: ui.engine.FrameBuffers, mut bytes: Vec<u8>, text: str, r: ui.Rect, clip: ui.Rect, font: FieldFont, ink: ui.Color)
 fn ui.field_paint_line(mut fb: ui.engine.FrameBuffers, mut bytes: Vec<u8>, text: str, line: FieldLine, clip: ui.Rect, ink: ui.Color)
 fn ui.TextField.paint(f: TextField, mut fb: ui.engine.FrameBuffers, mut bytes: Vec<u8>, viewport: ui.Rect, placeholder: str, ink: FieldInk, focus: FieldFocus)
@@ -15019,17 +16022,6 @@ layer ui.HostSpanWidth(host: u64, size_pt: f32, face: u64): ui.SpanWidth needs {
 fn ui.bidi_class(cp: u32) -> u8
 fn ui.bidi_offsets(text: Vec<u8>, bytes: Vec<u64>, mut out: Vec<f32>) -> u64 needs { ui.SpanWidth }
 fn ui.host_field_offsets(host: u64, text: Vec<u8>, size_pt: f32, face: u64, bytes: Vec<u64>, mut out: Vec<f32>) -> u64 needs { ui.WindowHost }
-struct ui.Color { r: f32, g: f32, b: f32, a: f32 }
-impl std.Eq for ui.Color
-fn ui.Color.clear() -> ui.Color
-fn ui.linear_to_srgb_u8(v: f32) -> u8
-fn ui.Color.srgb(r: u8, g: u8, b: u8, a: f32) -> ui.Color
-fn ui.rgb_bytes(rgb: u32) -> [u8; 3]
-fn ui.Color.from_rgb(rgb: u32, a: f32) -> ui.Color
-fn ui.Color.over_srgb(bg: ui.Color, fg: ui.Color, alpha: f32) -> ui.Color
-fn ui.Color.mix_srgb(a: ui.Color, b: ui.Color, t: f32) -> ui.Color
-fn ui.Color.with_alpha(c: ui.Color, a: f32) -> ui.Color
-fn ui.Color.scale_alpha(c: ui.Color, factor: f32) -> ui.Color
 struct ui.engine.QuadInst { rect: simd<f32, 4>, clip: simd<f32, 4>, kind: u32, flags: u32, radii: simd<f16, 4>, border: simd<f16, 4>, fill: simd<f16, 4>, second_ink: simd<f16, 4>, shadow: simd<f16, 4> }
 const ui.engine.QUAD_RECT: u32 = 0u32
 const ui.engine.QUAD_VIBRANCY: u32 = 1u32
@@ -15066,53 +16058,25 @@ fn ui.engine.text_run_is_wrapped(align: u8, size_pt: f32, rect_h: f32) -> bool
 const ui.engine.RUN_BANDED: u8 = 8u8
 const ui.engine.RUN_CLIP_INDEX: u8 = 64u8
 const ui.engine.ICON_CLIP_INDEX: u8 = 64u8
-enum ui.Glass { Flat, Surface, Pill }
-impl std.Eq for ui.Glass
-enum ui.CornerShape { Sharp Rounded Squircle Capsule Circle }
-enum ui.TextAlign { Left, Center, Right }
-enum ui.TextTrim { None, Cap }
-struct ui.Gradient { from: ui.Color, to: ui.Color, vertical: bool = false, rim_alpha: f32 = 0.0 }
-struct ui.GlassRim { width: f32 = 0.5, glow_spread: f32 = 4.0, glow: f32 = 0.0, prism: f32 = 0.0, sheen: f32 = 0.6, corner: f32 = 0.5, wash: f32 = 0.0 }
+const ui.engine.RUN_OVERLAY: u8 = 128u8
+const ui.engine.RUN_SIZE_UNITS_PER_PT: f32 = 64.0
 struct ui.engine.FrostUniforms { rect: simd<f32, 4>, viewport_pt: simd<f32, 2>, radius: f32, alpha: f32, scale: f32, squircle: u32, pad: simd<f32, 2> }
-enum ui.GlassStyle { Regular, Clear }
-enum ui.GlassAppearance { Dark, Light }
-struct ui.GlassKnobs { glass_opacity: f32, frost_opacity: f32, tint_alpha: f32, corner_radius: f32, tint_rgb: u32, style: ui.GlassStyle, appearance: ui.GlassAppearance }
-fn ui.GlassKnobs.off() -> ui.GlassKnobs
-fn ui.GlassKnobs.glass(style: ui.GlassStyle, radius: f32) -> ui.GlassKnobs
 struct ui.engine.GlyphInst { pos: simd<f32, 2>, color: simd<f16, 4>, size: simd<f16, 2>, uv_pos: simd<f16, 2>, uv_size: simd<f16, 2>, clip_ix: u32 }
 struct ui.engine.StrokeInst { ctrl: simd<f32, 4>, end_w: simd<f32, 4>, arc: simd<f16, 4>, ink: simd<f16, 4>, meta: simd<u32, 4> }
 const ui.engine.STROKE_LINE: u32 = 0u32
 const ui.engine.STROKE_BEZIER: u32 = 1u32
 const ui.engine.STROKE_ARC: u32 = 2u32
-const ui.CAP_ROUND: u32 = 1u32
-const ui.CAP_DASH: u32 = 16u32
 const ui.engine.NO_CLIP: u32 = 0xFFFFFFFFu32
 const ui.engine.MAX_CLIPS: u64 = 16_384u64
 struct ui.engine.ClipRect { rect: simd<f32, 4>, radii: simd<f32, 4> }
 fn ui.engine.clip_rect(r: ui.Rect) -> ui.engine.ClipRect
 fn ui.engine.clip_rect_rounded(r: ui.Rect, tl: f32, tr: f32, br: f32, bl: f32) -> ui.engine.ClipRect
 fn ui.engine.clip_rect_uniform(r: ui.Rect, radius: f32) -> ui.engine.ClipRect
-fn ui.has_clip_radii(r: [f32; 4]) -> bool
-struct ui.CornerRadii { tl: f32 = 0.0, tr: f32 = 0.0, br: f32 = 0.0, bl: f32 = 0.0 }
-fn ui.CornerRadii.new(tl: f32, tr: f32, br: f32, bl: f32) -> ui.CornerRadii
-fn ui.CornerRadii.zero() -> ui.CornerRadii
-fn ui.CornerRadii.from_array(a: [f32; 4]) -> ui.CornerRadii
-fn ui.CornerRadii.to_array(c: ui.CornerRadii) -> [f32; 4]
-fn ui.max_clip_radius(r: [f32; 4]) -> f32
-fn ui.normalize_clip_radii(r: [f32; 4], w: f32, h: f32) -> [f32; 4]
 struct ui.engine.TriInst { a: simd<f32, 2>, b: simd<f32, 2>, c: simd<f32, 2>, ink_a: simd<f16, 4>, ink_b: simd<f16, 4>, ink_c: simd<f16, 4>, meta: simd<u32, 4> }
 const ui.engine.TRI_SHARP_AB: u32 = 8u32
 const ui.engine.TRI_SHARP_BC: u32 = 16u32
 const ui.engine.TRI_SHARP_CA: u32 = 32u32
 struct ui.engine.TextRun { rect: simd<f32, 4>, clip: simd<f32, 4>, byte_off: u32, byte_len: u32, size_milli: u16, face: u8, align: u8, rgba: [u8; 4], shift: simd<f32, 2>, loose: f32, fade_y: f32 }
-const ui.FACE_REGULAR: u8 = 0u8
-const ui.FACE_MEDIUM: u8 = 1u8
-const ui.FACE_SEMIBOLD: u8 = 2u8
-const ui.FACE_BOLD: u8 = 3u8
-const ui.FACE_MONO: u8 = 4u8
-const ui.FACE_LIGHT: u8 = 5u8
-const ui.FACE_TABULAR_MONO: u8 = 6u8
-const ui.FACE_USER: u8 = 16u8
 const ui.engine.RUN_ON_LIGHT: u8 = 16u8
 const ui.engine.RUN_ON_DARK: u8 = 32u8
 struct ui.engine.IconRun { rect: simd<f32, 4>, clip: simd<f32, 4>, byte_off: u32, byte_len: u32, size_milli: u16, kind: u8, weight: u8, rgba: [u8; 4] }
@@ -15127,17 +16091,6 @@ const ui.engine.ICON_BAND_LO_SHIFT: u8 = 2u8
 const ui.engine.ICON_BAND_LO_MASK: u8 = 0x3Cu8
 const ui.engine.ICON_WEIGHT_MASK: u8 = 0x07u8
 const ui.engine.ICON_BAND_HI_MASK: u8 = 0xF0u8
-struct ui.ImageId { raw: u32 }
-fn ui.ImageId.none() -> ui.ImageId
-fn ui.ImageId.is_none(id: ui.ImageId) -> bool
-const ui.IMAGE_EXTERNAL: u32 = 2147483648u32
-const ui.MAX_EXTERNAL: u32 = 64u32
-struct ui.ExternalSlot { raw: u32 }
-fn ui.ExternalSlot.new(n: u32) -> Option<ui.ExternalSlot>
-fn ui.ImageId.external(slot: ui.ExternalSlot) -> ui.ImageId
-fn ui.ImageId.is_external(id: ui.ImageId) -> bool
-enum ui.ExternalSource { MetalTexture, PixelBuffer, Surface }
-enum ui.PixelOrder { Rgba8, Bgra8 }
 struct ui.engine.ImageInst { rect: simd<f32, 4>, clip: simd<f32, 4>, uv: simd<f32, 4>, tint: simd<f16, 4>, image: u32, flags: u32 }
 struct ui.engine.HostEvent { kind: u32, mods: u32, a: i32, b: i32, t_ns: u64 }
 struct ui.engine.FrameUniforms { viewport_pt: simd<f32, 2>, scale: f32, frame_ix: u32 }
@@ -15147,7 +16100,6 @@ struct ui.engine.FrameBuffers { quads: Vec<ui.engine.QuadInst>, tris: Vec<ui.eng
 fn ui.engine.FrameBuffers.new() -> ui.engine.FrameBuffers
 fn ui.engine.FrameBuffers.empty() -> ui.engine.FrameBuffers
 fn ui.engine.FrameBuffers.clear(mut fb: ui.engine.FrameBuffers)
-fn ui.clamp01(x: f32) -> f32
 fn ui.engine.half_border_w(w: f32) -> f32
 fn ui.engine.quad(rect: ui.Rect, clip: ui.Rect, kind: u32, flags: u32, radius: f32, border_w: f32, fill: ui.Color, border_col: ui.Color, shadow_blur: f32, shadow_dy: f32, shadow_alpha: f32, alpha_mul: f32,) -> ui.engine.QuadInst
 fn ui.engine.glass_quad(rect: ui.Rect, clip: ui.Rect, kind: u32, flags: u32, radius: f32, fill: ui.Color, rim_ink: ui.Color, rim: ui.GlassRim, alpha_mul: f32) -> ui.engine.QuadInst
@@ -15166,12 +16118,14 @@ fn ui.engine.StrokeInst.with_band(s: ui.engine.StrokeInst, band: u32) -> ui.engi
 fn ui.engine.stroke_inst(x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, half_w: f32, len_pt: f32, s0: f32, s1: f32, feather_px: f32, dash_period: f32, dash_duty_q8: u32, kind: u32, caps: u32, ink: ui.Color, alpha_mul: f32, clip_ix: u32,) -> ui.engine.StrokeInst
 fn ui.engine.text_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, face: u8, align: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.TextRun
 fn ui.engine.TextRun.shifted(r: ui.engine.TextRun, dx: f32, dy: f32, loose: f32) -> ui.engine.TextRun
+fn ui.engine.TextRun.size_pt(r: ui.engine.TextRun) -> f32
 fn ui.engine.icon_run(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, kind: u8, weight: u8, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun
 fn ui.engine.icon_symbol(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, size_pt: f32, weight: u8, overlay: bool, r: u8, g: u8, b: u8, a: u8) -> ui.engine.IconRun
 fn ui.engine.icon_file(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, overlay: bool, alpha: u8) -> ui.engine.IconRun
 fn ui.engine.icon_emoji(rect: ui.Rect, clip: ui.Rect, byte_off: u32, byte_len: u32, overlay: bool, alpha: u8) -> ui.engine.IconRun
 fn ui.engine.icon_prewarm(byte_off: u32, byte_len: u32) -> ui.engine.IconRun
 fn ui.engine.IconRun.with_band(ir: ui.engine.IconRun, band: u32) -> ui.engine.IconRun
+fn ui.engine.IconRun.size_pt(ir: ui.engine.IconRun) -> f32
 fn ui.engine.image_inst(rect: ui.Rect, clip: ui.Rect, image: ui.ImageId, flags: u32, alpha: f32) -> ui.engine.ImageInst
 fn ui.engine.ImageInst.with_clip_ix(im: ui.engine.ImageInst, clip_ix: u32) -> ui.engine.ImageInst
 const ui.engine.CLIP_INDEX_SLOTS: u64 = 32_768u64
@@ -15196,7 +16150,6 @@ fn ui.engine.lin_y(c: ui.Color) -> f32
 const ui.engine.CARET_LUMA_THRESHOLD: f32 = 0.214
 const ui.engine.CARET_INK_ALPHA: f32 = 0.95
 fn ui.engine.caret_ink_for_luma(bg_lin: f32) -> ui.Color
-fn ui.engine.tint_alpha_u8(tint: ui.IconTint, alpha: f32) -> u8
 fn ui.engine.FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown: ui.engine.Shown)
 fn ui.engine.safe_clip(clip: ui.Rect) -> ui.Rect
 fn ui.engine.resolve_clip_slot(shown: ui.engine.Shown, node: u64, raw_ix: u32) -> ui.Rect
@@ -15213,21 +16166,11 @@ const ui.engine.RANK_STROKE: u8 = 3u8
 const ui.engine.RANK_ICON: u8 = 4u8
 const ui.engine.RANK_GLYPH: u8 = 5u8
 struct ui.engine.BandBox { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0, max_rank: u8 = 0u8 }
-struct ui.engine.LayerBand { band: u32 = 0u32, count: u32 = 0u32, boxes: [BandBox; 16] = [BandBox {}; 16] }
-struct ui.engine.DrawBands { rotation_first: u32 = 0u32, rotation_run: u64 = 0u64, base: LayerBand = LayerBand {}, ov: LayerBand = LayerBand {}, img_cur: u64 = 0u64, icon_cur: u64 = 0u64, ghost_icon_cur: u64 = 0u64, tri_cur: u64 = 0u64, ov_tri_start: u64 = 0u64, ov_tri_cur: u64 = 0u64, saw_ov_tri: bool = false, tris_mixed: bool = false, stroke_cur: u64 = 0u64, ov_stroke_start: u64 = 0u64, ov_stroke_cur: u64 = 0u64, saw_ov_stroke: bool = false, strokes_mixed: bool = false, clip_n: u64 = 0u64, focus_end: u64 = 0u64, focus_fade_end: u64 = 0u64, mark_cur: u64 = 0u64 }
+struct ui.engine.LayerBand { band: u32 = 0u32, count: u32 = 0u32, reserved: u32 = 0u32, boxes: [BandBox; 16] = [BandBox {}; 16] }
 fn ui.engine.clip_aabb(x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> (f32, f32, f32, f32)
 fn ui.engine.LayerBand.place(mut lb: LayerBand, rank: u8, x0: f32, y0: f32, x1: f32, y1: f32) -> u32
-fn ui.engine.band_current(bands: DrawBands, overlay: bool) -> u32
-fn ui.engine.band_place_aabb(mut bands: DrawBands, overlay: bool, rank: u8, x0: f32, y0: f32, x1: f32, y1: f32, clip: ui.Rect) -> u32
-fn ui.engine.band_place_rect(mut bands: DrawBands, overlay: bool, rank: u8, r: ui.Rect, clip: ui.Rect) -> u32
 fn ui.engine.quad_flags_for_band(band: u32, overlay: bool) -> u32
-fn ui.engine.quad_band_flags(mut bands: DrawBands, overlay: bool, r: ui.Rect, clip: ui.Rect, advance: bool) -> u32
-fn ui.engine.push_shifted_strokes(src: Vec<StrokeInst>, rec: ui.canvas.Rec, shown: ui.engine.Shown, mut bands: DrawBands, mut dst: Vec<StrokeInst>)
-fn ui.engine.tri_node_at(shown: ui.engine.Shown, idx: u64) -> u64
 fn ui.engine.is_glass_style(st: ui.Style) -> bool
-enum ui.engine.FocusRing { Off, On }
-enum ui.engine.SurfaceBody { Absent, Present }
-fn ui.engine.surface_reach(st: ui.Style, at: ui.Rect, alpha: f32, focus: FocusRing, body: SurfaceBody) -> ui.Rect
 fn ui.engine.inset_rect(at: ui.Rect, pad: ui.Insets) -> ui.Rect
 fn ui.engine.encode_gpu(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, mut fb: ui.engine.FrameBuffers)
 enum ui.Pin { Start, Center, End }
@@ -15240,15 +16183,10 @@ fn ui.normalized_border(p: PaintRect) -> (f32, Color)
 fn ui.PaintRect.emits(p: PaintRect, border_w: f32) -> bool
 fn ui.PaintRect.valid(p: PaintRect) -> bool
 fn ui.engine.is_material_kind(kind: u32) -> bool
-fn ui.engine.emit_paint_rect(p: ui.PaintRect, i: u64, s: ui.engine.Shown, own_clip: bool, mut bands: DrawBands, mut fb: FrameBuffers)
 struct ui.engine.PaintAt { node: u32, mark: ui.PaintRect, caret_ink: bool = false }
 fn ui.View.paint_rect<Msg>(mut v: View<Msg>, mark: ui.PaintRect) -> bool
 fn ui.Scene.reserve_paint<Msg>(mut w: Scene<Msg>, count: u64)
-struct ui.PaintText { at: ui.Rect, color: ui.Color, font: ui.Font, pin_x: ui.Pin = .Start, pin_y: ui.Pin = .Start, scale: f32 = 1.0, trim_cap: bool = false, shift_x: f32 = 0.0, shift_y: f32 = 0.0, fade_y: f32 = 0.0 }
 struct ui.engine.PaintTextAt { node: u32, byte_off: u32, byte_len: u32, x: f32, y: f32, w: f32, h: f32, shift_x: f32, shift_y: f32, fade_y: f32, scale: f32, size_pt: f32, run_style: u32, color_a: f32, ink_lin: f32, rgb: [u8; 3], face: u8, align: u8, flags: u8 }
-fn ui.engine.emit_paint_texts_at(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.tokens.Theme, i: u64, from: u64, mut bands: DrawBands, mut fb: ui.engine.FrameBuffers,) -> u64
-fn ui.View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) -> bool
-fn ui.Scene.reserve_paint_text<Msg>(mut w: ui.Scene<Msg>, count: u64)
 const ui.engine.FLIGHTS: u64 = 8
 struct ui.engine.NativeFlight { fence: gpu.Fence, token: u64 }
 struct ui.engine.RenderQueue { plan: ui.render_plan.RenderPlan, error: Option<ui.render_plan.PlanError> = .None, .. }
@@ -15309,6 +16247,16 @@ fn ui.handoff.field_len(value: Value) -> u64
 fn ui.handoff.sample_finite(sample: MorphSnapshot) -> bool
 const ui.QUIT_APP: u32 = 1u32
 const ui.EV_REOPEN: u32 = 19u32
+const ui.EV_HIDDEN: u32 = 20u32
+const ui.EV_ALERT: u32 = 21u32
+const ui.ALERT_CANCEL: i32 = 0i32
+const ui.ALERT_CONFIRM: i32 = 1i32
+struct ui.AlertId { .. }
+fn ui.AlertId.from_raw(raw: i32) -> Option<ui.AlertId>
+fn ui.AlertId.raw(id: ui.AlertId) -> i32
+enum ui.Alert.Style { Warning Informational Critical }
+enum ui.Alert.Action { Default Destructive }
+struct ui.Alert { title: str, message: str = "", confirm: str = "OK", cancel: Option<str> = .None, style: ui.Alert.Style = .Warning, action: ui.Alert.Action = .Default, replace: bool = false }
 const ui.HAPTIC_ALIGNMENT: u32 = 0u32
 const ui.HAPTIC_LEVEL_CHANGE: u32 = 1u32
 const ui.HAPTIC_GENERIC: u32 = 2u32
@@ -15351,7 +16299,8 @@ const ui.CAP_DOCK_ICON: u64 = 2048u64
 const ui.CAP_HIDE_TO_APP: u64 = 4096u64
 const ui.CAP_A11Y: u64 = 8192u64
 const ui.CAP_IME: u64 = 16384u64
-const ui.CAP_MAC_ALL: u64 = 0x7FFFu64
+const ui.CAP_QUAD_FROST: u64 = 262144
+const ui.CAP_MAC_ALL: u64 = 0x47FFF
 struct ui.Capabilities { bits: u64 }
 fn ui.Capabilities.none() -> ui.Capabilities
 fn ui.Capabilities.from_bits(bits: u64) -> ui.Capabilities
@@ -15437,8 +16386,12 @@ fn ui.WindowHost.watch_fd(host: u64, fd: i32, event_kind: u32) -> u64 = "blood_u
 fn ui.WindowHost.rearm_fd(watch: u64) -> u64 = "blood_ui_rearm_fd"
 fn ui.WindowHost.unwatch_fd(watch: u64) -> u64 = "blood_ui_unwatch_fd"
 fn ui.WindowHost.font_features(host: u64, face: u64, features: [u8]) -> u64 = "blood_ui_font_features"
+fn ui.WindowHost.show_alert(host: u64, title: [u8], message: [u8], confirm: [u8], cancel: [u8], flags: u64) -> u64 = "blood_ui_show_alert"
 extern service ui.MacUnsafeHost
 fn ui.MacUnsafeHost.set_external_texture(host: u64, slot: u64, kind: u64, object: u64, flags: u64) -> u64 = "blood_mac_set_external_texture"
+extern service ui.AndroidViewHost
+fn ui.AndroidViewHost.set_wake_delay(host: u64, delay_ns: i64) = "blood_android_set_wake_delay"
+fn ui.AndroidViewHost.set_frame_rate(host: u64, kind: u32, hz_milli: u32) = "blood_android_set_frame_rate"
 fn ui.host_capabilities() -> ui.Capabilities needs { ui.WindowHost }
 fn ui.host_abi_c_header() -> str
 impl std.Eq for ui.engine.LayoutSource
@@ -15452,12 +16405,6 @@ fn ui.engine.HostMemo.find(m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, w
 fn ui.engine.HostMemo.record(mut m: HostMemo, slot: u64, bytes: [u8], font: ui.Font, width: Option<f32>, ink: GlyphMetrics) requires bytes.len <= HOST_MEMO_MAX_BYTES
 fn ui.engine.place_host(d: Decl, vw: f32, vh: f32, sh: ui.Window, mut laid: Laid) needs { ui.WindowHost }
 fn ui.engine.place_frame_host(d: Decl, vw: f32, vh: f32, sh: ui.Window, motion: Tracks, now: u64, mut sizes: SizeInputs, mut laid: Laid,) needs { ui.WindowHost }
-fn ui.Scene.step_host_with<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_deferred<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_with_deferred<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_outline_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
-fn ui.Scene.step_outline<A: App<Msg>, Msg, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText) -> ui.engine.FrameKind
 struct ui.engine.HostText { handle: u64 = 0u64, path_breaks: bool = false, fallback_adv: f32 = 7.8, fontset_rev: u64 = 0u64 }
 fn ui.engine.HostText.headless() -> ui.engine.HostText
 fn ui.Window.host_text(sh: ui.Window) -> ui.engine.HostText
@@ -15488,72 +16435,6 @@ layer ui.engine.NoHostText: HostTextOps
 fn ui.engine.text_line<T: ui.engine.TextSystem>(t: T, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics needs { HostTextOps }
 fn ui.engine.text_wrap<T: ui.engine.TextSystem>(t: T, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics needs { HostTextOps }
 fn ui.engine.text_empty<T: ui.engine.TextSystem>(t: T, font: ui.Font) -> ui.engine.GlyphMetrics needs { HostTextOps }
-enum ui.inbox.darwin.PostStatus { Queued { wake_scheduled: bool, dispatched: bool }, Full, Closed }
-struct ui.inbox.darwin.RejectedCompletion { ticket: ui.inbox.Ticket, outcome: ui.inbox.Outcome, status: ui.inbox.FinishStatus }
-linear struct ui.inbox.darwin.CompletionSender { .. }
-fn ui.inbox.darwin.CompletionSender.clone_sender(s: CompletionSender) -> CompletionSender
-fn ui.inbox.darwin.CompletionSender.post(s: CompletionSender, ticket: ui.inbox.Ticket, outcome: ui.inbox.Outcome,) -> PostStatus needs { objc.MainQueueSys }
-fn ui.inbox.darwin.CompletionSender.is_closed(s: CompletionSender) -> bool
-fn ui.inbox.darwin.CompletionSender.release(move s: CompletionSender)
-linear struct ui.inbox.darwin.DarwinInboxAdapter { .. }
-fn ui.inbox.darwin.DarwinInboxAdapter.new(max_endpoints: u32, max_tickets: u32) -> DarwinInboxAdapter
-fn ui.inbox.darwin.DarwinInboxAdapter.with_wake(max_endpoints: u32, max_tickets: u32, wake_ctx: Option<std.ffi.Ptr<u8>>, wake_fn: Option<std.ffi.CFn<fn(Option<std.ffi.Ptr<u8>>) -> ()>>,) -> DarwinInboxAdapter
-fn ui.inbox.darwin.DarwinInboxAdapter.capacity(a: DarwinInboxAdapter) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.active_count(a: DarwinInboxAdapter) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.pending_count(a: DarwinInboxAdapter) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.staged_count(a: DarwinInboxAdapter) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.wake_pending(a: DarwinInboxAdapter) -> bool
-fn ui.inbox.darwin.DarwinInboxAdapter.endpoint_count(a: DarwinInboxAdapter) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.is_endpoint_open(a: DarwinInboxAdapter, ep: ui.inbox.Endpoint) -> bool
-fn ui.inbox.darwin.DarwinInboxAdapter.open_endpoint(mut a: DarwinInboxAdapter) -> Option<ui.inbox.Endpoint>
-fn ui.inbox.darwin.DarwinInboxAdapter.close_endpoint(mut a: DarwinInboxAdapter, ep: ui.inbox.Endpoint, mut dropped: Vec<ui.inbox.Completed>,) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.reserve(mut a: DarwinInboxAdapter, ep: ui.inbox.Endpoint,) -> Result<ui.inbox.Ticket, ui.inbox.ReserveError>
-fn ui.inbox.darwin.DarwinInboxAdapter.cancel(mut a: DarwinInboxAdapter, ticket: ui.inbox.Ticket) -> bool
-fn ui.inbox.darwin.DarwinInboxAdapter.clone_sender(a: DarwinInboxAdapter) -> CompletionSender
-fn ui.inbox.darwin.DarwinInboxAdapter.post_completion(a: DarwinInboxAdapter, ticket: ui.inbox.Ticket, outcome: ui.inbox.Outcome,) -> PostStatus needs { objc.MainQueueSys }
-fn ui.inbox.darwin.DarwinInboxAdapter.flush_on_main(mut a: DarwinInboxAdapter, mut rejected: Vec<RejectedCompletion>,) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.drain(mut a: DarwinInboxAdapter, mut out: Vec<ui.inbox.Completed>, limit: u32,) -> u32
-fn ui.inbox.darwin.DarwinInboxAdapter.close(move a: DarwinInboxAdapter, mut dropped: Vec<ui.inbox.Completed>, mut rejected: Vec<RejectedCompletion>,)
-const ui.inbox.DEFAULT_MAX_ENDPOINTS: u32 = 64
-const ui.inbox.DEFAULT_MAX_TICKETS: u32 = 1024
-struct ui.inbox.Endpoint { .. }
-struct ui.inbox.Ticket { .. }
-enum ui.inbox.ReserveError { Full, StaleEndpoint }
-enum ui.inbox.Outcome { Ready { tag: u32, payload_id: u64 }, Cancelled, Failed { code: u32 } }
-enum ui.inbox.FinishStatus { Accepted, Stale, Duplicate, Cancelled, Closed }
-struct ui.inbox.Completed { endpoint: Endpoint, ticket: Ticket, outcome: Outcome }
-fn ui.inbox.Endpoint.raw(ep: Endpoint) -> u64
-fn ui.inbox.Ticket.raw(t: Ticket) -> u64
-fn ui.inbox.Ticket.from_raw(raw: u64) -> Ticket
-struct ui.inbox.TicketTable { .. }
-fn ui.inbox.TicketTable.new(max_endpoints: u32, max_tickets: u32) -> TicketTable
-fn ui.inbox.TicketTable.capacity(t: TicketTable) -> u32
-fn ui.inbox.TicketTable.active_count(t: TicketTable) -> u32
-fn ui.inbox.TicketTable.pending_count(t: TicketTable) -> u32
-fn ui.inbox.TicketTable.endpoint_count(t: TicketTable) -> u32
-fn ui.inbox.TicketTable.is_endpoint_open(t: TicketTable, ep: Endpoint) -> bool
-fn ui.inbox.TicketTable.open_endpoint(mut t: TicketTable) -> Option<Endpoint>
-fn ui.inbox.TicketTable.reserve(mut t: TicketTable, ep: Endpoint) -> Result<Ticket, ReserveError>
-fn ui.inbox.TicketTable.cancel(mut t: TicketTable, ticket: Ticket) -> bool
-fn ui.inbox.TicketTable.finish(mut t: TicketTable, ticket: Ticket, outcome: Outcome) -> FinishStatus
-fn ui.inbox.TicketTable.drain(mut t: TicketTable, mut out: Vec<Completed>, limit: u32) -> u32
-fn ui.inbox.TicketTable.close_endpoint(mut t: TicketTable, ep: Endpoint, mut dropped: Vec<Completed>) -> u32
-fn ui.inbox.TicketTable.reset(mut t: TicketTable, max_endpoints: u32, max_tickets: u32)
-service ui.inbox.Inbox
-fn ui.inbox.Inbox.open_endpoint() -> Option<Endpoint>
-fn ui.inbox.Inbox.close_endpoint(ep: Endpoint, mut dropped: Vec<Completed>) -> u32
-fn ui.inbox.Inbox.is_endpoint_open(ep: Endpoint) -> bool
-fn ui.inbox.Inbox.reserve(ep: Endpoint) -> Result<Ticket, ReserveError>
-fn ui.inbox.Inbox.cancel(ticket: Ticket) -> bool
-fn ui.inbox.Inbox.finish(ticket: Ticket, outcome: Outcome) -> FinishStatus
-fn ui.inbox.Inbox.drain(mut out: Vec<Completed>, limit: u32) -> u32
-fn ui.inbox.Inbox.active_count() -> u32
-fn ui.inbox.Inbox.pending_count() -> u32
-service ui.inbox.MemoryInboxCtrl
-fn ui.inbox.MemoryInboxCtrl.reset(max_endpoints: u32, max_tickets: u32)
-fn ui.inbox.MemoryInboxCtrl.capacity() -> u32
-fn ui.inbox.MemoryInboxCtrl.endpoint_count() -> u32
-layer ui.inbox.Inbox.Memory: Inbox, MemoryInboxCtrl
 enum ui.AuditKind { ClipViolation UnscrolledTopFade UnscrolledBottomFade ZeroSizeDraw TextOverflow OffscreenSelection SiblingOverlap NonFiniteDraw DuplicateRef }
 fn ui.AuditKind.slug(k: ui.AuditKind) -> str
 struct ui.AuditWarning { kind: ui.AuditKind, ref_id: str, detail: str, rect: ui.Rect, limit_rect: ui.Rect }
@@ -15592,30 +16473,6 @@ fn ui.lint_contrast_pixels<Msg>(w: ui.Scene<Msg>, pixels: [u8], grid: ui.PixelGr
 fn ui.snapshot_rects<Msg>(w: ui.Scene<Msg>, ids: [ui.Id]) -> Vec<ui.RectSnapshot>
 fn ui.lint_layout_invariance(before: [ui.RectSnapshot], after: [ui.RectSnapshot], tol_pt: f32, mut out: Vec<ui.LayoutFinding>,)
 fn ui.lint_layout<Msg>(w: ui.Scene<Msg>, cfg: ui.LayoutLintConfig) -> Vec<ui.LayoutFinding>
-const ui.HISTO_BUCKETS: u64 = 16u64
-const ui.HISTO_MAX_BUCKET: u64 = 15u64
-const ui.WARM_FRAME_START: u64 = 3u64
-struct ui.Histo { buckets: [u32; 16] = [0u32; 16] }
-fn ui.Histo.empty() -> ui.Histo
-fn ui.Histo.bucket_index(value: u64) -> u64
-fn ui.Histo.bucket_bounds(bucket: u64) -> (u64, u64)
-fn ui.Histo.record(mut h: ui.Histo, value: u64)
-fn ui.Histo.total(h: ui.Histo) -> u64
-fn ui.Histo.is_empty(h: ui.Histo) -> bool
-fn ui.Histo.percentile_upper(h: ui.Histo, permille: u64) -> Option<u64>
-fn ui.Histo.merge(mut dst: ui.Histo, src: ui.Histo)
-fn ui.Histo.reset(mut h: ui.Histo)
-struct ui.Metrics { frames: u64 = 0u64, rebuilds: u64 = 0u64, relayouts: u64 = 0u64, paints: u64 = 0u64, idles: u64 = 0u64, viewport_rebuilds: u64 = 0u64, style_interns: u64 = 0u64, style_probes: u64 = 0u64, style_unique_peak: u64 = 0u64, nodes_last: u64 = 0u64, nodes_peak: u64 = 0u64, heap_allocs: u64 = 0u64, warm_heap_allocs: u64 = 0u64, memo_hits: u64 = 0u64, memo_misses: u64 = 0u64, a11y_nodes_synced: u64 = 0u64, frame_us: ui.Histo = ui.Histo {}, build_us: ui.Histo = ui.Histo {}, layout_us: ui.Histo = ui.Histo {}, paint_us: ui.Histo = ui.Histo {}, intern_us: ui.Histo = ui.Histo {}, a11y_us: ui.Histo = ui.Histo {} }
-fn ui.Metrics.new() -> ui.Metrics
-fn ui.Metrics.active_frames(m: ui.Metrics) -> u64
-fn ui.Metrics.record_frame(mut m: ui.Metrics, kind: ui.engine.FrameKind, frame_us: u64, allocs: u64, nodes: u64, unique_styles: u64,)
-fn ui.Metrics.sample_scene<Msg>(mut m: ui.Metrics, w: ui.Scene<Msg>, kind: ui.engine.FrameKind, frame_us: u64, allocs: u64,)
-fn ui.Metrics.record_phases(mut m: ui.Metrics, build_us: u64, layout_us: u64, paint_us: u64)
-fn ui.Metrics.record_intern(mut m: ui.Metrics, interns: u64, probes: u64, unique_styles: u64, intern_us: u64)
-fn ui.Metrics.record_memo(mut m: ui.Metrics, hits: u64, misses: u64)
-fn ui.Metrics.record_a11y(mut m: ui.Metrics, nodes_synced: u64, a11y_us: u64)
-fn ui.Metrics.merge(mut dst: ui.Metrics, src: ui.Metrics)
-fn ui.Metrics.reset(mut m: ui.Metrics)
 struct ui.OutlineText { advance: f32 = 7.0, line: f32 = 16.0, ascent: f32 = 12.0, cap: f32 = 9.0 }
 struct ui.Breaker { fit: u64, cur: u64 = 0, lines: u64 = 1, widest: u64 = 0 }
 impl ui.engine.TextSystem for ui.OutlineText
@@ -15654,6 +16511,7 @@ fn ui.ios.visible<Msg>(w: ui.Scene<Msg>, mut nodes: Vec<ui.engine.A11yNode>)
 fn ui.ios.Surface.frame<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
 fn ui.ios.Surface.frame_single_line<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64, max_run_dp: f32, max_runs: u64,) needs { ui.WindowHost }
 fn ui.ios.Surface.step_hidden<A: ui.App<Msg>, Msg>(mut s: Surface<Msg>, app: A, handle: u64) needs { ui.WindowHost }
+fn ui.ios.Surface.has_unshown<Msg>(s: Surface<Msg>) -> bool
 fn ui.ios.Surface.show_single_line<Msg>(mut s: Surface<Msg>, handle: u64, max_run_dp: f32, max_runs: u64) needs { ui.WindowHost }
 fn ui.ios.Surface.frame_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
 fn ui.ios.Surface.frame_single_line_with<A, Msg: std.Storable>(mut s: Surface<Msg>, app: A, handle: u64, max_run_dp: f32, max_runs: u64, draw: (A, mut ui.View<Msg>) -> () from { draw },) needs { ui.WindowHost }
@@ -15742,27 +16600,10 @@ fn ui.kit.meter<Msg>(mut v: ui.View<Msg>, key: str, value: f32, warn_at: f32, da
 fn ui.kit.spinner<Msg>(mut v: ui.View<Msg>, key: str, size_pt: f32, color: ui.Color)
 fn ui.kit.radio_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, selected: bool, move msg: Msg, theme: ui.tokens.Theme)
 fn ui.kit.radio_group<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], selected: u64, theme: ui.tokens.Theme, pick: u64 -> Msg)
-struct ui.kit.Brake { from: f32, speed: f32, elapsed: f32, span: f32 }
-struct ui.kit.Wheel { phase: motion.Value, reveal: motion.Value, delay: f32 = 0.0, brake: Option<Brake> = .None }
-struct ui.kit.Odometer { wheels: Vec<Wheel>, target: u64, label: str, duration: f32, spring: motion.Spring }
-fn ui.kit.places(n: u64) -> u64
-fn ui.kit.Odometer.new(value: u64, columns: u64, duration: f32) -> Odometer requires columns > 0 && columns <= 20 && duration >= 0.01 && duration <= 10.0
-fn ui.kit.Odometer.with_spring(value: u64, columns: u64, spring: motion.Spring) -> Odometer requires columns > 0 && columns <= 20 && spring.duration >= 0.01 && spring.duration <= 10.0
-fn ui.kit.digit_at(place: i32) -> i32
-fn ui.kit.direct(from: i32, face: i32, trend: i32) -> i32
-fn ui.kit.brake(m: motion.Value, span: f32) -> Brake
-fn ui.kit.Wheel.roll(mut w: Wheel, digit: i32, direction: i32, omega: f32)
-fn ui.kit.Odometer.set(mut o: Odometer, value: u64, reduced: bool) -> bool
-fn ui.kit.Odometer.finish(mut o: Odometer, span: f32)
-fn ui.kit.Wheel.tick(mut w: Wheel, spring: motion.Spring, dt: f32) -> bool
-fn ui.kit.Odometer.advance(mut o: Odometer, dt: f32) -> bool
-fn ui.kit.Odometer.update(mut o: Odometer, value: u64, dt: f32, reduced: bool) -> bool
-struct ui.kit.Faces { first: u64, second: u64, fraction: f32, reveal: f32 }
-fn ui.kit.Wheel.faces(w: Wheel) -> Faces
 struct ui.kit.NumberType { column: f32, height: f32, size: f32, color: ui.Color, overlay: bool = false }
 fn ui.kit.NumberType.from_theme(theme: ui.tokens.Theme, size: f32) -> NumberType
 fn ui.kit.face<Msg>(mut v: ui.View<Msg>, key: str, digit: u64, offset: f32, f: NumberType)
-fn ui.kit.rolling_number<Msg>(mut v: ui.View<Msg>, key: str, o: Odometer, f: NumberType)
+fn ui.kit.rolling_number<Msg>(mut v: ui.View<Msg>, key: str, o: motion.Odometer, f: NumberType)
 fn ui.kit.segments_of<C: ui.Choice, Msg>(mut v: ui.View<Msg>, key: str, choice: C, width: f32, theme: ui.tokens.Theme, pick: C -> Msg from {},)
 fn ui.kit.select<Msg>(mut v: ui.View<Msg>, key: str, placeholder: str, options: [str], selected: Option<u64>, open: bool, theme: ui.tokens.Theme, move on_toggle: Msg, pick: u64 -> Msg,)
 fn ui.kit.menu<Msg>(mut v: ui.View<Msg>, key: str, labels: [str], theme: ui.tokens.Theme, pick: u64 -> Msg)
@@ -15838,6 +16679,25 @@ fn ui.kit.TooltipState.on_pointer_down(mut s: TooltipState)
 fn ui.kit.TooltipState.reset(mut s: TooltipState)
 fn ui.kit.TooltipState.tick(mut s: TooltipState, dt_ms: u32, config: TooltipConfig) -> bool
 fn ui.kit.tooltip_with<Msg>(mut v: ui.View<Msg>, key: str, visible: bool, text: str, theme: ui.tokens.Theme, config: TooltipConfig,)
+fn ui.View.paint_group<Msg>(v: View<Msg>) -> Option<u32>
+fn ui.View.live_box<Msg>(mut v: View<Msg>, slot: u32) -> bool
+struct ui.LiveBox { fill: Color, rect: Option<Rect> = .None }
+struct ui.MemoGroup { .. }
+fn ui.View.take_memo<Msg>(mut v: View<Msg>, mut other: View<Msg>)
+fn ui.View.trim_memo<Msg>(mut v: View<Msg>, keep_runs: bool)
+fn ui.View.reset_memo<Msg>(mut v: View<Msg>)
+fn ui.View.memo_invalidate<Msg>(mut v: View<Msg>, node: u64)
+fn ui.View.memo_edit<Msg>(mut v: View<Msg>, node: u64)
+fn ui.View.begin_memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64) -> Option<MemoGroup>
+fn ui.View.begin_memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64) -> Option<MemoGroup>
+fn ui.View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64) -> Option<MemoGroup>
+fn ui.View.memo<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: str, deps: D, body: fn(mut ui.View<Msg>, D) -> ())
+fn ui.View.memo2<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, body: fn(mut ui.View<Msg>, A, B) -> (),)
+fn ui.View.memo3<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp, C: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, c: C, body: fn(mut ui.View<Msg>, A, B, C) -> (),)
+fn ui.View.memo_bytes<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: [u8], deps: D, body: fn(mut ui.View<Msg>, D) -> ())
+fn ui.View.memo_prefixed<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, prefix: str, ix: u64, deps: D, body: fn(mut ui.View<Msg>, D) -> (),)
+fn ui.View.end_memo<Msg: std.Clone>(mut v: View<Msg>, move group: MemoGroup)
+fn ui.View.abort_memo<Msg>(mut v: View<Msg>, move group: MemoGroup)
 const ui.MENU_WIRE_VERSION: u8 = 1u8
 const ui.MENU_TAG_ITEM: u8 = 1u8
 const ui.MENU_TAG_LINE: u8 = 2u8
@@ -15878,6 +16738,9 @@ fn ui.Menu.encode_bytes<Msg>(m: ui.Menu<Msg>) -> std.bytes.Bytes
 fn ui.Menu.matches_wire<Msg>(m: ui.Menu<Msg>, prev: [u8], mut scratch: std.bytes.Bytes) -> bool
 enum ui.MenuDecodeError { Empty UnsupportedVersion { pub found: u8 } TooLarge { pub have: u64, pub max: u64 } Truncated { pub at: u64 } UnknownTag { pub tag: u8 } InvalidFlags { pub flags: u8 } ZeroItemId DuplicateItemId { pub id: u32 } InvalidKeyChord LabelTooLong { pub have: u64, pub max: u64 } InvalidUtf8 InvalidLabel { pub at: u64 } TooDeep { pub max: u8 } UnmatchedSubmenuEnd UnclosedSubmenu { pub depth: u8 } TooManyNodes { pub max: u64 } }
 fn ui.decode_menu(bytes: [u8]) -> Vec<ui.MenuNode> fails { ui.MenuDecodeError }
+enum ui.MotionPref { Full Reduced Instant }
+enum ui.Prop { X Y Alpha Shared Scroll Width Height Radius Border Red Green Blue FillAlpha OffsetW OffsetH Scale Rotation }
+fn ui.Prop.rest(p: ui.Prop) -> f32
 struct ui.engine.NamedSpring { id: ui.Id, track: ui.motion.Track, before: Option<ui.motion.Track> = .None, seen: u64 = 0 }
 struct ui.engine.SpringScope { len: u64, next: u64, rb_len: u64 }
 struct ui.engine.SpringRollback { idx: u64, track: ui.motion.Track, before: Option<ui.motion.Track>, seen: u64 }
@@ -15974,6 +16837,10 @@ fn ui.motion.Track.sample(t: Track, now_ns: u64) -> motion.Pose
 fn ui.motion.Track.is_active(t: Track, now_ns: u64) -> bool
 fn ui.motion.Track.target(t: Track) -> f32
 fn ui.motion.Track.end_ns(t: Track) -> u64
+fn ui.Scene.absorb_fling<Msg>(mut w: Scene<Msg>, x: f32, y: f32, vy_px_s: f32, pre_fling: bool) -> bool
+struct ui.PaintText { at: ui.Rect, color: ui.Color, font: ui.Font, pin_x: ui.Pin = .Start, pin_y: ui.Pin = .Start, scale: f32 = 1.0, trim_cap: bool = false, shift_x: f32 = 0.0, shift_y: f32 = 0.0, fade_y: f32 = 0.0 }
+fn ui.View.paint_text<Msg>(mut v: ui.View<Msg>, text: str, mark: ui.PaintText) -> bool
+fn ui.Scene.reserve_paint_text<Msg>(mut w: ui.Scene<Msg>, count: u64)
 struct ui.render_plan.PassId { index: u32 }
 enum ui.render_plan.Pass { Color Atlas Depth { samples: u32 } Scene { depth: PassId, samples: u32 } Resolve { scene: PassId } Backdrop { color: PassId } Glass { color: PassId, backdrop: PassId } Glyphs { color: PassId, atlas: PassId } External { color: PassId, texture: gpu.ResourceId } Composite { color: PassId, source: PassId } Present { color: PassId } }
 struct ui.render_plan.RenderPlan { device_gen: u64, passes: Vec<Pass> }
@@ -15999,17 +16866,82 @@ fn ui.render_plan.check_present_shape(passes: [Pass], n: u64) fails { PlanError 
 fn ui.render_plan.scenes_on(passes: [Pass], depth: u64) -> u64
 fn ui.render_plan.resolves_on(passes: [Pass], scene: u64) -> u64
 fn ui.render_plan.check_pairing(passes: [Pass], n: u64) fails { PlanError }
-enum ui.engine.Action { Scope, Press, Field, Scroll, Shortcut }
+fn ui.reserve_view<Msg>(mut v: View<Msg>, cap: u64)
+fn ui.Scene.reserve<Msg>(mut w: ui.Scene<Msg>, new_cap: u64)
+fn ui.Scene.trim<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.ensure_capacity<Msg>(mut w: ui.Scene<Msg>, need: u64)
+fn ui.ensure_membership_capacity(mut authority: ui.authority.ControlRegistry, mut members: ui.engine.Membership, cur: u64, need: u64)
+struct ui.Rev<T> { .. }
+fn ui.Rev.new<T: std.Clone + std.Storable>(move value: T) -> ui.Rev<T>
+fn ui.Rev.stamp<T>(r: ui.Rev<T>) -> u64
+fn ui.Rev.get<T>(r: ui.Rev<T>) -> view T from { r }
+fn ui.Rev.get_cloned<T: std.Clone + std.Storable>(r: ui.Rev<T>) -> T
+fn ui.Rev.edit<T, R: ?Discard>(mut r: ui.Rev<T>, f: (mut T) -> R from { f } fails E) -> R fails E
+fn ui.Rev.set<T>(mut r: ui.Rev<T>, move value: T)
+fn ui.Rev.replace<T>(mut r: ui.Rev<T>, move value: T) -> T
+fn ui.Rev.set_if_changed<T: std.Eq>(mut r: ui.Rev<T>, move value: T) -> bool
+fn ui.Rev.into_inner<T>(move r: ui.Rev<T>) -> T
+impl<T: std.Clone + std.Storable> std.Hash for ui.Rev<T>
+impl<T: std.Default + std.Clone + std.Storable> std.Default for ui.Rev<T>
+fn ui.stamp_mix(a: u64, b: u64) -> u64
+trait ui.Stamp
+fn ui.Stamp.stamp(v: Self) -> u64
+impl<T: std.Clone + std.Storable> ui.Stamp for ui.Rev<T>
+impl ui.Stamp for ()
+impl ui.Stamp for bool
+impl ui.Stamp for u8
+impl ui.Stamp for u16
+impl ui.Stamp for u32
+impl ui.Stamp for u64
+impl ui.Stamp for i8
+impl ui.Stamp for i16
+impl ui.Stamp for i32
+impl ui.Stamp for i64
+impl ui.Stamp for f32
+impl ui.Stamp for f64
+impl ui.Stamp for [u8]
+impl ui.Stamp for str
+impl<T: ui.Stamp> ui.Stamp for Option<T>
+impl<A: ui.Stamp, B: ui.Stamp> ui.Stamp for (A, B)
+impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp> ui.Stamp for (A, B, C)
+impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp, D: ui.Stamp> ui.Stamp for (A, B, C, D)
+impl ui.Stamp for ui.Id
+impl ui.Stamp for ui.Color
+impl ui.Stamp for ui.Size
+impl ui.Stamp for ui.Rect
+impl ui.Stamp for ui.Insets
+impl ui.Stamp for ui.Sizing
+impl ui.Stamp for ui.Align
+impl ui.Stamp for ui.Justify
+impl ui.Stamp for ui.TextAlign
+impl ui.Stamp for ui.MotionPref
+impl ui.Stamp for ui.tokens.Theme
+impl ui.Stamp for ui.Font
+impl ui.Stamp for ui.Theme
+struct ui.rev.Inner<T> { .. }
+fn ui.rev.Inner.new<T: std.Clone + std.Storable>(move value: T) -> ui.rev.Inner<T>
+fn ui.rev.Inner.stamp<T>(r: ui.rev.Inner<T>) -> u64
+fn ui.rev.Inner.get<T>(r: ui.rev.Inner<T>) -> view T from { r }
+fn ui.rev.Inner.edit<T, R: ?Discard>(mut r: ui.rev.Inner<T>, f: (mut T) -> R from { f } fails E) -> R fails E
+fn ui.rev.Inner.set<T>(mut r: ui.rev.Inner<T>, move value: T)
+fn ui.rev.Inner.replace<T>(mut r: ui.rev.Inner<T>, move value: T) -> T
+fn ui.rev.Inner.set_if_changed<T: std.Eq>(mut r: ui.rev.Inner<T>, move value: T) -> bool
+fn ui.rev.Inner.into_inner<T>(move r: ui.rev.Inner<T>) -> T
+enum ui.engine.Action { Scope, Press, Field, Scroll, Shortcut, Secondary }
 fn ui.engine.Action.to_u32(a: Action) -> u32
-struct ui.engine.Managed { owner: ui.authority.Owner, action: Action, editor: Option<EditorTarget>, disabled: bool, blocked: bool = false, draggable: bool = false, input_handler: bool = false, parent: Option<ui.authority.Owner> = .None }
-struct ui.engine.Membership { live: Vec<Managed>, shortcuts: Vec<ui.authority.Owner>, flags: Vec<u8>, mark: Vec<u32>, live_at: Vec<u32>, cold_ix: Vec<u32>, cold: Vec<MountCold>, cold_targets: Vec<ui.authority.Target>, cold_editors: Vec<EditorTarget>, ids: Vec<ui.Id> = [], index: IdIndex, has_key_dups: bool = false }
+struct ui.engine.Managed { owner: ui.authority.Owner, action: Action, editor: Option<EditorTarget>, disabled: bool, blocked: bool = false, draggable: bool = false, parent: Option<ui.authority.Owner> = .None, .. }
+struct ui.engine.Membership { live: Vec<Managed>, shortcuts: Vec<ui.authority.Owner>, flags: Vec<u8>, mark: Vec<u32>, live_at: Vec<u32>, cold_ix: Vec<u32>, cold: Vec<MountCold>, cold_targets: Vec<ui.authority.Target>, cold_editors: Vec<EditorTarget>, ids: Vec<ui.Id> = [], index: IdIndex, has_key_dups: bool = false, has_right_click: bool = false }
 fn ui.engine.Membership.new(cap: u64) -> Membership
+fn ui.engine.is_secondary_only_node(d: Decl, i: u64) -> bool
 fn ui.engine.role_tag(d: Decl, i: u64) -> Action
 fn ui.engine.is_member_draggable(m: Membership, owner: ui.authority.Owner) -> bool
 fn ui.engine.drag_grip_live(a: ui.authority.ControlRegistry, m: Membership, dg: DragGrip) -> bool
 fn ui.engine.is_member_input_handler(m: Membership, owner: ui.authority.Owner) -> bool
+fn ui.engine.member_wants_input(m: Membership, owner: ui.authority.Owner, mask: ui.InputMask) -> bool
+fn ui.engine.member_has_right_click(m: Membership, owner: ui.authority.Owner) -> bool
 fn ui.engine.in_subtree(m: Membership, child: ui.authority.Owner, root: ui.authority.Owner) -> bool
 fn ui.engine.input_owner_live(a: ui.authority.ControlRegistry, m: Membership, tgt: InputTarget) -> bool
+fn ui.engine.input_owner_wants(a: ui.authority.ControlRegistry, m: Membership, tgt: InputTarget, mask: ui.InputMask,) -> bool
 fn ui.engine.input_grip_live(a: ui.authority.ControlRegistry, m: Membership, ig: InputGrip) -> bool
 fn ui.engine.mark_paths(mut m: Membership, d: Decl, fields: [FieldBinding])
 fn ui.engine.retire_local(mut a: ui.authority.ControlRegistry, window: u64, owner: ui.authority.Owner)
@@ -16019,14 +16951,14 @@ fn ui.engine.Membership.projected(m: Membership, hit: Hit) -> Option<ui.authorit
 fn ui.engine.prune_shortcuts(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64, d: Decl) -> bool
 fn ui.engine.first_key_slot(keys: [KeyBind], i: u64, id: ui.Id) -> Option<u64>
 fn ui.engine.sync_keys(mut m: Membership, mut a: ui.authority.ControlRegistry, window: u64, d: Decl, check_dups: bool)
+enum ui.engine.AuthorityChange { Enable { id: ui.Id, enabled: bool } Revoke { id: ui.Id } Retire { id: ui.Id } }
 fn ui.engine.authorize<Msg>(mut w: ui.Scene<Msg>, change: ui.engine.AuthorityChange) -> bool
 fn ui.engine.focus_occluded(d: Decl, s: Shown, id: ui.Id) -> bool
 fn ui.engine.node_occluded_by(d: Decl, s: Shown, i: u64, backdrops: [u32]) -> bool
+struct ui.engine.ModalRange { start: u64, end: u64, depth: u32 }
+fn ui.engine.active_modal_range(d: Decl, shown: Shown) -> ModalRange
 fn ui.engine.clear_focus_state(mut eph: Ephemera)
 fn ui.engine.release_occluded_focus(d: Decl, s: Shown, mut eph: Ephemera) -> bool
-fn ui.Scene.release_unmounted<Msg>(mut w: Scene<Msg>) -> bool
-fn ui.Scene.release_occluded<Msg>(mut w: Scene<Msg>) -> bool
-fn ui.Scene.release_stale<Msg>(mut w: Scene<Msg>)
 fn ui.engine.Membership.apply_blocks(m: Membership, mut d: Decl)
 const ui.engine.PREEDIT_RESERVE: u64 = 512u64
 const ui.engine.SCROLL_RESERVE: u64 = 64u64
@@ -16034,7 +16966,7 @@ struct ui.engine.Caret { field: ui.Id, at: u32 }
 struct ui.engine.DeclaredSelection { owner: ui.authority.Owner, text_rev: u64, anchor: u64, caret: u64 }
 struct ui.engine.Selection { field: ui.Id, anchor: u32, head: u32 }
 struct ui.engine.Preedit { field: ui.Id, len: u32, cursor_start: u32, cursor_end: u32, doc_rev: u64 = 0, start: u64 = 0, end: u64 = 0 }
-struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {} }
+struct ui.engine.ScrollAt { id: ui.Id, y: ui.engine.Sprung, touched: u64 = 0u64, stretch: ui.engine.StretchPair = ui.engine.StretchPair {}, stretch_x: ui.engine.StretchPair = ui.engine.StretchPair {}, wheel: Option<motion.WheelEase> = .None, wheel_last_ns: u64 = 0u64, wheel_most: f32 = 0.0, list_residual: bool = false }
 struct ui.engine.DragGrip { owner: ui.authority.Owner, window: u64, epoch: u64, rect: ui.Rect, start_x: f32, start_y: f32 }
 enum ui.engine.Pointer { Away Hovers Touches { serial: u64 } }
 const ui.engine.INPUT_CLICK_WINDOW_NS: u64 = 400_000_000u64
@@ -16048,7 +16980,7 @@ const ui.engine.SCALE_XY_CAP: u64 = 16u64
 struct ui.engine.ScaleXy { id: ui.Id = ui.Id { bits: 0u64 }, sx: f32 = 1.0, sy: f32 = 1.0, anchor_x: f32 = 0.5, anchor_y: f32 = 0.5, child_sx: f32 = 1.0, child_sy: f32 = 1.0, child_anchor_x: f32 = 0.5, child_anchor_y: f32 = 0.0 }
 const ui.engine.STRETCH_OUTSET_CAP: u64 = 4u64
 struct ui.engine.StretchOutset { id: ui.Id = ui.Id { bits: 0u64 }, top: f32 = 0.0, bottom: f32 = 0.0 }
-struct ui.engine.Ephemera { hover: ui.Id, press: ui.Id, grip: Option<ui.authority.Pick> = .None, grip_serial: u64 = 0, held_field_tap: Option<ui.authority.Pick> = .None, drag: Option<ui.engine.DragGrip> = .None, input_grip: Option<ui.engine.InputGrip> = .None, input_hover: Option<ui.engine.InputTarget> = .None, input_ancestors: Vec<ui.engine.InputTarget> = [], input_focused: Option<ui.engine.InputTarget> = .None, input_focused_rect: ui.Rect = ui.Rect.zero(), input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}, focus: ui.Id, focus_owner: Option<ui.authority.Owner> = .None, pointer_focus: bool = false, voice: ui.Id, pointer_x: f32, pointer_y: f32, pointer: ui.engine.Pointer = .Away, caret: Option<ui.engine.Caret>, selection: Option<ui.engine.Selection>, declared_selection: Option<ui.engine.DeclaredSelection> = .None, deferred_selection: Option<ui.engine.DeclaredSelection> = .None, preedit: Option<ui.engine.Preedit>, preedit_bytes: Vec<u8>, preedit_document: Option<ui.authority.Owner> = .None, cancel_ime: bool = false, scroll: Vec<ui.engine.ScrollAt>, scroll_cap: u64, scroll_clock: u64, pixel_scale: f32 = 1.0, .. }
+struct ui.engine.Ephemera { hover: ui.Id, press: ui.Id, grip: Option<ui.authority.Pick> = .None, grip_serial: u64 = 0, held_field_tap: Option<ui.authority.Pick> = .None, drag: Option<ui.engine.DragGrip> = .None, input_grip: Option<ui.engine.InputGrip> = .None, input_hover: Option<ui.engine.InputTarget> = .None, input_ancestors: Vec<ui.engine.InputTarget> = [], input_focused: Option<ui.engine.InputTarget> = .None, input_focused_rect: ui.Rect = ui.Rect.zero(), input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}, focus: ui.Id, focus_owner: Option<ui.authority.Owner> = .None, pointer_focus: bool = false, voice: ui.Id, pointer_x: f32, pointer_y: f32, pointer: ui.engine.Pointer = .Away, caret: Option<ui.engine.Caret>, selection: Option<ui.engine.Selection>, declared_selection: Option<ui.engine.DeclaredSelection> = .None, deferred_selection: Option<ui.engine.DeclaredSelection> = .None, preedit: Option<ui.engine.Preedit>, preedit_bytes: Vec<u8>, preedit_document: Option<ui.authority.Owner> = .None, cancel_ime: bool = false, scroll: Vec<ui.engine.ScrollAt>, scroll_cap: u64, scroll_clock: u64, pixel_scale: f32 = 1.0, wheel_kind: motion.WheelDeltaKind = motion.WheelDeltaKind.Idle, .. }
 fn ui.engine.Ephemera.with_capacity(cap: u64) -> ui.engine.Ephemera
 fn ui.engine.Ephemera.new() -> ui.engine.Ephemera
 fn ui.engine.Ephemera.follow_pointer(mut e: ui.engine.Ephemera, ev: ui.Input, serial: u64) -> bool
@@ -16074,8 +17006,14 @@ fn ui.engine.Ephemera.preedit_text(e: ui.engine.Ephemera) -> [u8]
 fn ui.engine.Ephemera.scroll_of(e: ui.engine.Ephemera, id: ui.Id) -> f32
 fn ui.engine.Ephemera.scroll_at(e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> motion.Pose
 fn ui.engine.Ephemera.scroll_busy(e: ui.engine.Ephemera, t_ns: u64) -> bool
+fn ui.engine.Ephemera.set_list_scroll(mut e: ui.engine.Ephemera, id: ui.Id, y: f32, t_ns: u64) -> bool
 fn ui.engine.Ephemera.scroll_by(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
+fn ui.engine.Ephemera.scroll_wheel_notch(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, t_ns: u64) -> bool
+fn ui.engine.Ephemera.cancel_wheel_ease(mut e: ui.engine.Ephemera, id: ui.Id, t_ns: u64) -> bool
+fn ui.engine.Ephemera.finish_wheel_eases(mut e: ui.engine.Ephemera, t_ns: u64) -> bool
+fn ui.engine.Ephemera.advance_wheel_eases(mut e: ui.engine.Ephemera, t_ns: u64, land: bool) -> bool
 fn ui.engine.Ephemera.pan(mut e: ui.engine.Ephemera, id: ui.Id, dy: f32, most: f32, view: f32, t_ns: u64, spring: Option<motion.Spring>) -> bool
+fn ui.engine.Ephemera.clear_list_scrolls(mut e: ui.engine.Ephemera, decl: ui.engine.Decl, t_ns: u64) -> bool
 fn ui.engine.Ephemera.fit_scrolls(mut e: ui.engine.Ephemera, decl: ui.engine.Decl, laid: ui.engine.Laid, t_ns: u64) -> bool
 fn ui.engine.Ephemera.scale_xy_at(e: ui.engine.Ephemera, id: ui.Id) -> Option<ui.engine.ScaleXy>
 fn ui.engine.Ephemera.clear_scale_xy(mut e: ui.engine.Ephemera, id: ui.Id) -> bool
@@ -16123,7 +17061,6 @@ fn ui.engine.Ephemera.stretch_x_finish(mut e: ui.engine.Ephemera, id: ui.Id, t_n
 fn ui.engine.Ephemera.stretch_release_all(mut e: ui.engine.Ephemera, t_ns: u64) -> bool
 fn ui.engine.Ephemera.stretch_finish_all(mut e: ui.engine.Ephemera, t_ns: u64) -> bool
 fn ui.engine.Ephemera.advance_stretches(mut e: ui.engine.Ephemera, t_ns: u64) -> bool
-fn ui.Scene.absorb_fling<Msg>(mut w: Scene<Msg>, x: f32, y: f32, vy_px_s: f32, pre_fling: bool) -> bool
 fn ui.engine.empty_clip() -> ui.Rect
 fn ui.engine.is_no_clip(r: ui.Rect) -> bool
 fn ui.engine.finite_rect(r: ui.Rect) -> bool
@@ -16134,6 +17071,7 @@ fn ui.engine.inner_clip_box(style: ui.Style, rect: ui.Rect) -> (ui.Rect, [f32; 4
 fn ui.engine.commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemera, prev: ui.engine.Shown, mut motion: ui.engine.Tracks, kind: ui.engine.FrameKind, t_ns: u64, mut shown: ui.engine.Shown)
 fn ui.engine.paint_live(decl: ui.engine.Decl, t_ns: u64, mut shown: ui.engine.Shown)
 fn ui.engine.has_any_disabled(decl: ui.engine.Decl) -> bool
+fn ui.engine.has_any_right_click(decl: ui.engine.Decl) -> bool
 fn ui.engine.is_container(k: ui.engine.Kind) -> bool
 fn ui.engine.project(decl: ui.engine.Decl, shown: ui.engine.Shown, paint: bool, mut out: ui.engine.Projected)
 enum ui.engine.Projection { Paint, Input, Accessibility }
@@ -16148,13 +17086,16 @@ fn ui.engine.focus_is_visible(decl: Decl, eph: Ephemera) -> bool
 fn ui.engine.sync_focus_shown(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui.engine.Shown)
 fn ui.engine.sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: ui.engine.Shown)
 fn ui.engine.refresh_hover_sidecars(decl: ui.engine.Decl, now_ns: u64, mut shown: ui.engine.Shown)
-struct ui.engine.ActionSlot { key: u64, msg: u32 }
+enum ui.engine.ActionSlot.Kind { Primary, Secondary }
+enum ui.engine.SecondaryHit { Input { pick: ui.authority.Pick rect: ui.Rect index: u64 self_right_click: Option<ui.authority.Pick> } Action { pick: ui.authority.Pick } }
+struct ui.engine.ActionSlot { key: u64, msg: u32, kind: ActionSlot.Kind = .Primary }
 struct ui.engine.Shortcut { binding: KeyBind, target: Option<ui.authority.Target> }
 struct ui.engine.Bindings<Msg> { msgs: Vec<Msg>, actions: Vec<ActionSlot>, keys: Vec<Shortcut> }
 fn ui.engine.Bindings.reserve<Msg>(cap: u64) -> Vec<Bindings<Msg>>
+fn ui.engine.block_has_right_click<Msg>(b: Bindings<Msg>, key: u64) -> bool
 fn ui.engine.capture_messages<Msg>(mut b: Bindings<Msg>, mut v: ui.View<Msg>, a: ui.authority.ControlRegistry, check_dups: bool)
 fn ui.Scene.bind_messages<Msg>(mut w: Scene<Msg>)
-struct ui.engine.ScrollRange { key: u64, height: f32, most: f32, overscroll: ui.Overscroll = ui.Overscroll.None }
+struct ui.engine.ScrollRange { key: u64, height: f32, most: f32, overscroll: ui.Overscroll = ui.Overscroll.None, reader_hidden: bool = false }
 struct ui.engine.DisplayedRect { key: u64, rect: ui.Rect }
 struct ui.engine.FocusedInputRoute { target: ui.authority.Target, rect: ui.Rect }
 struct ui.engine.EditorTarget { field: ui.Id, document: ui.authority.Owner, target: ui.authority.Target }
@@ -16170,7 +17111,7 @@ fn ui.engine.push_field(mut r: Routing, target: ui.authority.Target, decl: Decl,
 fn ui.engine.add_region(mut r: Routing, overlay: bool, area: ui.authority.Region)
 fn ui.engine.push_region(mut r: Routing, h: Hit, m: Membership, decl: Decl, laid: Laid, shown: Shown, fields: [FieldBinding], stops: [ui.authority.GlyphStop], mut slide: u64)
 fn ui.engine.Routing.prepare(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership, d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop]) -> bool
-fn ui.engine.Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership, d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop], pick_hover: bool, px: f32, py: f32, vw: f32, vh: f32, focus: ui.Id, use_m_index: bool) -> Option<ui.authority.Pick>
+fn ui.engine.Routing.prepare_at(mut r: Routing, mut latch: ui.authority.DisplayedLatch, m: Membership, d: Decl, laid: Laid, shown: Shown, hits: [Hit], fields: [FieldBinding], stops: [ui.authority.GlyphStop], pick_hover: bool, px: f32, py: f32, focus: ui.Id, use_m_index: bool) -> Option<ui.authority.Pick>
 fn ui.engine.Routing.submit(mut r: Routing, mut latch: ui.authority.DisplayedLatch, receipt: ui.authority.Submission) -> bool
 fn ui.engine.Routing.confirm(mut r: Routing, mut latch: ui.authority.DisplayedLatch, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool
 fn ui.engine.Routing.clear_provisional_focus(mut r: Routing)
@@ -16180,7 +17121,9 @@ fn ui.Scene.prepared_stamp<Msg>(w: Scene<Msg>) -> Option<ui.authority.Stamp>
 fn ui.Scene.submit_present<Msg>(mut w: Scene<Msg>, receipt: ui.authority.Submission) -> bool
 fn ui.Scene.confirm_present<Msg>(mut w: Scene<Msg>, receipt: ui.authority.Submission, result: ui.authority.Presentation) -> bool
 fn ui.Scene.control<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.Pick>
+fn ui.Scene.scroll_range_of<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.engine.ScrollRange>
 fn ui.Scene.pointer_routes_len<Msg>(w: Scene<Msg>) -> u64
+fn ui.engine.pick_primary_below(table: ui.authority.RouteTable, lane: ui.authority.Lane, x: f32, y: f32, before: u64) -> Option<(ui.authority.Pick, u64)>
 fn ui.Scene.refresh_pending_input_leave<Msg>(mut w: Scene<Msg>)
 fn ui.Scene.capture_hover_path<Msg>(mut w: Scene<Msg>, x: f32, y: f32)
 fn ui.Scene.pick<Msg>(w: Scene<Msg>, lane: ui.authority.Lane, x: f32, y: f32) -> Option<ui.authority.Pick>
@@ -16196,9 +17139,17 @@ fn ui.Scene.input_rect_for<Msg>(w: Scene<Msg>, key: u64) -> Option<ui.Rect>
 fn ui.Scene.displayed_input_rect_for<Msg>(w: Scene<Msg>, key: u64) -> Option<ui.Rect>
 fn ui.Scene.refresh_input_focused_rect<Msg>(mut w: Scene<Msg>, allow_shown: bool)
 fn ui.Scene.has_input_handlers<Msg>(w: Scene<Msg>) -> bool
-fn ui.Scene.pick_input_below<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64) -> Option<(ui.authority.Pick, ui.Rect, u64)>
+fn ui.Scene.pick_input_below<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64, mask: ui.InputMask,) -> Option<(ui.authority.Pick, ui.Rect, u64)>
+fn ui.Scene.input_target_reachable_for_down<Msg>(w: Scene<Msg>, target: ui.engine.InputTarget, button: ui.Button, x: f32, y: f32) -> bool
+fn ui.Scene.pick_right_button_below<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64) -> Option<ui.engine.SecondaryHit>
 fn ui.Scene.scroll_range<Msg>(w: Scene<Msg>, x: f32, y: f32) -> Option<ui.engine.ScrollRange>
 fn ui.Scene.scroll_range_below<Msg>(w: Scene<Msg>, x: f32, y: f32, before: u64) -> Option<(ui.engine.ScrollRange, u64)>
+const ui.CHECKED: u8 = 1u8
+const ui.EXPANDED: u8 = 2u8
+const ui.SELECTED: u8 = 4u8
+const ui.DISABLED: u8 = 8u8
+const ui.SELECTABLE: u8 = 16u8
+const ui.READ_ONLY: u8 = 32u8
 struct ui.Session<Msg> { scene: ui.Scene<Msg>, window: u64, dirty: bool = true }
 fn ui.Session.open<Msg>(cap: u64, w: f32, h: f32) -> ui.Session<Msg>
 fn ui.Session.open_in<Msg>(window: u64, cap: u64, w: f32, h: f32) -> ui.Session<Msg>
@@ -16218,6 +17169,8 @@ fn ui.Session.abort_cmds<Msg>(mut s: ui.Session<Msg>, floor: u64)
 enum ui.Wakeup { Idle At { pub deadline_ns: u64 } Now }
 fn ui.Wakeup.join(a: ui.Wakeup, b: ui.Wakeup) -> ui.Wakeup
 fn ui.Wakeup.wait_ms(w: ui.Wakeup, now_ns: u64, idle_ms: u64) -> u64
+enum ui.FrameRate { Auto Low Normal High Fixed { pub hz: f32 } }
+fn ui.FrameRate.join(a: ui.FrameRate, b: ui.FrameRate) -> ui.FrameRate
 const ui.engine.UNITS_PER_PT: f32 = 64.0
 fn ui.engine.require_fenwick(ok: bool) requires ok
 fn ui.engine.units(pt: f32) -> i64
@@ -16266,17 +17219,17 @@ fn ui.engine.field_text_span(decl: ui.engine.Decl, field: ui.Id) -> Option<(u32,
 fn ui.engine.current_field<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<FieldBinding>
 fn ui.engine.current_span<Msg>(w: ui.Scene<Msg>, field: ui.Id) -> Option<(u32, u32)>
 fn ui.engine.focused_single_field<Msg>(w: ui.Scene<Msg>) -> Option<FieldBinding>
-fn ui.engine.input_selection<Msg>(w: ui.Scene<Msg>, field: ui.Id, f: FieldBinding) -> ui.FieldSelection
-fn ui.engine.sync_field_eph<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, sel: ui.FieldSelection) -> bool
+fn ui.engine.input_selection<Msg>(w: ui.Scene<Msg>, field: ui.Id, f: FieldBinding) -> ui.doc.Selection
+fn ui.engine.sync_field_eph<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, sel: ui.doc.Selection) -> bool
 fn ui.engine.field_owner<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> ui.authority.Owner
-fn ui.engine.clamp_field_selection<Msg>(w: ui.Scene<Msg>, field: ui.Id, sel: ui.FieldSelection) -> ui.FieldSelection
+fn ui.engine.clamp_field_selection<Msg>(w: ui.Scene<Msg>, field: ui.Id, sel: ui.doc.Selection) -> ui.doc.Selection
 fn ui.engine.ack_declared_selection<Msg>(mut w: ui.Scene<Msg>, owner: ui.authority.Owner, f: FieldBinding)
 fn ui.engine.field_busy_local<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool
 fn ui.engine.flush_deferred_selection<Msg>(mut w: ui.Scene<Msg>) -> bool
 fn ui.engine.reconcile_field_selection<Msg>(mut w: ui.Scene<Msg>) -> bool
 struct ui.engine.PendingField { field: ui.Id, change: ui.FieldChange, owner_before: ui.authority.Owner, prev_decl: Option<DeclaredSelection> }
 struct ui.engine.CommitPrep { pending: Option<PendingField>, had: bool }
-fn ui.engine.field_change_at<Msg>(w: ui.Scene<Msg>, field: ui.Id, operation: ui.FieldOperation, move text: str, sel: ui.FieldSelection, rev: u64) -> PendingField
+fn ui.engine.field_change_at<Msg>(w: ui.Scene<Msg>, field: ui.Id, operation: ui.FieldOperation, move text: str, sel: ui.doc.Selection, rev: u64) -> PendingField
 fn ui.engine.mirror_direct_field_selection<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, owner_before: ui.authority.Owner)
 fn ui.engine.finish_field_change<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, operation: ui.FieldOperation, owner_before: ui.authority.Owner, prev_decl: Option<DeclaredSelection>)
 fn ui.engine.field_change<Msg>(mut w: ui.Scene<Msg>, field: ui.Id, operation: ui.FieldOperation, move text: str) -> Option<PendingField>
@@ -16297,8 +17250,8 @@ fn ui.engine.field_preedit<Msg>(mut w: ui.Scene<Msg>, text: str, cursor_start: u
 fn ui.engine.field_commit<Msg>(mut w: ui.Scene<Msg>, text: str, composed: bool) -> CommitPrep
 fn ui.engine.place_field_focus<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) -> bool
 fn ui.engine.field_slide_info(shown: ui.engine.Shown, row: u64, mut cursor: u64) -> (f32, f32)
-fn ui.engine.prior_field_sel<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.FieldSelection>
-fn ui.engine.place_field_hit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, x: f32, keep: Option<ui.FieldSelection>) -> bool
+fn ui.engine.prior_field_sel<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.doc.Selection>
+fn ui.engine.place_field_hit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, x: f32, keep: Option<ui.doc.Selection>) -> bool
 fn ui.engine.active_sel_bounds(eph: ui.engine.Ephemera, field: ui.Id, avail: u32) -> Option<(u32, u32)>
 fn ui.engine.step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bool, shift: bool) -> ui.engine.FrameKind
 fn ui.engine.collapse_field_selection<Msg>(mut w: ui.Scene<Msg>) -> ui.engine.FrameKind
@@ -16342,59 +17295,35 @@ struct ui.engine.MemoStart { nodes: u64 = 0, bytes: u64 = 0, msgs: u64 = 0, trac
 struct ui.engine.Recording { slot: u64, start: MemoStart }
 struct ui.engine.MemoBook<Msg> { entries: Vec<MemoEntry<Msg>>, buckets: Vec<u32> = [], draw: u64 = 1, active: u64 = 0, recording: Option<Recording> = .None, stack: Vec<OpenMemo> = [], runs: Vec<MemoRun> = [], spans: Vec<LayoutSpan> = [], entries_cap: u64 = 0u64, buckets_cap: u64 = 0u64, runs_cap: u64 = 0u64, serial: u64 = 0 }
 struct ui.engine.OpenMemo { serial: u64, parent: u32, read_before: bool, read_hover_before: bool = false, read_measure_before: bool = false, miss_measure_before: bool = false }
-struct ui.MemoGroup { .. }
 fn ui.engine.require_memo_pair(ok: bool) requires ok
 fn ui.engine.memo_parent<Msg>(v: ui.View<Msg>) -> u32
-fn ui.engine.memo_parent_overlay(d: Decl, parent: u32) -> bool
 fn ui.engine.memo_start<Msg>(v: ui.View<Msg>, start_ord: u32) -> MemoStart
 fn ui.engine.memo_insert(mut buckets: Vec<u32>, hash: u64, slot: u32)
 fn ui.engine.memo_reindex<Msg>(mut m: MemoBook<Msg>)
 fn ui.engine.release_memos<Msg>(mut m: MemoBook<Msg>)
 fn ui.engine.MemoBook.trim<Msg>(mut m: MemoBook<Msg>, keep_runs: bool)
 fn ui.engine.MemoBook.advance<Msg>(mut m: MemoBook<Msg>)
-fn ui.engine.MemoBook.find_bytes<Msg>(m: MemoBook<Msg>, hash: u64, scope: ui.Id, key: [u8]) -> Option<u64>
-fn ui.engine.MemoBook.find<Msg>(m: MemoBook<Msg>, hash: u64, scope: ui.Id, key: str) -> Option<u64>
 fn ui.engine.MemoBook.claim<Msg>(mut m: MemoBook<Msg>, scope: ui.Id, key: str) -> u64
 fn ui.engine.MemoBook.claim_bytes<Msg>(mut m: MemoBook<Msg>, scope: ui.Id, key: [u8]) -> u64
-fn ui.engine.MemoBook.find_prefixed<Msg>(m: MemoBook<Msg>, hash: u64, scope: ui.Id, prefix: str, ix: u64) -> Option<u64>
 fn ui.engine.MemoBook.claim_prefixed<Msg>(mut m: MemoBook<Msg>, scope: ui.Id, prefix: str, ix: u64) -> u64
-fn ui.View.take_memo<Msg>(mut v: View<Msg>, mut other: View<Msg>)
-fn ui.View.trim_memo<Msg>(mut v: View<Msg>, keep_runs: bool)
-fn ui.View.reset_memo<Msg>(mut v: View<Msg>)
-fn ui.View.memo_invalidate<Msg>(mut v: View<Msg>, node: u64)
-fn ui.View.memo_edit<Msg>(mut v: View<Msg>, node: u64)
 fn ui.engine.append_tail<T: std.Copy>(src: Vec<T>, from: u64, mut dst: Vec<T>)
 fn ui.engine.shifted_index(i: u32, from: u64, base: u64) -> u32
 fn ui.engine.append_extras(src: Decl, a: MemoStart, msgs: u64, mut dst: Decl)
 fn ui.engine.memo_closed<Msg>(v: ui.View<Msg>, a: MemoStart) -> bool
 fn ui.engine.capture_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, src: Decl, msgs: Vec<Msg>, start: MemoStart)
 fn ui.engine.replay_memo<Msg: std.Clone>(mut entry: MemoEntry<Msg>, parent: u32, mut dst: Decl, mut msgs: Vec<Msg>)
-fn ui.View.begin_memo<Msg: std.Clone>(mut v: View<Msg>, key: str, stamp: u64) -> Option<MemoGroup>
-fn ui.View.begin_memo_bytes<Msg: std.Clone>(mut v: View<Msg>, key: [u8], stamp: u64) -> Option<MemoGroup>
-fn ui.View.begin_memo_prefixed<Msg: std.Clone>(mut v: View<Msg>, prefix: str, ix: u64, stamp: u64) -> Option<MemoGroup>
-fn ui.View.memo<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: str, deps: D, body: fn(mut ui.View<Msg>, D) -> ())
-fn ui.View.memo2<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, body: fn(mut ui.View<Msg>, A, B) -> (),)
-fn ui.View.memo3<Msg: std.Clone + std.Storable, A: ui.Stamp, B: ui.Stamp, C: ui.Stamp>(mut v: View<Msg>, key: str, a: A, b: B, c: C, body: fn(mut ui.View<Msg>, A, B, C) -> (),)
-fn ui.View.memo_bytes<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, key: [u8], deps: D, body: fn(mut ui.View<Msg>, D) -> ())
-fn ui.View.memo_prefixed<Msg: std.Clone + std.Storable, D: ui.Stamp>(mut v: View<Msg>, prefix: str, ix: u64, deps: D, body: fn(mut ui.View<Msg>, D) -> (),)
-fn ui.View.end_memo<Msg: std.Clone>(mut v: View<Msg>, move group: MemoGroup)
-fn ui.View.abort_memo<Msg>(mut v: View<Msg>, move group: MemoGroup)
 struct ui.engine.MemoLayout { source: Option<ui.engine.HostText> = .None, outline: Option<ui.OutlineText> = .None, nat: Vec<ui.Size> = [], target: Vec<ui.Rect> = [], base: Vec<f32> = [], line: Vec<f32> = [], cap: Vec<f32> = [], line_h: Vec<f32> = [], lines: u64 = 0, wraps: u64 = 0, exact_x: bool = false, exact_y: bool = false, max_abs_x: f32 = 0.0, max_abs_y: f32 = 0.0, saves: u64 = 0u64, shifts: u64 = 0u64 }
 struct ui.engine.MemoRun { slot: u64, first: u64, end: u64 }
 struct ui.engine.LayoutSpan { first: u64, end: u64, slot: Option<u64> = .None, line_at: u64 = 0 }
 fn ui.engine.saves_layout(d: Decl) -> bool
 fn ui.engine.MemoBook.note_run<Msg>(mut m: MemoBook<Msg>, slot: u64, first: u64, end: u64)
 fn ui.engine.save_column<T: std.Copy>(src: Vec<T>, run: MemoRun, mut dst: Vec<T>)
-fn ui.engine.remember_layout(mut saved: MemoLayout, host: ui.engine.HostText, d: Decl, run: MemoRun, l: Laid)
 fn ui.engine.restore_layout(saved: MemoLayout, d: Decl, run: MemoRun, mut l: Laid)
 fn ui.engine.measure_span<T: TextSystem>(d: Decl, span: LayoutSpan, text: T, mut l: Laid) needs { HostTextOps }
 fn ui.engine.place_spans<Msg, T: TextSystem>(mut m: MemoBook<Msg>, d: Decl, vw: f32, vh: f32, text: T, mut l: Laid) needs { HostTextOps }
 fn ui.engine.solve_regions_if_ready<Msg, T: TextSystem>(mut m: MemoBook<Msg>, d: Decl, vw: f32, vh: f32, text: T, mut l: Laid) -> bool
 fn ui.View.place_regions_with<Msg, T: ui.engine.TextSystem>(mut v: View<Msg>, text: T, mut l: ui.engine.Laid) -> bool needs { ui.engine.HostTextOps }
 fn ui.View.place_regions<Msg, T: ui.engine.TextSystem>(mut v: View<Msg>, text: T, mut l: ui.engine.Laid) -> bool
-enum ui.MotionPref { Full Reduced Instant }
-enum ui.Prop { X Y Alpha Shared Scroll Width Height Radius Border Red Green Blue FillAlpha OffsetW OffsetH Scale Rotation }
-fn ui.Prop.rest(p: ui.Prop) -> f32
 fn ui.engine.eps_of(p: ui.Prop) -> f32
 const ui.engine.NS_PER_S: f32 = 1000000000.0
 const ui.engine.TRACKS_PER_NODE: u64 = 17u64
@@ -16448,62 +17377,233 @@ fn ui.engine.Clean.ok(c: ui.engine.Clean) -> bool
 fn ui.engine.MotionTrace.assert_clean(tr: ui.engine.MotionTrace, target: f32, eps: f32) -> ui.engine.Clean
 fn ui.engine.MotionTrace.assert_bouncy(tr: ui.engine.MotionTrace, target: f32, eps: f32) -> ui.engine.Clean
 fn ui.engine.MotionTrace.late_frames(tr: ui.engine.MotionTrace, target: f32, eps: f32, settle_ns: u64) -> u64
-struct ui.rev.Inner<T> { .. }
-fn ui.rev.Inner.new<T: std.Clone + std.Storable>(move value: T) -> ui.rev.Inner<T>
-fn ui.rev.Inner.stamp<T>(r: ui.rev.Inner<T>) -> u64
-fn ui.rev.Inner.get<T>(r: ui.rev.Inner<T>) -> view T from { r }
-fn ui.rev.Inner.edit<T, R: ?Discard>(mut r: ui.rev.Inner<T>, f: (mut T) -> R from { f } fails E) -> R fails E
-fn ui.rev.Inner.set<T>(mut r: ui.rev.Inner<T>, move value: T)
-fn ui.rev.Inner.replace<T>(mut r: ui.rev.Inner<T>, move value: T) -> T
-fn ui.rev.Inner.set_if_changed<T: std.Eq>(mut r: ui.rev.Inner<T>, move value: T) -> bool
-fn ui.rev.Inner.into_inner<T>(move r: ui.rev.Inner<T>) -> T
-struct ui.Rev<T> { .. }
-fn ui.Rev.new<T: std.Clone + std.Storable>(move value: T) -> ui.Rev<T>
-fn ui.Rev.stamp<T>(r: ui.Rev<T>) -> u64
-fn ui.Rev.get<T>(r: ui.Rev<T>) -> view T from { r }
-fn ui.Rev.get_cloned<T: std.Clone + std.Storable>(r: ui.Rev<T>) -> T
-fn ui.Rev.edit<T, R: ?Discard>(mut r: ui.Rev<T>, f: (mut T) -> R from { f } fails E) -> R fails E
-fn ui.Rev.set<T>(mut r: ui.Rev<T>, move value: T)
-fn ui.Rev.replace<T>(mut r: ui.Rev<T>, move value: T) -> T
-fn ui.Rev.set_if_changed<T: std.Eq>(mut r: ui.Rev<T>, move value: T) -> bool
-fn ui.Rev.into_inner<T>(move r: ui.Rev<T>) -> T
-impl<T: std.Clone + std.Storable> std.Hash for ui.Rev<T>
-impl<T: std.Default + std.Clone + std.Storable> std.Default for ui.Rev<T>
-fn ui.stamp_mix(a: u64, b: u64) -> u64
-trait ui.Stamp
-fn ui.Stamp.stamp(v: Self) -> u64
-impl<T: std.Clone + std.Storable> ui.Stamp for ui.Rev<T>
-impl ui.Stamp for ()
-impl ui.Stamp for bool
-impl ui.Stamp for u8
-impl ui.Stamp for u16
-impl ui.Stamp for u32
-impl ui.Stamp for u64
-impl ui.Stamp for i8
-impl ui.Stamp for i16
-impl ui.Stamp for i32
-impl ui.Stamp for i64
-impl ui.Stamp for f32
-impl ui.Stamp for f64
-impl ui.Stamp for [u8]
-impl ui.Stamp for str
-impl<T: ui.Stamp> ui.Stamp for Option<T>
-impl<A: ui.Stamp, B: ui.Stamp> ui.Stamp for (A, B)
-impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp> ui.Stamp for (A, B, C)
-impl<A: ui.Stamp, B: ui.Stamp, C: ui.Stamp, D: ui.Stamp> ui.Stamp for (A, B, C, D)
-impl ui.Stamp for ui.Id
-impl ui.Stamp for ui.Color
-impl ui.Stamp for ui.Size
-impl ui.Stamp for ui.Rect
-impl ui.Stamp for ui.Insets
-impl ui.Stamp for ui.Sizing
-impl ui.Stamp for ui.Align
-impl ui.Stamp for ui.Justify
-impl ui.Stamp for ui.TextAlign
-impl ui.Stamp for ui.MotionPref
-impl ui.Stamp for ui.tokens.Theme
-impl ui.Stamp for ui.Font
-impl ui.Stamp for ui.Theme
+enum ui.engine.Kind { Row { align: ui.Align } Col { align: ui.Align } Stack Grid { at: u32, cols: u32 } Scroll List { at: u32 } Text Button Spacer Icon Surface { slot: u32 } }
+struct ui.engine.IconAt { node: u32, spec: ui.IconSpec }
+enum ui.engine.Phase { Build Layout Paint Present }
+enum ui.engine.Cause { Open Msg Viewport Motion }
+enum ui.engine.FrameKind { Idle Paint Relayout Rebuild { cause: ui.engine.Cause } }
+fn ui.engine.FrameKind.join(a: ui.engine.FrameKind, b: ui.engine.FrameKind) -> ui.engine.FrameKind
+fn ui.engine.FrameKind.push_text(k: ui.engine.FrameKind, mut out: str)
+struct ui.engine.StyleBucket { gen: u32 = 0, slot: u32 = 0 }
+struct ui.engine.StyleIndex { buckets: Vec<StyleBucket>, tail_node: u32 = NO_SLOT, tail_bucket: u64 = 0, .. }
+fn ui.engine.StyleIndex.new(cap: u64) -> StyleIndex
+fn ui.engine.StyleIndex.reset(mut ix: StyleIndex)
+fn ui.engine.StyleIndex.probe(ix: StyleIndex, styles: Vec<ui.Style>, s: ui.Style) -> u64
+fn ui.engine.StyleIndex.reindex(mut ix: StyleIndex, bucket_count: u64, styles: Vec<ui.Style>)
+fn ui.engine.StyleIndex.grow(mut ix: StyleIndex, styles: Vec<ui.Style>)
+fn ui.engine.Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32
+struct ui.engine.GlyphMetrics { w: f32, h: f32, base: f32, cap: f32 = 0.0 }
+trait ui.engine.TextSystem
+fn ui.engine.TextSystem.line(t: Self, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics
+fn ui.engine.TextSystem.wrap(t: Self, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics
+fn ui.engine.TextSystem.empty(t: Self, font: ui.Font) -> ui.engine.GlyphMetrics
+struct ui.engine.Decl { id: Vec<ui.Id>, kind: Vec<ui.engine.Kind>, w: Vec<ui.Sizing>, h: Vec<ui.Sizing>, gap: Vec<f32>, parent: Vec<u32>, end: Vec<u32>, style: Vec<u32>, justify: Vec<ui.Justify>, min_w: Vec<f32>, max_w: Vec<f32>, min_h: Vec<f32>, max_h: Vec<f32>, snap: Vec<bool>, pad: Vec<ui.Insets>, msg: Vec<Option<u32>>, text_at: Vec<u32>, text_len: Vec<u32>, font: Vec<ui.Font>, bytes: Vec<u8>, tracks: Vec<ui.GridTrack>, lists: Vec<ui.ListAt>, shares: Vec<ui.engine.Share>, marks: Vec<ui.engine.Mark>, slides: Vec<ui.engine.TextSlide>, live_boxes: Vec<ui.engine.LiveAt> = [], paints: Vec<ui.engine.PaintAt> = [], paint_texts: Vec<ui.engine.PaintTextAt> = [], styles: Vec<ui.Style>, palette_gen: u64 = 0u64, canvases: Vec<ui.canvas.Rec>, strokes: Vec<ui.engine.StrokeInst>, canvas_clip: Vec<ui.Rect>, drift: Vec<ui.canvas.Drift>, images: Vec<ui.engine.ImageAt>, icons: Vec<ui.engine.IconAt>, surfaces: Vec<ui.engine.SurfaceAt> = [], tris: Vec<ui.engine.TriAt> = [], keys: Vec<ui.engine.KeyBind>, has_routes: bool = false, has_overlay: bool = false, focus_fade_scale: f32 = 1.0, sprung: Vec<u32>, owner_gen: Vec<u64>, .. }
+struct ui.engine.ImageAt { node: u32, image: ui.ImageId }
+struct ui.engine.Share { node: u32, tag: ui.Id }
+fn ui.engine.sub_cap(cap: u64, floor: u64, scaled: u64) -> u64
+fn ui.engine.Decl.new(cap: u64) -> ui.engine.Decl
+fn ui.engine.Decl.style_of(d: ui.engine.Decl, i: u64) -> ui.Style
+fn ui.engine.Decl.push_style_of(d: ui.engine.Decl, i: u64, mut dst: Vec<ui.Style>)
+fn ui.engine.Decl.clips_children(d: ui.engine.Decl, i: u64) -> bool
+fn ui.engine.Decl.overscroll(d: ui.engine.Decl, i: u64) -> ui.Overscroll
+fn ui.engine.Decl.scroll_fade_top(d: ui.engine.Decl, i: u64) -> u8
+fn ui.engine.Decl.snaps_children(d: ui.engine.Decl, i: u64) -> bool
+fn ui.engine.Decl.pad_of(d: ui.engine.Decl, i: u64) -> ui.Insets
+fn ui.engine.Decl.is_overlay(d: ui.engine.Decl, i: u64) -> bool
+fn ui.engine.Decl.len(d: ui.engine.Decl) -> u64
+fn ui.engine.Decl.drifting(d: ui.engine.Decl) -> bool
+fn ui.engine.Decl.clear(mut d: ui.engine.Decl)
+struct ui.engine.Laid { nat: Vec<ui.Size>, target: Vec<ui.Rect>, base: Vec<f32>, line: Vec<f32>, probes: Vec<u8>, track_w: Vec<f32>, .. }
+fn ui.engine.Laid.new(cap: u64) -> ui.engine.Laid
+fn ui.engine.Laid.is_cell_medium(l: ui.engine.Laid) -> bool
+fn ui.engine.Laid.most_probes(l: ui.engine.Laid) -> u8
+fn ui.engine.Laid.all_probes(l: ui.engine.Laid) -> u64
+const ui.engine.HOVER: u8 = 1u8
+const ui.engine.PRESS: u8 = 2u8
+const ui.engine.FOCUS: u8 = 4u8
+const ui.engine.FADE_TEXT_FIELD: u8 = 1u8
+const ui.engine.FADE_TEXT_MULTILINE: u8 = 2u8
+const ui.engine.FADE_TEXT_BACKDROP: u8 = 4u8
+fn ui.engine.is_ghostable_kind(k: ui.engine.Kind) -> bool
+struct ui.engine.FadeText { node: u32 = ui.NO_NODE, byte_off: u32 = 0u32, byte_len: u32 = 0u32, font: ui.Font = ui.Font {}, flags: u8 = 0u8, backdrop_luma: f32 = 0.0, slide_dx: f32 = 0.0, slide_dy: f32 = 0.0, slide_fade_y: f32 = 0.0, min_w: f32 = 0.0, top_inset: f32 = 0.0 }
+struct ui.engine.FadeIcon { node: u32 = ui.NO_NODE, byte_off: u32 = 0u32, byte_len: u32 = 0u32, spec: ui.IconSpec = ui.IconSpec {} }
+struct ui.engine.CardSlot { from: u64 = 0u64, to: u64 = 0u64, key: u64 = 0u64, group_alpha: f32 = 1.0, stretch_x: f32 = 0.0, stretch_y: f32 = 0.0, stretch_fade_top: f32 = 0.0, stretch_overlay: bool = false, stretch_rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip_radii: [f32; 4] = [0.0, 0.0, 0.0, 0.0] }
+fn ui.engine.CardSlot.is_stretch(c: ui.engine.CardSlot) -> bool
+struct ui.engine.Shown { rotation_supported: bool = false, snap_scaled_text_origin: bool = false, focus_state_layer: bool = false, focus_layer_alpha: f32 = 1.0, focus_fade_anchor: u32 = ui.NO_NODE, focus_fade_alpha: f32 = 0.0, rotation_from: u64 = std.u64.MAX, rotation_end: u64 = 0u64, group_alpha: f32 = 1.0, stretch_x: f32 = 0.0, stretch_y: f32 = 0.0, stretch_fade_top: f32 = 0.0, stretch_overlay: bool = false, stretch_rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip_radii: [f32; 4] = [0.0, 0.0, 0.0, 0.0], id: Vec<ui.Id>, kind: Vec<ui.engine.Kind>, laid: Vec<ui.Rect>, presented: Vec<ui.Rect>, scales: Vec<f32>, clip: Vec<ui.Rect>, clip_radii: Vec<[f32; 4]> = [], alpha: Vec<f32>, state: Vec<u8>, style: Vec<ui.Style>, tags: Vec<ui.engine.Share>, clips: Vec<ui.Rect>, clip_slot_radii: Vec<[f32; 4]> = [], live: Vec<ui.engine.StrokeInst>, lives: Vec<ui.canvas.Rec>, surfaces: Vec<ui.engine.SurfacePlacement> = [], tris: Vec<ui.engine.TriInst> = [], tri_nodes: Vec<u32> = [], field_slides: Vec<ui.engine.TextSlide> = [], field_paints: Vec<ui.engine.PaintAt> = [], field_text: Vec<u8> = [], field_preedit_node: u32 = ui.NO_NODE, ime_cursor: ui.ImeCursor = ui.ImeCursor.inactive(), fade_texts: Vec<ui.engine.FadeText> = [], fade_icons: Vec<ui.engine.FadeIcon> = [], fade_bytes: Vec<u8> = [], ghost_payload: Vec<u32> = [], ghost_texts_from: u32 = 0u32, ghost_icons_from: u32 = 0u32, ghost_bytes_from: u32 = 0u32, fade_texts_cap: u64 = 0u64, fade_icons_cap: u64 = 0u64, fade_bytes_cap: u64 = 0u64, ghost_payload_cap: u64 = 0u64, exiting_from: u32, fade_exit_count: u64 = 0u64, focus_anchor: u32 = ui.NO_NODE, focus_visible: bool = false, has_hover_effects: bool = false, cancel_ime: bool = false, moving: bool = false, scrolling: bool = false, bounds_settled: bool = false, ghost_cap: u64, .. }
+fn ui.engine.Shown.new(cap: u64) -> ui.engine.Shown
+fn ui.engine.Shown.cards(s: ui.engine.Shown) -> [ui.engine.CardSlot] from { s }
+fn ui.engine.Shown.group_alpha_at(s: ui.engine.Shown, i: u64) -> f32
+fn ui.engine.Shown.clear(mut s: ui.engine.Shown)
+fn ui.engine.Shown.push_fade_bytes(mut s: ui.engine.Shown, src: [u8], at: u64, len: u64) -> Option<u32>
+fn ui.engine.Shown.live_row_len(s: ui.engine.Shown) -> u64
+fn ui.engine.Shown.clip_radii_at(s: ui.engine.Shown, i: u64) -> [f32; 4]
+fn ui.engine.Shown.exit_transition_at(s: ui.engine.Shown, i: u64) -> ui.Transition
+fn ui.engine.Shown.clip_slot_radii_at(s: ui.engine.Shown, i: u64) -> [f32; 4]
+fn ui.engine.Shown.push_rounded_clip(mut s: ui.engine.Shown, clip: ui.Rect, radii: [f32; 4]) -> u32
+fn ui.engine.Shown.push_clip(mut s: ui.engine.Shown, clip: ui.Rect) -> u32
+fn ui.engine.Shown.find(s: ui.engine.Shown, id: ui.Id) -> Option<u64>
+struct ui.engine.Hit { id: ui.Id, node: u32, at: ui.Rect, kind: ui.engine.Kind, overlay: bool = false, blocks: bool = false, clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, clip_radii: ui.CornerRadii = ui.CornerRadii {} }
+struct ui.engine.Quad { at: ui.Rect, clip: ui.Rect, state: u8, alpha: f32 }
+struct ui.engine.Run { at: ui.Rect, clip: ui.Rect, text_at: u32, text_len: u32, alpha: f32 }
+struct ui.engine.Projected { hits: Vec<ui.engine.Hit>, quads: Vec<ui.engine.Quad>, runs: Vec<ui.engine.Run> }
+fn ui.engine.Projected.new(cap: u64) -> ui.engine.Projected
+struct ui.engine.Frame<Msg> { v: ui.View<Msg>, laid: ui.engine.Laid, sizes: SizeInputs, shown: ui.engine.Shown, prev: ui.engine.Shown, out: ui.engine.Projected, ran: Vec<ui.engine.Phase> }
+fn ui.engine.Frame.swap_shown<Msg>(mut s: ui.engine.Frame<Msg>)
+fn ui.engine.Frame.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.engine.Frame<Msg>
+fn ui.engine.Shown.scale_at(s: ui.engine.Shown, i: u64) -> f32
+fn ui.engine.Shown.scale_y_at(s: ui.engine.Shown, i: u64) -> f32
+trait ui.App<Msg>
+fn ui.App.draw(s: Self, mut v: ui.View<Msg>)
+fn ui.App.on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) from {}
+trait ui.engine.Backend
+fn ui.engine.Backend.present(mut sh: Self, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind)
+fn ui.engine.Backend.access(mut sh: Self, a: ui.engine.Access)
+fn ui.engine.Backend.fullscreen(mut sh: Self)
+fn ui.engine.Backend.projects_paint() -> bool
+enum ui.KeyIn { Tab Enter Escape Backspace Space Insert Delete Home End PageUp PageDown Left Right Up Down F { n: u8 } Char { ch: u32 } Hotkey { id: u32 } }
+struct ui.Mods { cmd: bool = false, shift: bool = false, opt: bool = false, ctrl: bool = false }
+struct ui.engine.KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none() }
+enum ui.ScrollPhase { None MayBegin Began Changed Stationary Ended Cancelled }
+enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: f32 } Wheel { x: f32 y: f32 dy: f32 dx: f32 = 0.0 phase: ui.ScrollPhase = ui.ScrollPhase.None momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None precise: bool = false notch: bool = false page: bool = false } Pan { x: f32, y: f32, dy: f32 } Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} } Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 } Commit { text: str, composed: bool = false } Cancel Focus { id: ui.Id } Activate { id: ui.Id } Voice { id: ui.Id } Resize { width: f32, height: f32 } Tick { now_ns: u64 } }
+struct ui.engine.Later<Msg> { due_ns: u64, msg: Msg }
+const ui.engine.LATER_RESERVE: u64 = 32
+enum ui.HostClip { Local, Deferred, Wrote, Read, Rejected }
+struct ui.Scene<Msg> { slab: ui.engine.Frame<Msg>, eph: ui.engine.Ephemera, motion: ui.engine.Tracks, a11y: ui.engine.Access, authority: ui.authority.ControlRegistry, latch: ui.authority.DisplayedLatch, auto_confirm: bool = true, image_boundary: u64 = 0, routing: ui.engine.Routing, members: ui.engine.Membership, bindings: Vec<ui.engine.Bindings<Msg>>, draft: View<Msg>, staged: bool = false, pending: ui.engine.FrameKind, later: Vec<ui.engine.Later<Msg>>, now_ns: u64, shown_ns: u64, frames: u64, quit: bool, key_handled: bool = false, escape_keeps_pointer_focus: bool = false, platform_editor_drawn: ui.Id = ui.Id.none(), fullscreen: bool, clipboard: str, clipboard_dirty: bool = false, host_clip: HostClip = .Local, surfaces_dirty: bool = false, scroll_moved: bool = false, pending_focus: Option<ui.authority.Target> = .None, live_routes_hash: u64 = 0, sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {}, hover_fast_hits: u64 = 0u64, last_probe_nodes: u64 = 0u64, input_stashed: Option<ui.Input> = .None, input_pending_msg: Vec<Msg> = [], input_pending_grip: Option<ui.engine.InputGrip> = .None, input_down_passed: Vec<ui.engine.InputTarget> = [], input_pending_leave: Option<ui.engine.InputTarget> = .None, .. }
+fn ui.Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg>
+fn ui.Scene.open_in<Msg>(window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg>
+fn ui.Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref)
+fn ui.Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32)
+fn ui.Scene.set_display_hz<Msg>(mut w: ui.Scene<Msg>, current_hz: f32, peak_hz: f32)
+fn ui.Scene.display_hz<Msg>(w: ui.Scene<Msg>) -> f32
+fn ui.Scene.peak_display_hz<Msg>(w: ui.Scene<Msg>) -> f32
+fn ui.Scene.set_frame_rate<Msg>(mut w: ui.Scene<Msg>, rate: ui.FrameRate)
+fn ui.Scene.frame_rate<Msg>(w: ui.Scene<Msg>) -> ui.FrameRate
+fn ui.Scene.clock<Msg>(w: ui.Scene<Msg>) -> ui.motion.Clock
+fn ui.Scene.pause_motion<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.resume_motion<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.toggle_motion<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32)
+fn ui.Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64
+fn ui.Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64>
+fn ui.Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.Scene.invalidate<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.note_trim<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.intern_style<Msg>(mut w: ui.Scene<Msg>, s: ui.Style) -> ui.StyleId
+fn ui.Scene.lookup_style<Msg>(w: ui.Scene<Msg>, id: ui.StyleId) -> ui.Style
+fn ui.Scene.rect_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect>
+fn ui.Scene.scroll_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> f32
+fn ui.Scene.shift_list<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, dy: f32) -> bool
+fn ui.Scene.vp<Msg>(w: ui.Scene<Msg>) -> ui.Size
+fn ui.Scene.node_count<Msg>(w: ui.Scene<Msg>) -> u64
+fn ui.Scene.hovered<Msg>(w: ui.Scene<Msg>) -> ui.Id
+fn ui.Scene.focused<Msg>(w: ui.Scene<Msg>) -> ui.Id
+fn ui.Scene.pressed<Msg>(w: ui.Scene<Msg>) -> ui.Id
+fn ui.Scene.needs_routes_step<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.target_live_admitted(a: ui.authority.ControlRegistry, t: ui.authority.Target) -> bool
+fn ui.clear_pending_focus<Msg>(mut w: Scene<Msg>)
+fn ui.clear_hover_only_paint<Msg>(mut w: ui.Scene<Msg>)
+fn ui.activate_confirmed_focus<Msg>(mut w: Scene<Msg>, target: ui.authority.Target) -> bool
+fn ui.Scene.a11y_count<Msg>(w: ui.Scene<Msg>) -> u64
+fn ui.Scene.focus_visible<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.springing<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.swap_draw_target<Msg>(mut w: Scene<Msg>)
+fn ui.Scene.close<Msg>(mut w: Scene<Msg>)
+fn ui.purge_retired_simple_fields<Msg>(mut w: Scene<Msg>)
+fn ui.step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind)
+fn ui.begin_draft<Msg>(mut w: Scene<Msg>)
+fn ui.Scene.clear_probe_backup<Msg>(mut w: Scene<Msg>)
+fn ui.begin_request<Msg>(mut w: Scene<Msg>, move req: ui.engine.FieldRequest)
+fn ui.begin_drag_request<Msg>(mut w: Scene<Msg>, req: ui.engine.DragRequest)
+fn ui.finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64)
+fn ui.begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent)
+fn ui.finish_input_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, u8)
+fn ui.retry_unpruned_probe<Msg>(mut w: Scene<Msg>) -> bool
+fn ui.Scene.is_dragging<Msg>(w: Scene<Msg>) -> bool
+fn ui.Scene.has_pointer_capture<Msg>(w: Scene<Msg>) -> bool
+fn ui.pointer_hover_id<Msg>(w: Scene<Msg>, id: ui.Id) -> ui.Id
+fn ui.pick_hover_id<Msg>(w: Scene<Msg>, x: f32, y: f32) -> ui.Id
+fn ui.Scene.drag_id<Msg>(w: Scene<Msg>) -> ui.Id
+fn ui.finish_refresh_live<Msg>(mut w: Scene<Msg>)
+struct ui.StepCtx { kind: ui.engine.FrameKind = ui.engine.FrameKind.Idle, flags: u8 = 0u8 }
+const ui.STEP_FLAG_NEED_DRAW: u8 = 4u8
+fn ui.step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> StepCtx
+fn ui.step_finish<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, mut shell: S, text: T, ctx: StepCtx,) -> ui.engine.FrameKind
+fn ui.step_abort_draw<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind)
+fn ui.Scene.step_with<A, Msg: std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
+fn ui.Scene.step<A: ui.App<Msg>, Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T) -> ui.engine.FrameKind
+fn ui.engine.step_finish_host<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S, text: HostText, ctx: ui.StepCtx,) -> FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_text<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_text_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_text_measured_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
+fn ui.Scene.step_host_text_measured<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
+fn ui.paint_if(moved: bool) -> ui.engine.FrameKind
+fn ui.scene_reads_hover<Msg>(w: ui.Scene<Msg>) -> bool
+fn ui.Scene.note_hover_changed<Msg>(mut w: ui.Scene<Msg>)
+fn ui.sync_pending_input_leave_uncaptured<Msg>(mut w: ui.Scene<Msg>, published: bool)
+fn ui.Scene.sync_pending_input_leave<Msg>(mut w: ui.Scene<Msg>)
+fn ui.Scene.note_measure_stale<Msg>(mut w: ui.Scene<Msg>)
+fn ui.dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg>
+fn ui.start_refresh_draft<Msg>(mut w: ui.Scene<Msg>)
+fn ui.dispatch_enqueue<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>)
+fn ui.dispatch_next_pump<Msg>(mut w: ui.Scene<Msg>, floor: u64) -> ui.engine.Pump<Msg>
+fn ui.pop_next_send<Msg>(mut w: ui.Scene<Msg>, floor: u64) -> Option<Msg>
+fn ui.pop_input_pending<Msg>(mut w: ui.Scene<Msg>) -> Option<Msg>
+enum ui.engine.Pump<Msg> { Done Draw On { msg: Msg } }
+enum ui.engine.EditDraft<Msg> { Ignored Consumed Reply { msg: Msg } }
+struct ui.engine.InputMeta { button: ui.Button = ui.Button.Left, mods: ui.Mods = ui.Mods {}, time_ns: u64 = 0u64, text_scalar: u32 = 0u32, repeat: bool = false, from_text: bool = false }
+struct ui.engine.InputDriver { phase: InputPhase = .Done, floor: u64 = 0u64, need: ui.engine.FrameKind = ui.engine.FrameKind.Idle, edit_field: ui.Id = ui.Id.none(), edit_op: ui.FieldOperation = ui.FieldOperation.Type, edit_owner: ui.authority.Owner = ui.authority.Owner { key: 0u64, gen: 0u64 }, edit_prev: Option<DeclaredSelection> = .None, tick_now: u64 = 0u64, tick_idx: u64 = 0u64, tick_rem: u64 = 0u64, next_drag: Option<DragGrip> = .None, flags: u8 = 0u8, probe_role: ProbeRole = .None, next_leave: Option<InputTarget> = .None, check_ancestors: Option<(f32, f32)> = .None, next_ancestor: u64 = 0, ancestor_change: Option<(InputTarget, bool)> = .None, pending_extra: PendingHostKey = .None, prev_input_focused: Option<InputTarget> = .None, prev_input_focused_rect: ui.Rect = ui.Rect.zero(), hover_undo: HoverUndo = .None, promoted_ancestor: Option<InputTarget> = .None, input_serial: u64 = 0u64, input_meta: InputMeta = InputMeta {}, input_flags: u8 = 0u8, focus_sync_steps: u8 = 0u8 }
+fn ui.engine.InputDriver.idle() -> InputDriver
+fn ui.engine.InputDriver.edited(d: InputDriver) -> bool
+fn ui.engine.InputDriver.for_dispatch(floor: u64) -> InputDriver
+fn ui.engine.InputDriver.is_refresh_draw(d: InputDriver) -> bool
+fn ui.engine.InputDriver.preserves_edit(d: InputDriver) -> bool
+fn ui.engine.InputDriver.after_on<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
+fn ui.engine.InputDriver.abort<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>)
+fn ui.engine.apply_input_plan<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, move plan: ui.InputPlan<Msg>) -> Pump<Msg>
+fn ui.engine.route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input) -> Pump<Msg>
+fn ui.engine.InputDriver.begin_pick<Msg: std.Clone>(mut w: ui.Scene<Msg>, p: ui.authority.Pick) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.begin_edit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, change: ui.FieldChange) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.begin_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.begin_key_up<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods, time_ns: u64,) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.begin_mods<Msg>(mut w: ui.Scene<Msg>, mods: ui.Mods, time_ns: u64) -> (InputDriver, Pump<Msg>)
+fn ui.engine.InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
+fn ui.pump_input_app<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, mut drv: ui.engine.InputDriver, move first: ui.engine.Pump<Msg>,)
+fn ui.dispatch_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, msg, on },)
+fn ui.dispatch<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, msg: Msg)
+fn ui.focus_button(mut eph: ui.engine.Ephemera, id: ui.Id) -> bool
+fn ui.take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick, kind: ui.engine.ActionSlot.Kind,) -> Option<Msg>
+fn ui.Scene.dispatch_pick_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.dispatch_pick<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick)
+fn ui.begin_edit_field<Msg>(mut w: Scene<Msg>, id: ui.Id, change: ui.FieldChange) -> bool
+fn ui.begin_edit_refresh<Msg>(mut w: Scene<Msg>)
+fn ui.finish_edit_field_draft<Msg>(mut w: Scene<Msg>) -> ui.engine.EditDraft<Msg>
+fn ui.Scene.edit_field_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool
+fn ui.Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange) -> bool
+fn ui.tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id
+fn ui.bound_owned_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
+fn ui.bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
+enum ui.InputAction<Msg> { Done Send { msg: Msg } UpSend { msg: Msg, released: bool } Edit { pending: ui.engine.PendingField } Commit { pending: ui.engine.PendingField, had: bool } Drag { key: u64, event: ui.DragEvent, next: Option<ui.engine.DragGrip> = .None } Tick { now_ns: u64, rem: u64 } Refresh { event: ui.Input } }
+fn ui.finite_drag_pt(x: f32, y: f32, fb_x: f32, fb_y: f32, dg: ui.engine.DragGrip) -> (f32, f32)
+enum ui.InputPlan<Msg> { Skip Ready { need: ui.engine.FrameKind, action: InputAction<Msg> } }
+fn ui.Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64)
+fn ui.on_pan<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKind
+fn ui.pop_due_timer<Msg>(mut w: ui.Scene<Msg>, now_ns: u64, mut i: u64, mut rem: u64) -> Option<Msg>
+fn ui.input_tick_need<Msg>(w: ui.Scene<Msg>) -> ui.engine.FrameKind
+fn ui.input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> InputPlan<Msg>
+fn ui.input_finish_up<Msg>(mut w: Scene<Msg>, released: bool) -> ui.engine.FrameKind
+fn ui.input_finish<Msg>(mut w: Scene<Msg>, need: ui.engine.FrameKind)
+fn ui.Scene.input_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.input<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input)
+fn ui.Scene.input_serial<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64)
+fn ui.Scene.input_serial_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
+fn ui.Scene.step_host_with<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_deferred<A: App<Msg>, Msg>(mut w: Scene<Msg>, app: A, mut sh: ui.Window) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_host_with_deferred<A, Msg: std.Storable>(mut w: Scene<Msg>, app: A, mut sh: ui.Window, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind needs { ui.WindowHost }
+fn ui.Scene.step_outline_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
+fn ui.Scene.step_outline<A: App<Msg>, Msg, S: ui.engine.Backend>(mut w: Scene<Msg>, app: A, mut shell: S, text: ui.OutlineText) -> ui.engine.FrameKind
 enum ui.Sizing { Fixed { pt: f32 } Fill Hug }
 fn ui.Sizing.fixed(pt: f32) -> ui.Sizing
 fn ui.Sizing.fill() -> ui.Sizing
@@ -16514,16 +17614,9 @@ enum ui.GridTrack { Fixed { pt: f32 } Fr { n: f32 } Auto }
 fn ui.GridTrack.fixed(pt: f32) -> ui.GridTrack
 fn ui.GridTrack.fr(n: f32) -> ui.GridTrack
 fn ui.GridTrack.auto() -> ui.GridTrack
-enum ui.engine.Kind { Row { align: ui.Align } Col { align: ui.Align } Stack Grid { at: u32, cols: u32 } Scroll List { at: u32 } Text Button Spacer Icon Surface { slot: u32 } }
 enum ui.IconKind { Symbol File Emoji Prewarm }
 enum ui.IconTint { StyleInk Color { color: ui.Color } Native { alpha: f32 = 1.0 } }
 struct ui.IconSpec { kind: ui.IconKind = ui.IconKind.Symbol, weight: u8 = 0u8, pt_size: f32 = 0.0, tint: ui.IconTint = ui.IconTint.StyleInk, overlay: bool = false }
-struct ui.engine.IconAt { node: u32, spec: ui.IconSpec }
-enum ui.engine.Phase { Build Layout Paint Present }
-enum ui.engine.Cause { Open Msg Viewport Motion }
-enum ui.engine.FrameKind { Idle Paint Relayout Rebuild { cause: ui.engine.Cause } }
-fn ui.engine.FrameKind.join(a: ui.engine.FrameKind, b: ui.engine.FrameKind) -> ui.engine.FrameKind
-fn ui.engine.FrameKind.push_text(k: ui.engine.FrameKind, mut out: str)
 struct ui.Insets { left: f32 = 0.0, top: f32 = 0.0, right: f32 = 0.0, bottom: f32 = 0.0, specified: bool = true }
 fn ui.Insets.unset() -> ui.Insets
 fn ui.Insets.zero() -> ui.Insets
@@ -16587,16 +17680,8 @@ fn ui.Box.with_style(b: ui.Box, s: ui.StyleId) -> ui.Box
 fn ui.Box.with_pad(b: ui.Box, pad: ui.Insets) -> ui.Box
 fn ui.Box.with_pad_all(b: ui.Box, pt: f32) -> ui.Box
 fn ui.Box.with_pad_xy(b: ui.Box, x: f32, y: f32) -> ui.Box
-struct ui.engine.StyleBucket { gen: u32 = 0, slot: u32 = 0 }
-struct ui.engine.StyleIndex { buckets: Vec<StyleBucket>, tail_node: u32 = NO_SLOT, tail_bucket: u64 = 0, .. }
-fn ui.engine.StyleIndex.new(cap: u64) -> StyleIndex
-fn ui.engine.StyleIndex.reset(mut ix: StyleIndex)
-fn ui.engine.StyleIndex.probe(ix: StyleIndex, styles: Vec<ui.Style>, s: ui.Style) -> u64
-fn ui.engine.StyleIndex.reindex(mut ix: StyleIndex, bucket_count: u64, styles: Vec<ui.Style>)
-fn ui.engine.StyleIndex.grow(mut ix: StyleIndex, styles: Vec<ui.Style>)
-fn ui.engine.Decl.intern_style(mut d: Decl, node: u32, s: ui.Style) -> u32
 struct ui.Size { w: f32, h: f32 }
-struct ui.engine.GlyphMetrics { w: f32, h: f32, base: f32, cap: f32 = 0.0 }
+fn ui.Size.new(w: f32, h: f32) -> ui.Size
 struct ui.Font { scale: f32 = 1.0, face: u8 = 0u8, size_pt: f32 = 0.0, align: ui.TextAlign = ui.TextAlign.Left, explicit_face: bool = false, line_height: f32 = 0.0, trim_line_height: bool = true, tabular_digits: bool = false, letter_spacing: f32 = 0.0 }
 fn ui.Font.block_height(f: ui.Font, natural: f32, lines: u64) -> f32
 fn ui.Font.pitch(f: ui.Font) -> f32
@@ -16610,197 +17695,6 @@ fn ui.Font.sized(size_pt: f32, face: u8) -> ui.Font
 fn ui.Font.aligned(size_pt: f32, face: u8, align: ui.TextAlign) -> ui.Font
 fn ui.Font.effective_pt(f: ui.Font) -> f32
 fn ui.Font.effective_scale(f: ui.Font) -> f32
-trait ui.engine.TextSystem
-fn ui.engine.TextSystem.line(t: Self, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> ui.engine.GlyphMetrics
-fn ui.engine.TextSystem.wrap(t: Self, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics
-fn ui.engine.TextSystem.empty(t: Self, font: ui.Font) -> ui.engine.GlyphMetrics
-struct ui.engine.Decl { id: Vec<ui.Id>, kind: Vec<ui.engine.Kind>, w: Vec<ui.Sizing>, h: Vec<ui.Sizing>, gap: Vec<f32>, parent: Vec<u32>, end: Vec<u32>, style: Vec<u32>, justify: Vec<ui.Justify>, min_w: Vec<f32>, max_w: Vec<f32>, min_h: Vec<f32>, max_h: Vec<f32>, snap: Vec<bool>, pad: Vec<ui.Insets>, msg: Vec<Option<u32>>, text_at: Vec<u32>, text_len: Vec<u32>, font: Vec<ui.Font>, bytes: Vec<u8>, tracks: Vec<ui.GridTrack>, lists: Vec<ui.ListAt>, shares: Vec<ui.engine.Share>, marks: Vec<ui.engine.Mark>, slides: Vec<ui.engine.TextSlide>, live_boxes: Vec<ui.engine.LiveAt> = [], paints: Vec<ui.engine.PaintAt> = [], paint_texts: Vec<ui.engine.PaintTextAt> = [], styles: Vec<ui.Style>, palette_gen: u64 = 0u64, canvases: Vec<ui.canvas.Rec>, strokes: Vec<ui.engine.StrokeInst>, canvas_clip: Vec<ui.Rect>, drift: Vec<ui.canvas.Drift>, images: Vec<ui.engine.ImageAt>, icons: Vec<ui.engine.IconAt>, surfaces: Vec<ui.engine.SurfaceAt> = [], tris: Vec<ui.engine.TriAt> = [], keys: Vec<ui.engine.KeyBind>, has_routes: bool = false, has_overlay: bool = false, focus_fade_scale: f32 = 1.0, sprung: Vec<u32>, owner_gen: Vec<u64>, .. }
-struct ui.engine.ImageAt { node: u32, image: ui.ImageId }
-struct ui.engine.Share { node: u32, tag: ui.Id }
-fn ui.engine.sub_cap(cap: u64, floor: u64, scaled: u64) -> u64
-fn ui.engine.Decl.new(cap: u64) -> ui.engine.Decl
-fn ui.engine.Decl.style_of(d: ui.engine.Decl, i: u64) -> ui.Style
-fn ui.engine.Decl.push_style_of(d: ui.engine.Decl, i: u64, mut dst: Vec<ui.Style>)
-fn ui.engine.Decl.clips_children(d: ui.engine.Decl, i: u64) -> bool
-fn ui.engine.Decl.overscroll(d: ui.engine.Decl, i: u64) -> ui.Overscroll
-fn ui.engine.Decl.scroll_fade_top(d: ui.engine.Decl, i: u64) -> u8
-fn ui.engine.Decl.snaps_children(d: ui.engine.Decl, i: u64) -> bool
-fn ui.engine.Decl.pad_of(d: ui.engine.Decl, i: u64) -> ui.Insets
-fn ui.engine.Decl.is_overlay(d: ui.engine.Decl, i: u64) -> bool
-fn ui.engine.Decl.len(d: ui.engine.Decl) -> u64
-fn ui.engine.Decl.drifting(d: ui.engine.Decl) -> bool
-fn ui.engine.Decl.clear(mut d: ui.engine.Decl)
-struct ui.engine.Laid { nat: Vec<ui.Size>, target: Vec<ui.Rect>, base: Vec<f32>, line: Vec<f32>, probes: Vec<u8>, track_w: Vec<f32>, .. }
-fn ui.engine.Laid.new(cap: u64) -> ui.engine.Laid
-fn ui.engine.Laid.is_cell_medium(l: ui.engine.Laid) -> bool
-fn ui.engine.Laid.most_probes(l: ui.engine.Laid) -> u8
-fn ui.engine.Laid.all_probes(l: ui.engine.Laid) -> u64
-const ui.engine.HOVER: u8 = 1u8
-const ui.engine.PRESS: u8 = 2u8
-const ui.engine.FOCUS: u8 = 4u8
-const ui.engine.FADE_TEXT_FIELD: u8 = 1u8
-const ui.engine.FADE_TEXT_MULTILINE: u8 = 2u8
-const ui.engine.FADE_TEXT_BACKDROP: u8 = 4u8
-fn ui.engine.is_ghostable_kind(k: ui.engine.Kind) -> bool
-struct ui.engine.FadeText { node: u32 = ui.NO_NODE, byte_off: u32 = 0u32, byte_len: u32 = 0u32, font: ui.Font = ui.Font {}, flags: u8 = 0u8, backdrop_luma: f32 = 0.0, slide_dx: f32 = 0.0, slide_dy: f32 = 0.0, slide_fade_y: f32 = 0.0, min_w: f32 = 0.0, top_inset: f32 = 0.0 }
-struct ui.engine.FadeIcon { node: u32 = ui.NO_NODE, byte_off: u32 = 0u32, byte_len: u32 = 0u32, spec: ui.IconSpec = ui.IconSpec {} }
-struct ui.engine.Shown { rotation_supported: bool = false, snap_scaled_text_origin: bool = false, focus_state_layer: bool = false, focus_layer_alpha: f32 = 1.0, focus_fade_anchor: u32 = ui.NO_NODE, focus_fade_alpha: f32 = 0.0, rotation_from: u64 = std.u64.MAX, rotation_end: u64 = 0u64, group_alpha: f32 = 1.0, stretch_x: f32 = 0.0, stretch_y: f32 = 0.0, stretch_fade_top: f32 = 0.0, stretch_overlay: bool = false, stretch_rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stretch_clip_radii: [f32; 4] = [0.0, 0.0, 0.0, 0.0], id: Vec<ui.Id>, kind: Vec<ui.engine.Kind>, laid: Vec<ui.Rect>, presented: Vec<ui.Rect>, scales: Vec<f32>, clip: Vec<ui.Rect>, clip_radii: Vec<[f32; 4]> = [], alpha: Vec<f32>, state: Vec<u8>, style: Vec<ui.Style>, tags: Vec<ui.engine.Share>, clips: Vec<ui.Rect>, clip_slot_radii: Vec<[f32; 4]> = [], live: Vec<ui.engine.StrokeInst>, lives: Vec<ui.canvas.Rec>, surfaces: Vec<ui.engine.SurfacePlacement> = [], tris: Vec<ui.engine.TriInst> = [], tri_nodes: Vec<u32> = [], field_slides: Vec<ui.engine.TextSlide> = [], field_paints: Vec<ui.engine.PaintAt> = [], field_text: Vec<u8> = [], field_preedit_node: u32 = ui.NO_NODE, ime_cursor: ui.ImeCursor = ui.ImeCursor.inactive(), fade_texts: Vec<ui.engine.FadeText> = [], fade_icons: Vec<ui.engine.FadeIcon> = [], fade_bytes: Vec<u8> = [], ghost_payload: Vec<u32> = [], ghost_texts_from: u32 = 0u32, ghost_icons_from: u32 = 0u32, ghost_bytes_from: u32 = 0u32, fade_texts_cap: u64 = 0u64, fade_icons_cap: u64 = 0u64, fade_bytes_cap: u64 = 0u64, ghost_payload_cap: u64 = 0u64, exiting_from: u32, fade_exit_count: u64 = 0u64, focus_anchor: u32 = ui.NO_NODE, focus_visible: bool = false, has_hover_effects: bool = false, cancel_ime: bool = false, moving: bool = false, scrolling: bool = false, bounds_settled: bool = false, ghost_cap: u64, .. }
-fn ui.engine.Shown.new(cap: u64) -> ui.engine.Shown
-fn ui.engine.Shown.clear(mut s: ui.engine.Shown)
-fn ui.engine.Shown.push_fade_bytes(mut s: ui.engine.Shown, src: [u8], at: u64, len: u64) -> Option<u32>
-fn ui.engine.Shown.clip_radii_at(s: ui.engine.Shown, i: u64) -> [f32; 4]
-fn ui.engine.Shown.clip_slot_radii_at(s: ui.engine.Shown, i: u64) -> [f32; 4]
-fn ui.engine.Shown.push_rounded_clip(mut s: ui.engine.Shown, clip: ui.Rect, radii: [f32; 4]) -> u32
-fn ui.engine.Shown.push_clip(mut s: ui.engine.Shown, clip: ui.Rect) -> u32
-fn ui.engine.Shown.find(s: ui.engine.Shown, id: ui.Id) -> Option<u64>
-struct ui.engine.Hit { id: ui.Id, node: u32, at: ui.Rect, kind: ui.engine.Kind, overlay: bool = false, blocks: bool = false, clip: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, clip_radii: ui.CornerRadii = ui.CornerRadii {} }
-struct ui.engine.Quad { at: ui.Rect, clip: ui.Rect, state: u8, alpha: f32 }
-struct ui.engine.Run { at: ui.Rect, clip: ui.Rect, text_at: u32, text_len: u32, alpha: f32 }
-struct ui.engine.Projected { hits: Vec<ui.engine.Hit>, quads: Vec<ui.engine.Quad>, runs: Vec<ui.engine.Run> }
-fn ui.engine.Projected.new(cap: u64) -> ui.engine.Projected
-struct ui.engine.Frame<Msg> { v: ui.View<Msg>, laid: ui.engine.Laid, sizes: SizeInputs, shown: ui.engine.Shown, prev: ui.engine.Shown, out: ui.engine.Projected, ran: Vec<ui.engine.Phase> }
-fn ui.engine.Frame.swap_shown<Msg>(mut s: ui.engine.Frame<Msg>)
-fn ui.engine.Frame.new<Msg>(cap: u64, vw: f32, vh: f32) -> ui.engine.Frame<Msg>
-fn ui.engine.Shown.scale_at(s: ui.engine.Shown, i: u64) -> f32
-fn ui.engine.Shown.scale_y_at(s: ui.engine.Shown, i: u64) -> f32
-trait ui.App<Msg>
-fn ui.App.draw(s: Self, mut v: ui.View<Msg>)
-fn ui.App.on(mut s: Self, msg: Msg, mut cmds: ui.Cmds<Msg>) from {}
-trait ui.engine.Backend
-fn ui.engine.Backend.present(mut sh: Self, decl: ui.engine.Decl, shown: ui.engine.Shown, out: ui.engine.Projected, kind: ui.engine.FrameKind)
-fn ui.engine.Backend.access(mut sh: Self, a: ui.engine.Access)
-fn ui.engine.Backend.fullscreen(mut sh: Self)
-fn ui.engine.Backend.projects_paint() -> bool
-enum ui.KeyIn { Tab Enter Escape Backspace Space Insert Delete Home End PageUp PageDown Left Right Up Down F { n: u8 } Char { ch: u32 } Hotkey { id: u32 } }
-struct ui.Mods { cmd: bool = false, shift: bool = false, opt: bool = false, ctrl: bool = false }
-struct ui.engine.KeyBind { key: ui.KeyIn, mods: ui.Mods, msg: u32, id: ui.Id, scope: ui.Id, owner: ui.Id = ui.Id.none() }
-enum ui.ScrollPhase { None MayBegin Began Changed Stationary Ended Cancelled }
-enum ui.Input { Move { x: f32, y: f32 } Down { x: f32, y: f32 } Up { x: f32, y: f32 } Wheel { x: f32 y: f32 dy: f32 dx: f32 = 0.0 phase: ui.ScrollPhase = ui.ScrollPhase.None momentum_phase: ui.ScrollPhase = ui.ScrollPhase.None precise: bool = false } Pan { x: f32, y: f32, dy: f32 } Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} } Preedit { text: str, cursor_start: u32 = 0u32, cursor_end: u32 = 0u32 } Commit { text: str, composed: bool = false } Cancel Focus { id: ui.Id } Activate { id: ui.Id } Voice { id: ui.Id } Resize { width: f32, height: f32 } Tick { now_ns: u64 } }
-struct ui.engine.Later<Msg> { due_ns: u64, msg: Msg }
-const ui.engine.LATER_RESERVE: u64 = 32
-enum ui.HostClip { Local, Deferred, Wrote, Read, Rejected }
-struct ui.Scene<Msg> { slab: ui.engine.Frame<Msg>, eph: ui.engine.Ephemera, motion: ui.engine.Tracks, a11y: ui.engine.Access, authority: ui.authority.ControlRegistry, latch: ui.authority.DisplayedLatch, auto_confirm: bool = true, image_boundary: u64 = 0, routing: ui.engine.Routing, members: ui.engine.Membership, bindings: Vec<ui.engine.Bindings<Msg>>, draft: View<Msg>, staged: bool = false, pending: ui.engine.FrameKind, later: Vec<ui.engine.Later<Msg>>, now_ns: u64, shown_ns: u64, frames: u64, quit: bool, key_handled: bool = false, escape_keeps_pointer_focus: bool = false, platform_editor_drawn: ui.Id = ui.Id.none(), fullscreen: bool, clipboard: str, clipboard_dirty: bool = false, host_clip: HostClip = .Local, surfaces_dirty: bool = false, scroll_moved: bool = false, pending_focus: Option<ui.authority.Target> = .None, live_routes_hash: u64 = 0, sidecars: ui.engine.SidecarCaps = ui.engine.SidecarCaps {}, hover_fast_hits: u64 = 0u64, last_probe_nodes: u64 = 0u64, input_stashed: Option<ui.Input> = .None, input_pending_msg: Vec<Msg> = [], input_pending_grip: Option<ui.engine.InputGrip> = .None, input_pending_leave: Option<ui.engine.InputTarget> = .None, .. }
-fn ui.Scene.open<Msg>(cap: u64, vw: f32, vh: f32) -> ui.Scene<Msg>
-fn ui.Scene.open_in<Msg>(window: u64, cap: u64, vw: f32, vh: f32) -> Scene<Msg>
-fn ui.Scene.prefer<Msg>(mut w: ui.Scene<Msg>, pref: ui.MotionPref)
-fn ui.Scene.set_pixel_scale<Msg>(mut w: ui.Scene<Msg>, scale: f32)
-fn ui.Scene.clock<Msg>(w: ui.Scene<Msg>) -> ui.motion.Clock
-fn ui.Scene.pause_motion<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.resume_motion<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.toggle_motion<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.set_motion_scale<Msg>(mut w: ui.Scene<Msg>, scale_milli: u32)
-fn ui.Scene.step_motion<Msg>(mut w: ui.Scene<Msg>, dt_ns: u64) -> u64
-fn ui.Scene.wants_frame_now<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.Scene.next_deadline_ns<Msg>(w: ui.Scene<Msg>) -> Option<u64>
-fn ui.Scene.wants_frame<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.Scene.invalidate<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.note_trim<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.intern_style<Msg>(mut w: ui.Scene<Msg>, s: ui.Style) -> ui.StyleId
-fn ui.Scene.lookup_style<Msg>(w: ui.Scene<Msg>, id: ui.StyleId) -> ui.Style
-fn ui.Scene.rect_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> Option<ui.Rect>
-fn ui.Scene.scroll_of<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> f32
-fn ui.Scene.vp<Msg>(w: ui.Scene<Msg>) -> ui.Size
-fn ui.Scene.node_count<Msg>(w: ui.Scene<Msg>) -> u64
-fn ui.Scene.hovered<Msg>(w: ui.Scene<Msg>) -> ui.Id
-fn ui.Scene.focused<Msg>(w: ui.Scene<Msg>) -> ui.Id
-fn ui.Scene.pressed<Msg>(w: ui.Scene<Msg>) -> ui.Id
-fn ui.Scene.needs_routes_step<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.target_live_admitted(a: ui.authority.ControlRegistry, t: ui.authority.Target) -> bool
-fn ui.clear_pending_focus<Msg>(mut w: Scene<Msg>)
-fn ui.clear_hover_only_paint<Msg>(mut w: ui.Scene<Msg>)
-fn ui.activate_confirmed_focus<Msg>(mut w: Scene<Msg>, target: ui.authority.Target) -> bool
-fn ui.Scene.a11y_count<Msg>(w: ui.Scene<Msg>) -> u64
-fn ui.Scene.focus_visible<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.springing<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.swap_draw_target<Msg>(mut w: Scene<Msg>)
-fn ui.Scene.close<Msg>(mut w: Scene<Msg>)
-fn ui.purge_retired_simple_fields<Msg>(mut w: Scene<Msg>)
-fn ui.step_end_draw<Msg>(mut w: Scene<Msg>, kind: ui.engine.FrameKind)
-fn ui.begin_draft<Msg>(mut w: Scene<Msg>)
-fn ui.Scene.clear_probe_backup<Msg>(mut w: Scene<Msg>)
-fn ui.begin_request<Msg>(mut w: Scene<Msg>, move req: ui.engine.FieldRequest)
-fn ui.begin_drag_request<Msg>(mut w: Scene<Msg>, req: ui.engine.DragRequest)
-fn ui.finish_drag_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, bool, u64)
-fn ui.begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent)
-fn ui.finish_input_draft<Msg>(mut w: Scene<Msg>) -> (Option<Msg>, u8)
-fn ui.retry_unpruned_probe<Msg>(mut w: Scene<Msg>) -> bool
-fn ui.Scene.is_dragging<Msg>(w: Scene<Msg>) -> bool
-fn ui.Scene.has_pointer_capture<Msg>(w: Scene<Msg>) -> bool
-fn ui.pointer_hover_id<Msg>(w: Scene<Msg>, id: ui.Id) -> ui.Id
-fn ui.pick_hover_id<Msg>(w: Scene<Msg>, x: f32, y: f32) -> ui.Id
-fn ui.Scene.drag_id<Msg>(w: Scene<Msg>) -> ui.Id
-fn ui.finish_refresh_live<Msg>(mut w: Scene<Msg>)
-struct ui.StepCtx { kind: ui.engine.FrameKind = ui.engine.FrameKind.Idle, flags: u8 = 0u8 }
-const ui.STEP_FLAG_NEED_DRAW: u8 = 4u8
-fn ui.step_begin<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S) -> StepCtx
-fn ui.step_finish<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, mut shell: S, text: T, ctx: StepCtx,) -> ui.engine.FrameKind
-fn ui.step_abort_draw<Msg>(mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind)
-fn ui.Scene.step_with<A, Msg: std.Storable, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T, draw: (A, mut ui.View<Msg>) -> () from { draw },) -> ui.engine.FrameKind
-fn ui.Scene.step<A: ui.App<Msg>, Msg, S: ui.engine.Backend, T: ui.engine.TextSystem>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: T) -> ui.engine.FrameKind
-fn ui.engine.step_finish_host<Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, mut shell: S, text: HostText, ctx: ui.StepCtx,) -> FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_text<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_text_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost }
-fn ui.Scene.step_host_text_measured_with<A, Msg: std.Storable, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText, draw: (A, mut ui.View<Msg>) -> () from { draw }) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
-fn ui.Scene.step_host_text_measured<A: ui.App<Msg>, Msg, S: ui.engine.Backend>(mut w: ui.Scene<Msg>, app: A, mut shell: S, text: ui.engine.HostText) -> ui.engine.FrameKind needs { ui.WindowHost, ui.engine.MeasureTextHost }
-fn ui.paint_if(moved: bool) -> ui.engine.FrameKind
-fn ui.scene_reads_hover<Msg>(w: ui.Scene<Msg>) -> bool
-fn ui.Scene.note_hover_changed<Msg>(mut w: ui.Scene<Msg>)
-fn ui.sync_pending_input_leave_uncaptured<Msg>(mut w: ui.Scene<Msg>, published: bool)
-fn ui.Scene.sync_pending_input_leave<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.note_measure_stale<Msg>(mut w: ui.Scene<Msg>)
-fn ui.dispatch_prepare<Msg>(mut w: ui.Scene<Msg>) -> ui.Cmds<Msg>
-fn ui.dispatch_commit<Msg>(mut w: ui.Scene<Msg>, move sink: ui.Cmds<Msg>)
-fn ui.pop_next_send<Msg>(mut w: ui.Scene<Msg>, floor: u64) -> Option<Msg>
-fn ui.pop_input_pending<Msg>(mut w: ui.Scene<Msg>) -> Option<Msg>
-enum ui.engine.Pump<Msg> { Done Draw On { msg: Msg } }
-enum ui.engine.EditDraft<Msg> { Ignored Consumed Reply { msg: Msg } }
-struct ui.engine.InputMeta { button: ui.Button = ui.Button.Left, mods: ui.Mods = ui.Mods {}, time_ns: u64 = 0u64, text_scalar: u32 = 0u32, repeat: bool = false, from_text: bool = false }
-struct ui.engine.InputDriver { phase: InputPhase = .Done, floor: u64 = 0u64, need: ui.engine.FrameKind = ui.engine.FrameKind.Idle, edit_field: ui.Id = ui.Id.none(), edit_op: ui.FieldOperation = ui.FieldOperation.Type, edit_owner: ui.authority.Owner = ui.authority.Owner { key: 0u64, gen: 0u64 }, edit_prev: Option<DeclaredSelection> = .None, tick_now: u64 = 0u64, tick_idx: u64 = 0u64, tick_rem: u64 = 0u64, next_drag: Option<DragGrip> = .None, flags: u8 = 0u8, probe_role: ProbeRole = .None, next_leave: Option<InputTarget> = .None, check_ancestors: Option<(f32, f32)> = .None, next_ancestor: u64 = 0, ancestor_change: Option<(InputTarget, bool)> = .None, pending_extra: PendingHostKey = .None, prev_input_focused: Option<InputTarget> = .None, prev_input_focused_rect: ui.Rect = ui.Rect.zero(), hover_undo: HoverUndo = .None, promoted_ancestor: Option<InputTarget> = .None, input_serial: u64 = 0u64, input_meta: InputMeta = InputMeta {}, input_flags: u8 = 0u8, focus_sync_steps: u8 = 0u8 }
-fn ui.engine.InputDriver.idle() -> InputDriver
-fn ui.engine.InputDriver.edited(d: InputDriver) -> bool
-fn ui.engine.InputDriver.for_dispatch(floor: u64) -> InputDriver
-fn ui.engine.InputDriver.is_refresh_draw(d: InputDriver) -> bool
-fn ui.engine.InputDriver.preserves_edit(d: InputDriver) -> bool
-fn ui.engine.InputDriver.abort<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>)
-fn ui.engine.apply_input_plan<Msg>(mut d: InputDriver, mut w: ui.Scene<Msg>, move plan: ui.InputPlan<Msg>) -> Pump<Msg>
-fn ui.engine.route_input_after_prefix<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>, ev: ui.Input) -> Pump<Msg>
-fn ui.engine.InputDriver.begin_pick<Msg: std.Clone>(mut w: ui.Scene<Msg>, p: ui.authority.Pick) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.begin_edit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, change: ui.FieldChange) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.begin_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.begin_key_up<Msg>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods, time_ns: u64) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.begin_mods<Msg>(mut w: ui.Scene<Msg>, mods: ui.Mods, time_ns: u64) -> (InputDriver, Pump<Msg>)
-fn ui.engine.InputDriver.after_draw<Msg: std.Clone>(mut d: InputDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
-fn ui.pump_input_app<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, mut drv: ui.engine.InputDriver, move first: ui.engine.Pump<Msg>,)
-fn ui.dispatch_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, move msg: Msg, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, msg, on },)
-fn ui.dispatch<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, msg: Msg)
-fn ui.focus_button(mut eph: ui.engine.Ephemera, id: ui.Id) -> bool
-fn ui.take_pick_msg<Msg: std.Clone>(mut w: Scene<Msg>, p: ui.authority.Pick) -> Option<Msg>
-fn ui.Scene.dispatch_pick_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
-fn ui.Scene.dispatch_pick<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, p: ui.authority.Pick)
-fn ui.begin_edit_field<Msg>(mut w: Scene<Msg>, id: ui.Id, change: ui.FieldChange) -> bool
-fn ui.begin_edit_refresh<Msg>(mut w: Scene<Msg>)
-fn ui.finish_edit_field_draft<Msg>(mut w: Scene<Msg>) -> ui.engine.EditDraft<Msg>
-fn ui.Scene.edit_field_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },) -> bool
-fn ui.Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, id: ui.Id, change: ui.FieldChange) -> bool
-fn ui.tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id
-fn ui.bound_owned_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
-fn ui.bound_key_slot<Msg>(w: Scene<Msg>, key: KeyIn, mods: Mods) -> Option<(u64, u32)>
-enum ui.InputAction<Msg> { Done Send { msg: Msg } UpSend { msg: Msg, released: bool } Edit { pending: ui.engine.PendingField } Commit { pending: ui.engine.PendingField, had: bool } Drag { key: u64, event: ui.DragEvent, next: Option<ui.engine.DragGrip> = .None } Tick { now_ns: u64, rem: u64 } Refresh { event: ui.Input } }
-fn ui.finite_drag_pt(x: f32, y: f32, fb_x: f32, fb_y: f32, dg: ui.engine.DragGrip) -> (f32, f32)
-enum ui.InputPlan<Msg> { Skip Ready { need: ui.engine.FrameKind, action: InputAction<Msg> } }
-fn ui.sat_add_u64(a: u64, b: u64) -> u64
-fn ui.Scene.rebase_clock<Msg>(mut w: ui.Scene<Msg>, now_ns: u64)
-fn ui.on_pan<Msg>(mut w: Scene<Msg>, x: f32, y: f32, dy: f32) -> ui.engine.FrameKind
-fn ui.pop_due_timer<Msg>(mut w: ui.Scene<Msg>, now_ns: u64, mut i: u64, mut rem: u64) -> Option<Msg>
-fn ui.input_tick_need<Msg>(w: ui.Scene<Msg>) -> ui.engine.FrameKind
-fn ui.input_begin<Msg: std.Clone>(mut w: Scene<Msg>, ev: Input, serial: u64) -> InputPlan<Msg>
-fn ui.input_finish_up<Msg>(mut w: Scene<Msg>, released: bool) -> ui.engine.FrameKind
-fn ui.input_finish<Msg>(mut w: Scene<Msg>, need: ui.engine.FrameKind)
-fn ui.Scene.input_with<A, Msg: std.Clone + std.Storable>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
-fn ui.Scene.input<A: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: A, ev: ui.Input)
-fn ui.Scene.input_serial<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64)
-fn ui.Scene.input_serial_with<A, Msg: std.Clone + std.Storable>(mut w: Scene<Msg>, mut app: A, ev: Input, serial: u64, draw: (A, mut ui.View<Msg>) -> () from { draw }, on: (mut A, move Msg, move ui.Cmds<Msg>) -> ui.Cmds<Msg> from { w, on },)
 enum ui.terminal.ArtPrim { Rect { x: f32, y: f32, w: f32, h: f32, alpha: f32 } Line { x0: f32, y0: f32, x1: f32, y1: f32, thickness: f32 } Quad { x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, thickness: f32 } Tri { x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, flags: u32 = 0u32 } }
 struct ui.terminal.ArtList { .. }
 fn ui.terminal.ArtList.empty() -> ArtList
@@ -16817,7 +17711,7 @@ const ui.terminal.GLYPH_RASTER_MAX_DIM_PX: u32 = 512u32
 struct ui.terminal.RasterizedGlyph { width: u32, height: u32, rgba: Vec<u8> }
 struct ui.terminal.GlyphAlphaSpan { x_pt: f32, y_pt: f32, w_pt: f32, h_pt: f32, alpha: f32 }
 fn ui.terminal.glyph_raster_dims(box_w_pt: f32, box_h_pt: f32, scale_factor: f32) -> (u32, u32)
-fn ui.terminal.rasterize_custom_glyph(entry: vt.GlyphEntry, fg: Srgb, box_w_pt: f32, box_h_pt: f32, ascent_pt: f32, scale_factor: f32, line_size: vt.LineSize,) -> Option<RasterizedGlyph>
+fn ui.terminal.rasterize_custom_glyph(entry: vt.GlyphEntry, fg: vt.Rgb, box_w_pt: f32, box_h_pt: f32, ascent_pt: f32, scale_factor: f32, line_size: vt.LineSize,) -> Option<RasterizedGlyph>
 fn ui.terminal.rasterized_glyph_spans(rg: RasterizedGlyph, box_w_pt: f32, box_h_pt: f32, max_spans: u64,) -> Vec<GlyphAlphaSpan>
 enum ui.terminal.HostPlatform { MacOs, Other }
 fn ui.terminal.HostPlatform.current() -> HostPlatform
@@ -16849,7 +17743,7 @@ struct ui.terminal.MediaTexKey { kind: MediaTexKind, id: u32, frame: u32, sx: u3
 enum ui.terminal.MediaGpuOp { Upload { slot_key: MediaTexKey, width: u32, height: u32, rgba: Vec<u8> }, Replace { slot_key: MediaTexKey, image_id: ui.ImageId, width: u32, height: u32, rgba: Vec<u8> }, Release { image_id: ui.ImageId } }
 struct ui.terminal.MediaUploadResult { slot_key: MediaTexKey, image_id: ui.ImageId }
 struct ui.terminal.ResolvedKittyDraw { key_a: u32, key_b: u32, seq: u32, z_index: i32, x_pt: f32, y_pt: f32, w_pt: f32, h_pt: f32, tex_key: MediaTexKey }
-struct ui.terminal.WantGlyphTex { cp: u32, fg: Srgb, box_w_pt: f32, box_h_pt: f32, ascent_pt: f32, scale_factor: f32, line_size: vt.LineSize, tex_key: MediaTexKey }
+struct ui.terminal.WantGlyphTex { cp: u32, fg: vt.Rgb, box_w_pt: f32, box_h_pt: f32, ascent_pt: f32, scale_factor: f32, line_size: vt.LineSize, tex_key: MediaTexKey }
 struct ui.terminal.MediaSnapshot { kitty_rev: u64, glyph_rev: u64, draws: Vec<ResolvedKittyDraw>, glyph_entries: Vec<vt.GlyphEntry>, virtual_runs: Vec<vt.KittyVirtualRun>, needs_sync: bool, .. }
 struct ui.terminal.MediaCache { .. }
 struct ui.terminal.KittyAnimTracker { .. }
@@ -16870,7 +17764,7 @@ fn ui.terminal.MediaCache.fallback_spans_at(cache: MediaCache, idx: u64) -> [Gly
 fn ui.terminal.MediaCache.lookup(cache: MediaCache, key: MediaTexKey) -> Option<ui.ImageId>
 fn ui.terminal.MediaCache.has_all_kitty(cache: MediaCache, snap: MediaSnapshot) -> bool
 fn ui.terminal.kitty_tex_key(image_id: u32, frame: u32, sx: u32, sy: u32, sw: u32, sh: u32, rev: u64) -> MediaTexKey
-fn ui.terminal.glyph_tex_key(cp: u32, fg: Srgb, width_px: u32, height_px: u32, ascent_pt: f32, line_size: vt.LineSize, glyph_rev: u64,) -> MediaTexKey
+fn ui.terminal.glyph_tex_key(cp: u32, fg: vt.Rgb, width_px: u32, height_px: u32, ascent_pt: f32, line_size: vt.LineSize, glyph_rev: u64,) -> MediaTexKey
 fn ui.terminal.decode_kitty_frame_rgba(term: vt.Terminal, image_id: u32, frame_num: u32) -> Option<(u32, u32, Vec<u8>)>
 fn ui.terminal.crop_rgba_rect(rgba: [u8], img_w: u32, img_h: u32, sx: u32, sy: u32, sw: u32, sh: u32) -> Option<Vec<u8>>
 fn ui.terminal.resolve_kitty_snapshot(term: vt.Terminal, alt_screen: bool, snap_evicted_rows: u64, sb_len: u64, vp_offset: u64, vp_rows: u64, vp_cols: u64, metrics: CellMetrics, mut out: MediaSnapshot,)
@@ -16911,11 +17805,11 @@ const ui.terminal.EDGE_SCROLL_MAX_LINES: u64 = 3u64
 struct ui.terminal.FindBar { query: str, matches: Vec<vt.SearchMatch>, active: u64, case_sensitive: bool, all_selected: bool = false }
 struct ui.terminal.SafePastePrompt { text: str, line_count: u64, has_control: bool, has_bracket_end: bool, presented: bool = false }
 enum ui.terminal.Overlay { None, Find(FindBar), SafePaste(SafePastePrompt) }
-enum ui.terminal.DragState { None, LocalSelecting { anchor: vt.AbsPoint, anchor_row_id: vt.RowId, screen: vt.ActiveScreen, kind: vt.SelectionKind, moved: bool, drag_moved_ptr: bool, }, ForwardedMouse { button: vt.MouseButton, }, Scrollbar { grab_offset_pt: f32, } }
+enum ui.terminal.DragState { None, LocalSelecting { anchor: vt.AbsPoint, anchor_row_id: vt.RowId, screen: vt.ActiveScreen, kind: vt.SelectionKind, moved: bool, drag_moved_ptr: bool, }, ForwardedMouse { button: vt.MouseButton, }, Scrollbar { grab_offset_pt: f32, }, Overlay }
 struct ui.terminal.HoverLink { row: u64, start_col: u64, end_col: u64, target: LinkTarget }
 enum ui.terminal.ImeState { Inactive, Preedit { text: str, cursor: u64 } }
 enum ui.terminal.PaneAction { SendBytes(std.bytes.Bytes), ResizePty { size: vt.GridSize, pixels: Option<vt.PixelSize> }, CopyText(str), OpenLink(LinkTarget), RequestPaste, Bell, TitleChanged(str), CwdChanged(str), OscExt(vt.OscExtEvent), TmuxControl(vt.TmuxCcEvent) }
-struct ui.terminal.PaneState { term: vt.Terminal, snap: vt.Snapshot, snap_palette: vt.Palette, snap_theme: Theme, snap_reverse_video: bool, snap_bidi_implicit: bool, snap_width_method: ui.tokens.WidthMethod, snap_top_continued: bool, snap_cwd: str, snap_unmerged_ri: Vec<u64>, snap_wide_pua: Vec<u64>, snap_dirty: bool, theme: Theme, metrics: CellMetrics, selection: Option<vt.Selection>, sel_line_range: Option<(u64, u64)>, selection_from_hold: bool, focused: bool, overlay: Overlay, find_dirty: bool, find_dirty_since_ns: u64, drag: DragState, last_mouse_cell: Option<(u64, u64)>, hover: Option<HoverLink>, ime: ImeState, last_activity_ns: u64, blink_epoch_ns: u64, cursor_blink_on: bool, sync_hold_since_ns: Option<u64>, pending_resize: Option<vt.GridSize>, pending_resize_at_ns: Option<u64>, platform: HostPlatform, option_as_alt: vt.OptionAsAlt, min_contrast: f32, font_size_pt: f32, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, color_emoji_icons: bool = false, bg_alpha: f32 = 1.0, dim_alpha: f32 = 0.0, cursor_blink_enabled: bool = true, copy_on_select: bool = false, bidi_enabled: bool = false, bidi_direction: vt.BidiDirection = .Ltr, media: MediaSnapshot, media_cache: MediaCache, selection_bg_override: Option<Srgb>, selection_fg_override: Option<Srgb>, dirty: bool, .. }
+struct ui.terminal.PaneState { term: vt.Terminal, snap: vt.Snapshot, snap_palette: vt.Palette, snap_theme: Theme, snap_reverse_video: bool, snap_bidi_implicit: bool, snap_width_method: ui.tokens.WidthMethod, snap_top_continued: bool, snap_cwd: str, snap_unmerged_ri: Vec<u64>, snap_wide_pua: Vec<u64>, snap_dirty: bool, theme: Theme, metrics: CellMetrics, selection: Option<vt.Selection>, sel_line_range: Option<(u64, u64)>, selection_from_hold: bool, focused: bool, overlay: Overlay, find_dirty: bool, find_dirty_since_ns: u64, drag: DragState, last_mouse_cell: Option<(u64, u64)>, hover: Option<HoverLink>, ime: ImeState, last_activity_ns: u64, blink_epoch_ns: u64, cursor_blink_on: bool, sync_hold_since_ns: Option<u64>, pending_resize: Option<vt.GridSize>, pending_resize_at_ns: Option<u64>, platform: HostPlatform, option_as_alt: vt.OptionAsAlt, min_contrast: f32, font_size_pt: f32, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, color_emoji_icons: bool = false, bg_alpha: f32 = 1.0, dim_alpha: f32 = 0.0, cursor_blink_enabled: bool = true, copy_on_select: bool = false, bidi_enabled: bool = false, bidi_direction: vt.BidiDirection = .Ltr, media: MediaSnapshot, media_cache: MediaCache, selection_bg_override: Option<vt.Rgb>, selection_fg_override: Option<vt.Rgb>, dirty: bool, .. }
 fn ui.terminal.default_option_as_alt(platform: HostPlatform) -> vt.OptionAsAlt
 fn ui.terminal.PaneState.new(rows: u64, cols: u64, theme_kind: ThemeKind) -> PaneState
 fn ui.terminal.PaneState.with_platform(rows: u64, cols: u64, theme_kind: ThemeKind, platform: HostPlatform) -> PaneState
@@ -16950,6 +17844,7 @@ fn ui.terminal.PaneState.handle_input(mut state: PaneState, input: PaneInput, no
 fn ui.terminal.PaneState.mark_presented(mut state: PaneState)
 fn ui.terminal.PaneState.confirm_paste(mut state: PaneState, mut actions: Vec<PaneAction>)
 fn ui.terminal.PaneState.cancel_overlay(mut state: PaneState)
+fn ui.terminal.PaneState.cancel_pointer(mut state: PaneState)
 fn ui.terminal.PaneState.set_find_query(mut state: PaneState, query: str)
 fn ui.terminal.PaneState.toggle_find_case(mut state: PaneState)
 fn ui.terminal.PaneState.find_next(mut state: PaneState, dir: i64)
@@ -16964,18 +17859,16 @@ fn ui.terminal.PaneState.sync_gpu_media(mut state: PaneState, mut sh: ui.Window)
 fn ui.terminal.PaneState.release_gpu_media(mut state: PaneState, mut sh: ui.Window) needs { ui.WindowHost }
 enum ui.terminal.ShellKind { Zsh, Bash, Fish, PowerShell, Cmd }
 fn ui.terminal.shell_integration_script(shell: ShellKind) -> str
-struct ui.terminal.Srgb { r: u8, g: u8, b: u8 }
-struct ui.terminal.Theme { fg: Srgb, bg: Srgb, cursor: Srgb, cursor_text: Srgb, selection_bg: Srgb, selection_alpha: f32, match_bg: Srgb, active_match_bg: Srgb, link_color: Srgb, ansi: [Srgb; 16] }
+struct ui.terminal.Theme { fg: vt.Rgb, bg: vt.Rgb, cursor: vt.Rgb, cursor_text: vt.Rgb, selection_bg: vt.Rgb, selection_alpha: f32, match_bg: vt.Rgb, active_match_bg: vt.Rgb, link_color: vt.Rgb, ansi: [vt.Rgb; 16] }
 enum ui.terminal.ThemeKind { Dark, Light }
 fn ui.terminal.Theme.dark() -> Theme
 fn ui.terminal.Theme.light() -> Theme
 fn ui.terminal.Theme.for_kind(kind: ThemeKind) -> Theme
-fn ui.terminal.Theme.resolve_indexed(t: Theme, idx: u8) -> Srgb
-fn ui.terminal.srgb_to_ui(c: Srgb, a: f32) -> ui.Color
-fn ui.terminal.srgb_dim(c: Srgb) -> Srgb
-fn ui.terminal.srgb_dim_toward(fg: Srgb, bg: Srgb) -> Srgb
-fn ui.terminal.srgb_contrast_ratio(a: Srgb, b: Srgb) -> f32
-fn ui.terminal.ensure_min_contrast(fg: Srgb, bg: Srgb, min_ratio: f32) -> Srgb
+fn ui.terminal.srgb_to_ui(c: vt.Rgb, a: f32) -> ui.Color
+fn ui.terminal.srgb_dim(c: vt.Rgb) -> vt.Rgb
+fn ui.terminal.srgb_dim_toward(fg: vt.Rgb, bg: vt.Rgb) -> vt.Rgb
+fn ui.terminal.srgb_contrast_ratio(a: vt.Rgb, b: vt.Rgb) -> f32
+fn ui.terminal.ensure_min_contrast(fg: vt.Rgb, bg: vt.Rgb, min_ratio: f32) -> vt.Rgb
 const ui.terminal.TX_QUEUE_CAP_BYTES: u64 = 4_194_304u64
 const ui.terminal.WS_SEND_TIMEOUT_MS: u64 = 250u64
 struct ui.terminal.TxQueue { buf: std.bytes.Bytes, off: u64, cap: u64 }
@@ -16995,7 +17888,7 @@ fn ui.terminal.encode_pty_resize_json(size: vt.GridSize) -> str
 fn ui.terminal.ws_framing_for_url(ws_url: str) -> WsFraming
 fn ui.terminal.pty_update_url_from_ws(ws_url: str) -> Option<str>
 fn ui.terminal.validate_auth_header(value: str) fails { std.sys.IoError }
-fn ui.terminal.send_pty_resize_http(update_url: str, size: vt.GridSize, config: http.ClientFetchConfig, timeout_ms: u64, auth_header: Option<str>,) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.ClientError, std.sys.IoError }
+fn ui.terminal.send_pty_resize_http(update_url: str, size: vt.GridSize, config: http.ClientFetchConfig, timeout_ms: u64, auth_header: Option<str>,) -> u16 needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.ClientError, std.sys.IoError }
 fn ui.terminal.decode_ws_message_framed(framing: WsFraming, move msg: http.WsMessage) -> WsIncoming
 fn ui.terminal.decode_ws_event_framed(framing: WsFraming, move ev: http.WsEvent) -> WsIncoming
 fn ui.terminal.decode_ws_message(move msg: http.WsMessage) -> WsIncoming
@@ -17020,15 +17913,15 @@ fn ui.terminal.LocalSession.is_eof(session: LocalSession) -> bool
 fn ui.terminal.LocalSession.close(move session: LocalSession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc }
 fn ui.terminal.LocalSession.kill_and_close(move session: LocalSession) -> pty.ExitStatus needs { pty.PtySys, std.os.Libc }
 struct ui.terminal.WsSession { .. }
-fn ui.terminal.WsSession.connect(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.WsConnError, std.sys.IoError }
-fn ui.terminal.WsSession.connect_with_framing(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>, framing: WsFraming,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup } fails { http.WsConnError, std.sys.IoError }
-fn ui.terminal.WsSession.poll_event(mut session: WsSession, timeout_ms: u64,) -> Option<WsIncoming> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError }
-fn ui.terminal.WsSession.send_input(mut session: WsSession, data: [u8],) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } fails { http.WsConnError }
+fn ui.terminal.WsSession.connect(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.WsConnError, std.sys.IoError }
+fn ui.terminal.WsSession.connect_with_framing(url: str, dial_config: http.WsDialConfig, auth_header: Option<str>, framing: WsFraming,) -> WsSession needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } fails { http.WsConnError, std.sys.IoError }
+fn ui.terminal.WsSession.poll_event(mut session: WsSession, timeout_ms: u64,) -> Option<WsIncoming> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { http.WsConnError }
+fn ui.terminal.WsSession.send_input(mut session: WsSession, data: [u8],) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { http.WsConnError }
 fn ui.terminal.WsSession.last_cursor(session: WsSession) -> Option<u64>
 fn ui.terminal.WsSession.framing(session: WsSession) -> WsFraming
 fn ui.terminal.WsSession.is_closed(session: WsSession) -> bool
-fn ui.terminal.WsSession.close(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
-fn ui.terminal.WsSession.abort(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock }
+fn ui.terminal.WsSession.close(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls }
+fn ui.terminal.WsSession.abort(move session: WsSession) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls }
 fn ui.terminal.build_demo_sample() -> str
 struct ui.terminal.PaneProfile { platform: HostPlatform, metrics: CellMetrics, font_size_pt: f32, mono_face: u8, bold_face: u8, italic_face: u8, bold_italic_face: u8 = ui.FACE_MONO, option_as_alt: vt.OptionAsAlt, min_contrast: f32, color_emoji_icons: bool, scrollback_lines: u64 = se_DEFAULT_SCROLLBACK_LINES, bg_alpha: f32 = 1.0, dim_alpha: f32 = 0.0, cursor_blink_enabled: bool = true, copy_on_select: bool = false, bidi_enabled: bool = false, bidi_direction: vt.BidiDirection = .Ltr }
 fn ui.terminal.PaneProfile.default() -> PaneProfile
@@ -17176,6 +18069,18 @@ const ui.tokens.ATTR_STRIKE: u16 = 128
 const ui.tokens.ATTR_UNDERCURL: u16 = 256
 const ui.tokens.ATTR_OVERLINE: u16 = 512
 fn ui.tokens.cell_a(glyph: u64, attr_bits: u64, width: u64) -> u64
+struct ui.tokens.PackedColor { .. }
+fn ui.tokens.PackedColor.default() -> PackedColor
+fn ui.tokens.PackedColor.from_raw(raw: u32) -> PackedColor
+fn ui.tokens.PackedColor.raw(c: PackedColor) -> u32
+fn ui.tokens.PackedColor.tag(c: PackedColor) -> u32
+fn ui.tokens.PackedColor.is_default(c: PackedColor) -> bool
+fn ui.tokens.PackedColor.rgb(r: u8, g: u8, b: u8) -> PackedColor
+fn ui.tokens.PackedColor.hex(rgb24: u32) -> PackedColor
+fn ui.tokens.PackedColor.ansi(idx: u8) -> PackedColor
+fn ui.tokens.PackedColor.palette(idx: u8) -> PackedColor
+fn ui.tokens.PackedColor.indexed(idx: u8) -> PackedColor
+fn ui.tokens.PackedColor.tint(base: PackedColor, overlay: PackedColor, alpha: u8) -> PackedColor
 const ui.tokens.KEY_TAB: u32 = 9
 const ui.tokens.KEY_ENTER: u32 = 13
 const ui.tokens.KEY_ESCAPE: u32 = 27
@@ -17351,8 +18256,6 @@ fn ui.Id.child_bytes(parent: Id, name: [u8]) -> Id
 fn ui.Id.index(parent: Id, at: u64) -> Id
 fn ui.key(name: str) -> Id
 fn ui.utf8_is_lead(b: u8) -> bool
-fn ui.Rect.scaled(r: ui.Rect, k: f32) -> ui.Rect
-fn ui.Rect.scaled_xy(r: ui.Rect, kx: f32, ky: f32) -> ui.Rect
 struct ui.engine.KeyScope { depth: u64, id: ui.Id }
 enum ui.engine.ProbePrune { Off Active Satisfied }
 struct ui.View<Msg> { window: u64 = 1, decl: ui.engine.Decl, springs: ui.engine.SpringBook = ui.engine.SpringBook {}, msgs: Vec<Msg>, fields: Vec<ui.engine.FieldBinding>, field_stops: Vec<ui.authority.GlyphStop>, request: Option<ui.engine.FieldRequest> = .None, drag_request: Option<ui.engine.DragRequest> = .None, input_request: Option<ui.engine.InputRequest> = .None, input_reply: u8 = 0u8, is_probe: bool = false, request_consumed: bool = false, reply: Option<Msg> = .None, open: Vec<u32>, probe_target_seen: bool = false, vw: f32, vh: f32, now_ns: u64, reads_viewport: bool, reads_hover: bool = false, reads_measure: bool = false, edit_gen: u64 = 0u64, .. }
@@ -17437,8 +18340,8 @@ fn ui.View.grid_ctx<Msg, C>(mut v: ui.View<Msg>, key: str, b: ui.Box, cols: [ui.
 fn ui.View.col_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
 fn ui.View.row_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
 fn ui.View.stack_ix_ctx<Msg, C>(mut v: ui.View<Msg>, ix: u64, b: ui.Box, ctx: C, body: (mut ui.View<Msg>, C) -> ())
-fn ui.View.col_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
-fn ui.View.row_rev<Msg: std.Clone>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.col_rev<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
+fn ui.View.row_rev<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, key: str, rev: u64, b: ui.Box, body: (mut ui.View<Msg>) -> ())
 fn ui.View.scope<Msg, Child>(mut v: ui.View<Msg>, key: str, wrap: (move Child) -> Msg, body: (mut ui.View<Child>) -> (),)
 fn ui.View.try_end<Msg>(mut v: ui.View<Msg>, move g: ui.Group) -> Option<ui.Group>
 fn ui.View.end<Msg>(mut v: ui.View<Msg>, move g: ui.Group)
@@ -17455,6 +18358,7 @@ fn ui.View.action_styled<Msg>(mut v: ui.View<Msg>, label: str, style: ui.StyleId
 fn ui.View.button_box<Msg>(mut v: ui.View<Msg>, key: str, label: str, w: ui.Sizing, h: ui.Sizing, style: ui.StyleId, move msg: Msg)
 fn ui.last_scoped_node<Msg>(v: ui.View<Msg>) -> Option<u32>
 fn ui.View.on_click<Msg>(mut v: ui.View<Msg>, move msg: Msg)
+fn ui.View.on_right_click<Msg>(mut v: ui.View<Msg>, move msg: Msg)
 enum ui.DragKind { Start Move End Cancel }
 struct ui.DragEvent { kind: ui.DragKind, x: f32, y: f32, start_x: f32, start_y: f32, dx: f32, dy: f32, rect: ui.Rect }
 fn ui.DragEvent.ratio_x(ev: ui.DragEvent) -> f32
@@ -17464,12 +18368,33 @@ enum ui.Button { Left Right Middle }
 enum ui.Reply<Msg> { Send(Msg) Take Pass }
 enum ui.InputKind { Down { button: ui.Button, clicks: u32 } Move Up { button: ui.Button } Cancel Leave Wheel { dx: f32, dy: f32, precise: bool } Key { key: ui.KeyIn, repeat: bool } KeyUp { key: ui.KeyIn } Mods Text { text: str } Composing { text: str, caret: u64 } Focus Blur }
 struct ui.InputEvent { kind: ui.InputKind, x: f32, y: f32, rect: ui.Rect, mods: ui.Mods, time_ns: u64 }
+enum ui.InputMask.Flag { Down Move Up Cancel Leave Wheel Key KeyUp Mods Text Composing Focus Blur }
+struct ui.InputMask { .. }
+fn ui.InputMask.empty() -> ui.InputMask
+fn ui.InputMask.all() -> ui.InputMask
+fn ui.InputMask.of(flag: ui.InputMask.Flag) -> ui.InputMask
+fn ui.InputMask.from_bits(bits: u16) -> Option<ui.InputMask>
+fn ui.InputMask.from_kind(kind: ui.InputKind) -> ui.InputMask
+fn ui.InputMask.pointer() -> ui.InputMask
+fn ui.InputMask.keys() -> ui.InputMask
+fn ui.InputMask.ime() -> ui.InputMask
+fn ui.InputMask.focus_change() -> ui.InputMask
+fn ui.InputMask.bits(m: ui.InputMask) -> u16
+fn ui.InputMask.is_empty(m: ui.InputMask) -> bool
+fn ui.InputMask.with(m: ui.InputMask, flag: ui.InputMask.Flag) -> ui.InputMask
+fn ui.InputMask.without(m: ui.InputMask, flag: ui.InputMask.Flag) -> ui.InputMask
+fn ui.InputMask.contains(m: ui.InputMask, flag: ui.InputMask.Flag) -> bool
+fn ui.InputMask.contains_all(m: ui.InputMask, other: ui.InputMask) -> bool
+fn ui.InputMask.intersects(m: ui.InputMask, other: ui.InputMask) -> bool
+fn ui.InputMask.union(m: ui.InputMask, other: ui.InputMask) -> ui.InputMask
+fn ui.InputMask.difference(m: ui.InputMask, other: ui.InputMask) -> ui.InputMask
 fn ui.View.on_input<Msg>(mut v: ui.View<Msg>, send: (move ui.InputEvent) -> ui.Reply<Msg>)
+fn ui.View.on_input_masked<Msg>(mut v: ui.View<Msg>, mask: ui.InputMask, send: (move ui.InputEvent) -> ui.Reply<Msg>,)
 fn ui.View.toggle<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, on_toggle: fn(bool) -> Msg)
 fn ui.View.toggle_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: fn(bool) -> Msg)
 fn ui.View.toggle_on<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, on_toggle: bool -> Msg)
 fn ui.View.toggle_on_styled<Msg>(mut v: ui.View<Msg>, key: str, label: str, checked: bool, style: ui.StyleId, on_toggle: bool -> Msg)
-struct ui.engine.FieldBinding { node: u32, id: ui.Id, selection: ui.FieldSelection, text_rev: u64, first_stop: u32, stop_count: u32, kind: ui.authority.FieldKind, value_len: u32 = 0, read_only: bool = false, input_owner: FieldBinding.InputOwner = .Scene, editor: Option<EditorTarget> = .None, top_inset: f32 = 0.0, scroll_y: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false }
+struct ui.engine.FieldBinding { node: u32, id: ui.Id, selection: ui.doc.Selection, text_rev: u64, first_stop: u32, stop_count: u32, kind: ui.authority.FieldKind, value_len: u32 = 0, read_only: bool = false, input_owner: FieldBinding.InputOwner = .Scene, editor: Option<EditorTarget> = .None, top_inset: f32 = 0.0, scroll_y: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false }
 enum ui.engine.FieldBinding.InputOwner { Scene Platform }
 struct ui.engine.FieldRequest { route: ui.authority.FieldRoute, change: ui.FieldChange }
 struct ui.engine.DragRequest { key: u64, event: ui.DragEvent }
@@ -17477,15 +18402,18 @@ const ui.engine.INPUT_REPLY_NONE: u8 = 0u8
 const ui.engine.INPUT_REPLY_SEND: u8 = 1u8
 const ui.engine.INPUT_REPLY_TAKE: u8 = 2u8
 const ui.engine.INPUT_REPLY_PASS: u8 = 3u8
+const ui.engine.INPUT_REPLY_MASKED: u8 = 4u8
 struct ui.engine.InputRequest { key: u64, event: ui.InputEvent }
 fn ui.engine.is_draggable_node(d: ui.engine.Decl, node: u64) -> bool
 fn ui.engine.is_input_handler_node(d: ui.engine.Decl, node: u64) -> bool
+fn ui.engine.find_right_click_slot(d: ui.engine.Decl, node: u32) -> Option<u32>
 fn ui.engine.insert_mark_sorted(mut d: ui.engine.Decl, m: ui.engine.Mark)
 fn ui.engine.mark_draggable_last<Msg>(mut v: ui.View<Msg>) -> bool
 fn ui.engine.take_drag_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.DragEvent>
-fn ui.engine.mark_input_last<Msg>(mut v: ui.View<Msg>) -> bool
+fn ui.engine.mark_input_last<Msg>(mut v: ui.View<Msg>, mask: ui.InputMask) -> bool
 fn ui.engine.probe_enter<Msg>(v: ui.View<Msg>) -> bool
-fn ui.engine.take_input_event<Msg>(mut v: ui.View<Msg>) -> Option<ui.InputEvent>
+fn ui.engine.take_input_event<Msg>(mut v: ui.View<Msg>, mask: ui.InputMask) -> Option<ui.InputEvent>
+fn ui.engine.record_input_reply<Msg>(mut v: ui.View<Msg>, move reply: ui.Reply<Msg>)
 struct ui.engine.SimpleFieldScope { len: u64, active: u64, next: u64, rb_len: u64, rb_floor: u64, armed: bool }
 struct ui.engine.SimpleFieldRollback { id: u64, state: ui.TextField, seen: u64, seen_order: u64, owner_gen: u64 }
 struct ui.engine.SimpleFieldEntry { id: u64, state: ui.TextField, seen: u64 = 0u64, seen_order: u64 = 0u64, owner_gen: u64 = 0u64 }
@@ -17508,8 +18436,8 @@ fn ui.View.rollback_simple_fields<Msg>(mut v: View<Msg>)
 fn ui.View.purge_retired_simple_fields<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
 fn ui.View.sync_simple_field_owners<Msg>(mut v: View<Msg>, a: ui.authority.ControlRegistry, window: u64)
 struct ui.FieldSpec { w: ui.Sizing = ui.Sizing.Fill, h: ui.Sizing = ui.Sizing.Fixed { pt: 34.0 }, font: Option<ui.Font> = Option.None, style: ui.StyleId = ui.StyleId.none(), top_inset: f32 = 0.0, scroll_y: f32 = 0.0, swipe_dismiss: bool = false, follow_caret: bool = false, smooth_ime_step: bool = false }
-fn ui.View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, selection: ui.FieldSelection, rev: u64, multiline: bool, spec: ui.FieldSpec)
-fn ui.View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, value: str, selection: ui.FieldSelection, rev: u64, multiline: bool, spec: ui.FieldSpec)
+fn ui.View.platform_field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, selection: ui.doc.Selection, rev: u64, multiline: bool, spec: ui.FieldSpec)
+fn ui.View.platform_field_with_hint<Msg>(mut v: View<Msg>, key: str, label: str, hint: str, value: str, selection: ui.doc.Selection, rev: u64, multiline: bool, spec: ui.FieldSpec)
 fn ui.View.text_field<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec, send: (move ui.FieldChange) -> Msg)
 fn ui.View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec: ui.FieldSpec, send: (move str) -> Msg)
 fn ui.View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id
@@ -17550,7 +18478,8 @@ const ui.engine.MARK_TRAVERSAL: u8 = 8u8
 const ui.engine.MARK_FOCUS_REQ: u8 = 9u8
 const ui.engine.MARK_PANE_TITLE: u8 = 10u8
 const ui.engine.MARK_LOCALE: u8 = 11u8
-struct ui.engine.Mark { node: u32, is_switch: bool = false, is_dialog: bool = false, is_heading: bool = false, multiline_field: bool = false, field_label: Option<(u32, u32)> = Option.None, decorative: bool = false, draggable: bool = false, input_handler: bool = false, extra: u8 = 0u8, flags: u8, value_at: u32, value_len: u32, aux0: u32 = 0u32, aux1: u32 = 0u32, aux2: u32 = 0u32 }
+const ui.engine.MARK_LABEL: u8 = 12u8
+struct ui.engine.Mark { node: u32, is_switch: bool = false, is_dialog: bool = false, is_heading: bool = false, multiline_field: bool = false, field_label: Option<(u32, u32)> = Option.None, decorative: bool = false, draggable: bool = false, input_mask: u16 = 0u16, right_click: Option<u32> = .None, extra: u8 = 0u8, flags: u8, value_at: u32, value_len: u32, aux0: u32 = 0u32, aux1: u32 = 0u32, aux2: u32 = 0u32 }
 fn ui.View.decorative<Msg>(mut v: ui.View<Msg>)
 fn ui.View.describe_heading<Msg>(mut v: ui.View<Msg>)
 fn ui.View.describe_switch<Msg>(mut v: ui.View<Msg>, checked: bool)
@@ -17563,6 +18492,7 @@ fn ui.View.describe_traversal<Msg>(mut v: ui.View<Msg>, index: i32)
 fn ui.View.request_a11y_focus<Msg>(mut v: ui.View<Msg>, seq: u64)
 fn ui.View.describe_pane_title<Msg>(mut v: ui.View<Msg>, title: str)
 fn ui.View.describe_locale<Msg>(mut v: ui.View<Msg>, bcp47: str)
+fn ui.View.describe_label<Msg>(mut v: ui.View<Msg>, label: str)
 fn ui.View.describe<Msg>(mut v: ui.View<Msg>, flags: u8, value: str)
 fn ui.View.describe_bytes<Msg>(mut v: ui.View<Msg>, flags: u8, value: [u8])
 fn ui.View.describe_u64<Msg>(mut v: ui.View<Msg>, flags: u8, value: u64)
@@ -17570,6 +18500,12 @@ struct ui.Theme { bg: ui.Color, surface: ui.Color, border: ui.Color, text: ui.Co
 impl std.Show for ui.Theme
 fn ui.Theme.dark() -> ui.Theme
 fn ui.Theme.light() -> ui.Theme
+enum ui.WaylandLayer { Background, Bottom, Top, Overlay }
+enum ui.WaylandKeyboard { None, OnDemand, Exclusive }
+struct ui.WaylandOptions { layer: Option<ui.WaylandLayer> = .None, top: Option<i32> = .None, right: Option<i32> = .None, bottom: Option<i32> = .None, left: Option<i32> = .None, exclusive_zone: i32 = 0, keyboard: ui.WaylandKeyboard = .OnDemand, output: Option<u32> = .None }
+extern service ui.WaylandHost
+fn ui.Window.open_layer(w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, options: ui.WaylandOptions) -> ui.Window needs { ui.WindowHost, ui.WaylandHost }
+fn ui.Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost }
 const ui.web.ABI_VERSION: u32 = 2u32
 const ui.web.HEADER_WORDS: u64 = 32u64
 const ui.web.DEFAULT_CAPACITY: u64 = 128u64
@@ -17622,14 +18558,14 @@ enum ui.CapState { Active Reserved }
 const ui.CAP_EXTERNAL_PUMP: u64 = 32768u64
 const ui.CAP_REDUCE_MOTION: u64 = 65536u64
 const ui.CAP_FILE_DROP: u64 = 131072u64
-const ui.CAP_ACTIVE_MASK: u64 = 0x7FFFu64
+const ui.CAP_ACTIVE_MASK: u64 = 0x47FFF
 const ui.CAP_RESERVED_MASK: u64 = 0x38000u64
-const ui.CAP_ALL_REGISTERED: u64 = 0x3FFFFu64
-const ui.CAP_COUNT: u64 = 18u64
-const ui.CAP_ACTIVE_COUNT: u64 = 15u64
-const ui.CAP_NEXT_FREE_BIT: u8 = 18u8
-enum ui.HostCap { Tris Icons Glass Haptics Hotkeys ExternalTex ShaderReload UiScale PanelOrigin LayerOverlay ScreenSharePriv DockIcon HideToApp A11y Ime ExternalPump ReduceMotion FileDrop }
-const ui.ALL_HOST_CAPS: [ui.HostCap; 18]
+const ui.CAP_ALL_REGISTERED: u64 = 0x7FFFF
+const ui.CAP_COUNT: u64 = 19
+const ui.CAP_ACTIVE_COUNT: u64 = 16
+const ui.CAP_NEXT_FREE_BIT: u8 = 19
+enum ui.HostCap { Tris Icons Glass Haptics Hotkeys ExternalTex ShaderReload UiScale PanelOrigin LayerOverlay ScreenSharePriv DockIcon HideToApp A11y Ime ExternalPump ReduceMotion FileDrop QuadFrost }
+const ui.ALL_HOST_CAPS: [ui.HostCap; 19]
 fn ui.HostCap.bit(cap: ui.HostCap) -> u8
 fn ui.HostCap.mask(cap: ui.HostCap) -> u64
 fn ui.HostCap.name(cap: ui.HostCap) -> str
@@ -17684,6 +18620,8 @@ const ui.engine.WHEEL_MOMENTUM_SHIFT: u32 = 19u32
 const ui.engine.WHEEL_PHASE_MASK: u32 = 0x00070000u32
 const ui.engine.WHEEL_MOMENTUM_MASK: u32 = 0x00380000u32
 const ui.engine.WHEEL_PRECISE: u32 = 0x00400000u32
+const ui.engine.WHEEL_NOTCH: u32 = 0x00800000u32
+const ui.engine.WHEEL_PAGE: u32 = 0x01000000u32
 const ui.engine.BUTTON_SHIFT: u32 = 16u32
 const ui.engine.BUTTON_MASK: u32 = 0x00030000u32
 fn ui.engine.button_from_mods(bits: u32) -> ui.Button
@@ -17751,6 +18689,7 @@ fn ui.Window.clipboard_write(sh: ui.Window, text: str) -> bool needs { ui.Window
 struct ui.engine.RouteDriver { stage: RouteStage = .Done, input: InputDriver = InputDriver.idle(), step_ctx: ui.StepCtx = ui.StepCtx {}, step_text: HostText = HostText.headless(), ev: HostEvent = HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }, flags: u8 = 0u8, measure_passes: u8 = 0u8 }
 fn ui.engine.RouteDriver.idle() -> RouteDriver
 fn ui.engine.RouteDriver.alive(d: RouteDriver) -> bool
+fn ui.engine.RouteDriver.after_on<Msg>(mut d: RouteDriver, mut w: ui.Scene<Msg>) -> Pump<Msg>
 fn ui.engine.RouteDriver.before_dispatch(d: RouteDriver) -> bool
 fn ui.engine.RouteDriver.abort<Msg>(mut d: RouteDriver, mut w: ui.Scene<Msg>)
 fn ui.engine.begin_hostless_dispatch<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: HostEvent,) -> (bool, InputDriver, Pump<Msg>)
@@ -17785,6 +18724,8 @@ fn ui.engine.wheel_phase_raw(phase: ui.ScrollPhase) -> u32
 fn ui.engine.wheel_phase(mods: u32) -> ui.ScrollPhase
 fn ui.engine.wheel_momentum_phase(mods: u32) -> ui.ScrollPhase
 fn ui.engine.wheel_precise(mods: u32) -> bool
+fn ui.engine.wheel_notch(mods: u32) -> bool
+fn ui.engine.wheel_page(mods: u32) -> bool
 fn ui.engine.pack_wheel_mods(mods: ui.Mods, phase: ui.ScrollPhase, momentum_phase: ui.ScrollPhase, precise: bool,) -> u32
 fn ui.Window.evict_icon_bytes(mut sh: ui.Window, key: [u8]) -> bool needs { ui.WindowHost }
 fn ui.Window.evict_icon(mut sh: ui.Window, key: str) -> bool needs { ui.WindowHost }
@@ -17810,9 +18751,6 @@ fn ui.DisplayMetrics.frame_rect(m: ui.DisplayMetrics) -> ui.Rect
 fn ui.DisplayMetrics.visible_rect(m: ui.DisplayMetrics) -> ui.Rect
 struct ui.engine.LiveAt { node: u32, slot: u32 }
 fn ui.engine.live_group(k: Kind) -> bool
-fn ui.View.paint_group<Msg>(v: View<Msg>) -> Option<u32>
-fn ui.View.live_box<Msg>(mut v: View<Msg>, slot: u32) -> bool
-struct ui.LiveBox { fill: Color, rect: Option<Rect> = .None }
 struct ui.engine.LiveTarget { slot: u32, quad: u32, at: ui.Rect, alpha: f32, clip: ui.Rect, flags: u32, capsule: bool, expected: QuadInst }
 fn ui.engine.live_bindings_ok(d: ui.engine.Decl, s: ui.engine.Shown) -> bool
 fn ui.engine.FrameBuffers.is_live_valid(fb: FrameBuffers) -> bool
@@ -17830,7 +18768,6 @@ struct ui.engine.SidecarCaps { strokes: u64 = 0u64, canvases: u64 = 0u64, tris: 
 fn ui.engine.SidecarCaps.for_cap(cap: u64) -> ui.engine.SidecarCaps
 fn ui.engine.SidecarCaps.record_shown_reserve(mut caps: ui.engine.SidecarCaps, cap: u64)
 fn ui.engine.reserve_decl(mut d: ui.engine.Decl, cap: u64)
-fn ui.reserve_view<Msg>(mut v: View<Msg>, cap: u64)
 fn ui.engine.reserve_laid(mut l: ui.engine.Laid, cap: u64)
 fn ui.engine.reserve_sizes(mut s: SizeInputs, cap: u64)
 fn ui.engine.reserve_shown(mut s: ui.engine.Shown, cap: u64)
@@ -17845,13 +18782,10 @@ fn ui.engine.trim_sidecars(mut v_decl: ui.engine.Decl, mut d_decl: ui.engine.Dec
 fn ui.engine.reserve_access(mut a: ui.engine.Access, cap: u64)
 fn ui.engine.reserve_membership(mut m: Membership, cap: u64)
 fn ui.engine.reserve_frame_data(mut f: FrameData, cap: u64)
-fn ui.Scene.reserve<Msg>(mut w: ui.Scene<Msg>, new_cap: u64)
-fn ui.Scene.trim<Msg>(mut w: ui.Scene<Msg>)
-fn ui.Scene.ensure_capacity<Msg>(mut w: ui.Scene<Msg>, need: u64)
-fn ui.ensure_membership_capacity(mut authority: ui.authority.ControlRegistry, mut members: ui.engine.Membership, cur: u64, need: u64)
 fn ui.Window.present<Msg>(mut sh: ui.Window, mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind, active: bool,) -> u64 needs { ui.WindowHost }
 fn ui.Window.present_offscreen<Msg>(mut sh: ui.Window, mut w: ui.Scene<Msg>, kind: ui.engine.FrameKind, active: bool,) -> u64 needs { ui.WindowHost }
-struct ui.engine.RunDriver { ev: buf<HostEvent>, route: RouteDriver = RouteDriver.idle(), step_ctx: ui.StepCtx = ui.StepCtx {}, step_text: HostText = HostText.headless(), stage: RunStage = .Done, measure_passes: u8 = 0u8, poll_i: u64 = 0u64, poll_n: u64 = 0u64 }
+struct ui.engine.RunDriver { ev: buf<HostEvent>, route: RouteDriver = RouteDriver.idle(), step_ctx: ui.StepCtx = ui.StepCtx {}, step_text: HostText = HostText.headless(), stage: RunStage = .Done, measure_passes: u8 = 0u8, poll_i: u64 = 0u64, poll_n: u64 = 0u64, host_hidden: bool = false }
+fn ui.engine.RunDriver.after_on<Msg>(mut d: RunDriver, mut w: ui.Scene<Msg>) -> ui.engine.Pump<Msg>
 fn ui.engine.RunDriver.begin_measured<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost, MeasureTextHost }
 fn ui.engine.RunDriver.begin<Msg: std.Clone>(mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost }
 fn ui.engine.RunDriver.after_draw_measured<Msg: std.Clone>(move d: RunDriver, mut sh: ui.Window, mut w: ui.Scene<Msg>, wait_ms: u64) -> (RunDriver, Pump<Msg>) needs { ui.WindowHost, MeasureTextHost }
@@ -17871,6 +18805,7 @@ fn ui.Window.host_handle(sh: ui.Window) -> u64
 fn ui.Window.has_cap(sh: ui.Window, bit: u64) -> bool
 fn ui.Window.set_visible(mut sh: ui.Window, visible: bool) needs { ui.WindowHost }
 fn ui.Window.set_title(sh: ui.Window, title: str) -> bool needs { ui.WindowHost }
+fn ui.Window.show_alert(sh: ui.Window, alert: ui.Alert) -> Option<ui.AlertId> needs { ui.WindowHost }
 fn ui.Window.set_theme(mut sh: ui.Window, theme: ui.tokens.Theme) -> bool needs { ui.WindowHost }
 fn ui.Window.set_window_level(mut sh: ui.Window, level: ui.WindowLevel) -> bool needs { ui.WindowHost }
 fn ui.Window.set_logical_size(mut sh: ui.Window, w_pt: u32, h_pt: u32) needs { ui.WindowHost }
@@ -17943,12 +18878,6 @@ fn ui.engine.resolve_tris(decl: ui.engine.Decl, mut shown: ui.engine.Shown)
 fn ui.View.tri<Msg>(mut v: ui.View<Msg>, tri: ui.engine.TriInst)
 fn ui.View.tris<Msg>(mut v: ui.View<Msg>, tris: [ui.engine.TriInst])
 fn ui.View.describe_dialog<Msg>(mut v: ui.View<Msg>)
-enum ui.WaylandLayer { Background, Bottom, Top, Overlay }
-enum ui.WaylandKeyboard { None, OnDemand, Exclusive }
-struct ui.WaylandOptions { layer: Option<ui.WaylandLayer> = .None, top: Option<i32> = .None, right: Option<i32> = .None, bottom: Option<i32> = .None, left: Option<i32> = .None, exclusive_zone: i32 = 0, keyboard: ui.WaylandKeyboard = .OnDemand, output: Option<u32> = .None }
-extern service ui.WaylandHost
-fn ui.Window.open_layer(w: f32, h: f32, title: str, theme: ui.tokens.Theme, mode: ui.SurfaceMode, options: ui.WaylandOptions) -> ui.Window needs { ui.WindowHost, ui.WaylandHost }
-fn ui.Window.uses_layer_shell(sh: ui.Window) -> bool needs { ui.WaylandHost }
 struct uint.U128 { limbs: [u64; 2] = [0u64, 0u64] }
 const uint.U128.BITS: u64 = 128u64
 const uint.U128.BYTES: u64 = 16u64
@@ -18343,10 +19272,10 @@ struct verify.ConformOptions { name: str = "", mode: SweepMode = SweepMode.First
 struct verify.RefineOptions { name: str = "", max_stutter: u64 = 0u64, mode: SweepMode = SweepMode.FirstFailure }
 fn verify.Spec.try_conform<M: Model<S, A> + Named<A>, T: Sut<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: ConformOptions,) -> Proof<A>
 fn verify.Spec.conform<M: Model<S, A> + Named<A>, T: Sut<S, A>, S: std.Clone + std.Eq + std.Hash, A: std.Clone>(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: ConformOptions,) needs { std.test.Asserts }
-fn verify.Spec.try_refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) -> Proof<A>
-fn verify.Spec.refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) needs { std.test.Asserts }
-fn verify.Spec.try_refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) -> Proof<A>
-fn verify.Spec.refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq, I: std.Clone + std.Eq, Snap: std.Clone + std.Eq, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) needs { std.test.Asserts }
+fn verify.Spec.try_refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq + std.Storable, I: std.Clone + std.Eq + std.Storable, Snap: std.Clone + std.Eq + std.Storable, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) -> Proof<A>
+fn verify.Spec.refine< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq + std.Storable, I: std.Clone + std.Eq + std.Storable, Snap: std.Clone + std.Eq + std.Storable, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {},) needs { std.test.Asserts }
+fn verify.Spec.try_refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq + std.Storable, I: std.Clone + std.Eq + std.Storable, Snap: std.Clone + std.Eq + std.Storable, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) -> Proof<A>
+fn verify.Spec.refine_out< M: Model<S, A> + Named<A>, T: Sut<I, A> + Snapshot<Snap>, S: std.Clone + std.Eq + std.Hash, A: std.Clone + std.Eq + std.Storable, I: std.Clone + std.Eq + std.Storable, Snap: std.Clone + std.Eq + std.Storable, >(s: Spec<M, S, A, Exact<M, S>>, g: Space<S, A, Exact<M, S>>, mut sut: T, options: RefineOptions, project: I -> S from {}, check_out: (S, A, T) -> bool,) needs { std.test.Asserts }
 fn verify.internal.chart_node(id: str, label: str, mark: verify.ChartMark, targets: [str], via: Option<str>) -> verify.ChartNode
 fn verify.internal.chart_push_nested(mut out: str, prefix: str, child_id: str, child_detail: str)
 fn verify.internal.chart_struct_id(type_name: str, detail: str) -> str
@@ -18387,7 +19316,7 @@ struct verify.Shrunk { draws: Vec<u64>, frames: Vec<StepFrame>, replays: u64, st
 fn verify.Shrunk.internal_error(s: Shrunk) -> Option<str>
 struct verify.ShrinkReport { draws_before: u64, draws_after: u64, replays: u64, stopped: bool }
 enum verify.RenderedInput { Diff { input: str, fast: str, oracle: str } }
-enum verify.WitnessOrigin { Trial { attempt: u64, trial_seed: u64, campaign_seed: u64, rejected_before: u64, draws: Vec<u64>, token: Option<str>, steps: Option<u64> = .None, }, CampaignEnd { seed: u64, attempted: u64 } }
+enum verify.WitnessOrigin { Trial { attempt: u64, trial_seed: u64, campaign_seed: Option<u64>, rejected_before: u64, draws: Vec<u64>, token: Option<str>, steps: Option<u64> = .None, }, CampaignEnd { seed: u64, attempted: u64 } }
 struct verify.TapeWitness { origin: WitnessOrigin, shrink: ShrinkReport, masked: u64, rendered: Option<RenderedInput> = .None, .. }
 fn verify.TapeWitness.token(w: TapeWitness) -> Option<str>
 struct verify.FailureReport { id: FailureId, detail: str, witness: TapeWitness }
@@ -19043,17 +19972,10 @@ fn vt.Rgb.new(r: u8, g: u8, b: u8) -> Rgb
 enum vt.Underline { None, Single, Double, Curly, Dotted, Dashed }
 fn vt.Underline.to_u64(u: Underline) -> u64
 fn vt.Underline.from_sgr(code: u64) -> Underline
-struct vt.PackedColor { .. }
 enum vt.Color { Default, Indexed(u8), Rgb { r: u8, g: u8, b: u8 } }
-fn vt.PackedColor.default() -> PackedColor
-fn vt.PackedColor.from_raw(raw: u32) -> PackedColor
-fn vt.PackedColor.raw(c: PackedColor) -> u32
-fn vt.PackedColor.indexed(idx: u8) -> PackedColor
-fn vt.PackedColor.rgb(r: u8, g: u8, b: u8) -> PackedColor
-fn vt.PackedColor.from_color(c: Color) -> PackedColor
-fn vt.PackedColor.is_default(c: PackedColor) -> bool
-fn vt.PackedColor.to_color(c: PackedColor) -> Color
-struct vt.Style { fg: PackedColor = PackedColor.default(), bg: PackedColor = PackedColor.default(), underline_color: PackedColor = PackedColor.default(), attrs: u16 = 0u16, underline: Underline = .None }
+fn vt.Color.to_packed(c: Color) -> ui.tokens.PackedColor
+fn vt.Color.from_packed(c: ui.tokens.PackedColor) -> Color
+struct vt.Style { fg: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), bg: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), underline_color: ui.tokens.PackedColor = ui.tokens.PackedColor.default(), attrs: u16 = 0u16, underline: Underline = .None }
 fn vt.Style.default() -> Style
 fn vt.Style.is_default(s: Style) -> bool
 fn vt.Style.fg(s: Style) -> Color
@@ -19233,6 +20155,8 @@ struct walk.GlobOptions { case_insensitive: bool = false, cross_separator: bool 
 fn walk.GlobOptions.default() -> GlobOptions
 fn walk.glob_at_bytes(pat: str, text: [u8], case_mode: CaseMode) -> bool
 fn walk.glob_at_bytes_with(pat: str, text: [u8], options: GlobOptions) -> bool
+enum walk.GlobstarMode { Double MultiStar }
+fn walk.glob_at_plain_bytes(pat: [u8], text: [u8], case_mode: CaseMode, globstar: GlobstarMode = .Double,) -> bool
 enum walk.Tier { Global, Exclude, Gitignore, Ignore, Rgignore, FdIgnore }
 enum walk.BaseKind { UnderRoot, Ancestor }
 struct walk.Ignore { .. }
@@ -19298,14 +20222,8 @@ fn walk.publish_and_release_dig(dig_mx: std.sync.Mutex<DigBank>, move dig: DirIg
 fn walk.bank_publish(mut bank: DigBank, move dig: DirIgnore, init_refs: u64, old_dig_id: u64) -> u64
 fn walk.publish_dig(dig_mx: std.sync.Mutex<DigBank>, move dig: DirIgnore, init_refs: u64) -> u64
 fn walk.resolve_dig(dig_mx: std.sync.Mutex<DigBank>, dig_id: u64) -> DirIgnore
-struct walk.RawOptions { roots: Vec<std.bytes.Bytes>, hidden: bool = false, no_ignore: bool = false, gitignore: GitIgnorePolicy = GitIgnorePolicy.RepoOnly, max_depth: Option<u64> = Option.None, excludes: Vec<Glob> = [], enter_git: bool = false, sorted: bool = true, global_ignore: Option<str> = Option.None, tool: ToolIgnore = ToolIgnore.Rgignore, ignore: IgnoreOptions = IgnoreOptions.default(), one_file_system: bool = false }
-fn walk.RawOptions.new(roots: Vec<std.bytes.Bytes>) -> RawOptions
-fn walk.RawOptions.from_strs(roots: Vec<str>) -> RawOptions
-struct walk.RawEntry { path: std.bytes.Bytes, rel: std.bytes.Bytes, name: std.bytes.Bytes, kind: std.sys.FileKind, depth: u64 }
-struct walk.RawWalk { opts: RawOptions, ig: Ignore, root_at: u64, bad: Option<str>, errors: Vec<str>, repo: bool, .. }
-fn walk.RawWalk.new(opts: RawOptions) -> RawWalk
-fn walk.RawWalk.all_errors(w: RawWalk) -> [str]
 fn walk.dir_dev(fd: std.os.DirFd) -> Option<u64> needs { std.os.Libc }
+fn walk.dir_file_id(fd: std.os.DirFd) -> Option<std.sys.FileId> needs { std.os.Libc } fails { std.os.Errno }
 fn walk.new_cstr(s: str) -> std.bytes.Bytes
 fn walk.join_path_cstr(parent_cstr: std.bytes.Bytes, leaf: [u8]) -> std.bytes.Bytes
 fn walk.open_dir_under_opt(root_dir: std.os.DirFd, path_cstr: std.bytes.Bytes, rel_off: u32, follow: bool) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno }
@@ -19315,7 +20233,7 @@ fn walk.resolve_dirent_kind(dir: std.os.DirFd, dent_buf: std.bytes.Bytes, ent: s
 struct walk.RawListConfig { scan_ignore_dots: bool = true, sort_entries: bool = true, files_and_dirs_only: bool = false, drop_hidden: bool = false, drop_hidden_dirs: bool = false, nul_terminate: bool = false, filter_files: bool = false, follow: bool = false, want_meta: bool = false }
 fn walk.list_dir_raw(dir: std.os.DirFd, cfg: RawListConfig, keep_file: [u8] -> bool, mut dent_buf: std.bytes.Bytes, mut names: std.bytes.Bytes, mut items: Vec<RawDirItem>,) -> DirMeta needs { std.os.Libc, DarwinBulkSys } fails { std.os.Errno }
 fn walk.read_ignore_path_bytes(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } fails { std.os.Errno }
-fn walk.RawWalk.next(mut w: RawWalk) -> Option<RawEntry> needs { std.sys.Fs, std.os.Libc, DarwinBulkSys }
+fn walk.Walk.next_raw(mut w: Walk) -> Option<Entry> needs { std.sys.Fs, std.os.Libc, DarwinBulkSys }
 struct walk.RootIgnore { root: Ignore, global: Ignore, custom: Ignore, in_repo: bool, custom_on: bool = true, custom_fold: bool = false }
 fn walk.RootIgnore.empty() -> RootIgnore
 fn walk.RootIgnore.add_custom_ignore_bytes(mut r: RootIgnore, base: [u8], data: [u8])
@@ -19340,11 +20258,12 @@ struct walk.IgnoreOptions { no_ignore_dot: bool = false, no_ignore_global: bool 
 fn walk.IgnoreOptions.default() -> IgnoreOptions
 struct walk.RawDirItem { off: u32, len: u32, kind: std.sys.FileKind, hidden: bool = false, ino: u64 = 0u64, meta: BulkMeta = BulkMeta {} }
 struct walk.DirMeta { local_git: std.Option<std.sys.FileKind>, has_gitignore: bool, has_ignore: bool, has_rgignore: bool, has_fdignore: bool }
-struct walk.Entry { path: str, rel: str, name: str, kind: std.sys.FileKind, depth: u64 }
-struct walk.Options { roots: std.Vec<str>, hidden: bool, no_ignore: bool, gitignore: GitIgnorePolicy, max_depth: u64, excludes: std.Vec<Glob>, enter_git: bool, sorted: bool = true, global_ignore: std.Option<str> = std.Option.None, ignore: IgnoreOptions = IgnoreOptions.default() }
-fn walk.Options.new(roots: std.Vec<str>) -> Options
+struct walk.Entry { path: std.path.OsPath, rel: std.path.OsPath, name: std.path.OsPath, kind: std.sys.FileKind, depth: u64 }
+struct walk.Options { roots: std.Vec<std.path.OsPath>, hidden: bool = false, no_ignore: bool = false, gitignore: GitIgnorePolicy = GitIgnorePolicy.RepoOnly, max_depth: std.Option<u64> = std.Option.None, excludes: std.Vec<Glob> = [], enter_git: bool = false, sorted: bool = true, global_ignore: std.Option<str> = std.Option.None, tool: ToolIgnore = ToolIgnore.Rgignore, ignore: IgnoreOptions = IgnoreOptions.default(), one_file_system: bool = false }
+fn walk.Options.new(move roots: std.Vec<std.path.OsPath>) -> Options
+fn walk.Options.from_strs(roots: [str]) -> Options
 struct walk.Walk { opts: Options, ig: Ignore, root_at: u64, bad: std.Option<str>, errors: std.Vec<str>, repo: bool, .. }
-fn walk.Walk.new(opts: Options) -> Walk
+fn walk.Walk.new(move opts: Options) -> Walk
 fn walk.Walk.all_errors(w: Walk) -> [str]
 fn walk.hidden_allowed(whitelisted: bool, verdict: std.Option<bool>) -> bool
 enum walk.IgnoreRead { Ok { data: std.bytes.Bytes }, Skipped, Io { kind: std.sys.IoKind } }
