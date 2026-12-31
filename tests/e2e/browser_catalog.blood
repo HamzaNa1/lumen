@@ -277,7 +277,8 @@ priv fn browser_health(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.s
     d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
     d.enabled(p,pw.button("Refresh"),true)?
     d.routes(p,[mock_code(health,503)])?
-    d.advance(p,15001,false)?
+    // Run the intervening WebSocket heartbeats. Jumping straight to the poll forces a reconnect and a second refresh.
+    d.advance(p,15001,true)?
     d.contains(p,pw.role("status",""),"unavailable")?
     d.exact_count(p,active,0)?
     stop_playback(mut d,lab,token,session)?
@@ -285,16 +286,19 @@ priv fn browser_health(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.s
     d.activate(p,"Refresh")?
     d.visible(p,active)?
     d.lacks(p,active,"Film")?
+    d.trace(p)?
+    let before = d.times(p,"request","GET",health)
     d.routes(p,[pw.Rule {exact:health.clone(),count:1}])?
     d.hover(p,pw.link("View job log"))?
     d.mouse_down(p)?
-    d.advance(p,15001,false)?
+    d.advance(p,15001,true)?
     let update = d.hold_request(p,"")?
     d.enabled(p,pw.button("Refresh"),false)?
     d.release(update)?
     d.enabled(p,pw.button("Refresh"),true)?
     d.mouse_up(p)?
     d.visible(p,pw.role("heading","Job log"))?
+    check(d.times(p,"request","GET",health) == before+1,"Expected one scheduled health refresh while the job log link was pressed.")?
     let all = pw.role("tab","All 2")
     let failed = pw.role("tab","Failed 0")
     let run = pw.first(".job-run-toggle")
@@ -338,9 +342,8 @@ priv fn browser_health(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.s
     d.visible(p,run)?
     d.click(p,pw.link("Home"))?
     d.exact_count(p,active,0)?
-    d.trace(p)?
     d.advance(p,30001,false)?
-    check(d.times(p,"request","GET",health) == 0,"Health still refreshed on Home.")?
+    check(d.times(p,"request","GET",health) == before+1,"Health still refreshed on Home.")?
     d.close(p.context)?
 }
 
