@@ -66,25 +66,30 @@ priv fn pipeline(v: Video, threads: u64) -> bool needs { std.tasks.Tasks } {
     threads != 1 && std.tasks.Tasks.width() >= 2 && v.height >= 360
 }
 
-// Split decode and encode workers within the requested thread budget so the two stages
-// run concurrently without SMT oversubscription.
+// Split decode and encode workers within the requested thread budget.
+// On hard 2-core pools (pool == 2 && w == 2) avoid oversubscription with (1,1).
+// For w >= 4, decode averages ~55% of its cap across wave barriers, so giving both
+// stages sufficient lanes keeps the physical cores utilized without starving either end.
 priv fn pipeline_threads(height: u64, threads: u64, progressive: bool = false) -> (u64,u64) needs { std.tasks.Tasks } {
     let pool = std.tasks.Tasks.width()
     let w = parallelism(threads)
     if pool == 2 && w == 2 { return (1,1) }
     if w <= 3 || pool < 3 { return (w,w) }
     if height > 0 && height <= 480 {
-        let dec = std.num.max(2u64,w-1)
-        let enc = std.num.max(1u64,w-dec)
-        return (dec,enc)
+        let enc = if w >= 6 { 2u64 } else { 1u64 }
+        return (w,enc)
     }
     if height > 0 && height <= 720 {
-        let dec = std.num.max(2u64,w-2)
-        let enc = std.num.max(1u64,w-dec)
+        let enc = std.num.clamp(w/2,2u64,4u64)
+        return (w,enc)
+    }
+    if progressive {
+        let dec = std.num.max(4u64,w*3/4)
+        let enc = std.num.clamp(w*3/4,2u64,6u64)
         return (dec,enc)
     }
-    let enc = if progressive { std.num.clamp(w*5/8,2u64,6u64) } else { std.num.clamp(w/2,2u64,5u64) }
-    let dec = std.num.max(2u64,w-enc)
+    let dec = std.num.max(4u64,w*3/4)
+    let enc = std.num.clamp(w*5/8,2u64,5u64)
     (dec,enc)
 }
 

@@ -1985,6 +1985,7 @@ priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [A
     let y = w*rows*256
     let end = y+y/2
     let lanes = std.num.max(1u64,std.num.min(workers,std.tasks.Tasks.width()))
+    if lanes > 6 && (rows&3) == 0 { lanes = 6 }
     let step = (end+w*256*lanes-1)/(w*256*lanes)*w*256
     let count = (end+step-1)/step
     let channels = Vec.new_linear<std.sync.Channel<AvcBoundaryU8>>()
