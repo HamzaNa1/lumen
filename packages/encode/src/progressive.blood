@@ -551,7 +551,7 @@ pub fn Progressive.can_stream(p: Progressive) -> bool needs { std.tasks.Tasks } 
 }
 
 pub fn Progressive.open_stream(mut p: Progressive) -> (ProgressivePipe,ProgressiveCursor) needs { std.tasks.Tasks } {
-    let depth = group_size(p.format)+4
+    let depth = group_size(p.format)+8
     let init = std.sync.Channel.new<ProgressiveInit>(1)
     let jobs = std.sync.Channel.new<ProgressiveJob>(depth)
     let free = std.sync.Channel.new<Vec<u8>>(depth)

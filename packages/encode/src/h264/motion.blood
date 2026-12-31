@@ -66,11 +66,21 @@ priv fn predict_motion(neighbors: Surround, mb: Coded, part: u64) -> Vector {
     Vector { x:median(a.value.x,b.value.x,c.value.x),y:median(a.value.y,b.value.y,c.value.y) }
 }
 
+priv fn build_motion_cost_table() -> [u8;256] {
+    let t = [0u8;256]
+    for x in 0u64..256 {
+        t[x] = (1+2*(63-(2*x+1).leading_zeros())).to_u8()
+    }
+    t
+}
+
+priv const MOTION_COST_U8: [u8;256] = build_motion_cost_table()
+
 @inline(always)
 @overflow(wrap)
 priv fn motion_cost(value: i16, predicted: i16) -> u64 {
     let x = (value.to_i64()-predicted.to_i64()).unsigned_abs()
-    1+2*(63-(2*x+1).leading_zeros())
+    if x < 256 { MOTION_COST_U8[x].to_u64() } else { 1+2*(63-(2*x+1).leading_zeros()) }
 }
 
 @inline

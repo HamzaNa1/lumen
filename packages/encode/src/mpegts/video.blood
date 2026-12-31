@@ -292,7 +292,7 @@ pub fn VideoSegment.write_all(mut part: VideoSegment, mut mux: Transport,
     if cancelled() { fail .Limit }
     let encoder = std.mem.replace(mut part.cpu,.Empty)
     if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.enc_threads)? } }
-    let depth = group_size(part.video)+4
+    let depth = group_size(part.video)+8
     let init = std.sync.Channel.new<SegmentInit>(1)
     let jobs = std.sync.Channel.new<SegmentJob>(depth)
     let free = std.sync.Channel.new<Vec<u8>>(depth)
