@@ -319,10 +319,16 @@ priv fn filter_pair(a: i16, b: i16) -> simd<i16,16> {
     std.simd.i16x16.from_array([a,b,a,b,a,b,a,b,a,b,a,b,a,b,a,b])
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn clamp_u8_i32(x: i32) -> u8 {
+    if x < 0 { 0u8 } else if x > 255 { 255u8 } else { x.to_u8() }
+}
+
 // For 2:1 reduction only the two outer pixels on each side need clipped weights.
 @overflow(wrap)
 priv fn half_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
-    for x in 0u64..2 { dst[x] = std.num.clamp(horizontal_filter(line,filters[x]),0i32,255i32).to_u8() }
+    for x in 0u64..2 { dst[x] = clamp_u8_i32(horizontal_filter(line,filters[x])) }
     let f = filters[2].weights
     let a = filter_pair(f[0],f[1])
     let b = filter_pair(f[2],f[3])
@@ -346,21 +352,15 @@ priv fn half_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
 @inline(always)
 @overflow(wrap)
 priv fn sum4_i32x4(a: simd<i32,4>, b: simd<i32,4>, c: simd<i32,4>, d: simd<i32,4>) -> simd<i32,4> {
-    let x0 = std.simd.i32x4.to_array(a)
-    let x1 = std.simd.i32x4.to_array(b)
-    let x2 = std.simd.i32x4.to_array(c)
-    let x3 = std.simd.i32x4.to_array(d)
-    let t0 = std.simd.i32x4.from_array([x0[0],x1[0],x2[0],x3[0]])
-    let t1 = std.simd.i32x4.from_array([x0[1],x1[1],x2[1],x3[1]])
-    let t2 = std.simd.i32x4.from_array([x0[2],x1[2],x2[2],x3[2]])
-    let t3 = std.simd.i32x4.from_array([x0[3],x1[3],x2[3],x3[3]])
-    t0+t1+t2+t3
+    let ab = player.i32x4_unpcklo(a,b)+player.i32x4_unpckhi(a,b)
+    let cd = player.i32x4_unpcklo(c,d)+player.i32x4_unpckhi(c,d)
+    player.combine_lo64_i32(ab,cd)+player.combine_hi64_i32(ab,cd)
 }
 
 // For 3:2 reduction (e.g. 1080p to 720p), interior even and odd pixels share two fixed 6-tap kernels.
 @overflow(wrap)
 priv fn three_two_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
-    for x in 0u64..2 { dst[x] = std.num.clamp(horizontal_filter8(line,filters[x]),0i32,255i32).to_u8() }
+    for x in 0u64..2 { dst[x] = clamp_u8_i32(horizontal_filter8(line,filters[x])) }
     let we = std.simd.i16x8.load_slice(filters[2].weights,0)
     let wo = std.simd.i16x8.load_slice(filters[3].weights,0)
     let round = std.simd.i32x4.splat(8192)
@@ -404,7 +404,7 @@ priv fn three_two_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 
 // For 3:1 reduction (e.g. 1080p to 360p), interior pixels share one fixed 12-tap kernel at stride 3.
 @overflow(wrap)
 priv fn three_one_row(line: [i16], filters: [AxisFilter], mut dst: [u8]) -> u64 {
-    for x in 0u64..2 { dst[x] = std.num.clamp(horizontal_filter(line,filters[x]),0i32,255i32).to_u8() }
+    for x in 0u64..2 { dst[x] = clamp_u8_i32(horizontal_filter(line,filters[x])) }
     let w0 = std.simd.i16x8.load_slice(filters[2].weights,0)
     let w1 = std.simd.i16x8.load_slice(filters[2].weights,8)
     let round = std.simd.i32x4.splat(8192)
@@ -450,19 +450,19 @@ priv fn scale_rows_with(src: player.Yuv, p: player.YuvPlane, t: Planes, begin: u
                 dst[row+x+3] = values[3].to_u8()
                 x += 4
             }
-            for i in x..w { dst[row+i] = std.num.clamp(horizontal_filter8(line,tx[i]),0i32,255i32).to_u8() }
+            for i in x..w { dst[row+i] = clamp_u8_i32(horizontal_filter8(line,tx[i])) }
         } else {
             while x+4 <= w {
                 let packed = std.simd.i32x4.from_array([horizontal_filter(line,tx[x]),horizontal_filter(line,tx[x+1]),
                     horizontal_filter(line,tx[x+2]),horizontal_filter(line,tx[x+3])])
-                let values = std.simd.i32x4.to_array(std.simd.i32x4.clamp(packed,0,255))
+                let values = std.simd.i32x4.to_array(i32x4_clamp(packed,0,255))
                 dst[row+x] = values[0].to_u8()
                 dst[row+x+1] = values[1].to_u8()
                 dst[row+x+2] = values[2].to_u8()
                 dst[row+x+3] = values[3].to_u8()
                 x += 4
             }
-            for i in x..w { dst[row+i] = std.num.clamp(horizontal_filter(line,tx[i]),0i32,255i32).to_u8() }
+            for i in x..w { dst[row+i] = clamp_u8_i32(horizontal_filter(line,tx[i])) }
         }
     }
 }

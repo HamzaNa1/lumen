@@ -13,7 +13,9 @@ priv fn edge_strength(a: Coded, b: Coded, vertical: bool, k: u64) -> [u8;4] {
         if k&1 != 0 { continue }
         let v = b.motion[quadrant(current)]
         let u = a.motion[quadrant(prev)]
-        if (v.x-u.x).to_i64().abs() >= 4 || (v.y-u.y).to_i64().abs() >= 4 { result[i] = 1 }
+        let dx = (v.x-u.x).to_i64()
+        let dy = (v.y-u.y).to_i64()
+        if dx >= 4 || dx <= -4 || dy >= 4 || dy <= -4 { result[i] = 1 }
     }
     result
 }

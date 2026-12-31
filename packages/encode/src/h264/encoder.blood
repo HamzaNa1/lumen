@@ -590,7 +590,8 @@ priv fn narrow_i16_to_u8(src: [i16], from: u64, mut dst: [u8], at: u64, len: u64
         i += 16
     }
     while i < len {
-        dst[at+i] = std.num.clamp(s[i],0i16,255i16).to_u8()
+        let v = s[i]
+        dst[at+i] = if v < 0 { 0u8 } else if v > 255 { 255u8 } else { v.to_u8() }
         i += 1
     }
 }

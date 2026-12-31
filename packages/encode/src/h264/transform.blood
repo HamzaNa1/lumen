@@ -474,7 +474,10 @@ priv fn restore4(mut pixels: [i16], at: u64, stride: u64, q: Quantizer, coeff: [
         if value == 0 { return }
         for y in 0u64..4 {
             let k = at+y*stride
-            for x in k..k+4 { pixels[x] = std.num.clamp(pixels[x].to_i32()+value,0i32,255i32).to_i16() }
+            for x in k..k+4 {
+                let v = pixels[x].to_i32()+value
+                pixels[x] = if v < 0 { 0i16 } else if v > 255 { 255i16 } else { v.to_i16() }
+            }
         }
         return
     }

@@ -29,7 +29,9 @@ priv fn candidate(mb: Coded, i: u64) -> Candidate {
 
 @inline(always)
 priv fn median(a: i16, b: i16, c: i16) -> i16 {
-    std.num.clamp(c,std.num.min(a,b),std.num.max(a,b))
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    if c < lo { lo } else if c > hi { hi } else { c }
 }
 
 priv fn predict_motion(neighbors: Surround, mb: Coded, part: u64) -> Vector {

@@ -1,7 +1,10 @@
 namespace encode
 
 @inline(always)
-priv fn limited(x: i64, white: i64) -> u8 { std.num.clamp(x,16,white).to_u8() }
+@overflow(wrap)
+priv fn limited(x: i64, white: i64) -> u8 {
+    if x < 16 { 16u8 } else if x > white { white.to_u8() } else { x.to_u8() }
+}
 
 @inline(always)
 @overflow(trap)

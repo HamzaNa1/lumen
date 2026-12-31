@@ -10,7 +10,8 @@ priv fn vp_strength(h: VpHeader, config: VpConfig, segment: u64, m: VpMode) -> i
     let level = h.level
     if h.seg {
         let q = config.strength[segment]
-        level = std.num.clamp(if config.absolute { q } else { level+q },0,63)
+        let v = if config.absolute { q } else { level+q }
+        level = if v < 0 { 0i64 } else if v > 63 { 63i64 } else { v }
     }
     if h.adjust {
         let delta = config.adjustments
@@ -21,7 +22,7 @@ priv fn vp_strength(h: VpHeader, config: VpConfig, segment: u64, m: VpMode) -> i
         else if m.mode == 4 { level += delta[7] }
         else { level += delta[6] }
     }
-    std.num.clamp(level,0,63)
+    if level < 0 { 0i64 } else if level > 63 { 63i64 } else { level }
 }
 
 @inline(always)
@@ -270,7 +271,8 @@ priv fn vp_filter_row(mut pix: [u8], mut top: [u8], row_off: u64, h: VpHeader, f
         if f.level == 0 { continue }
         let inner = f.level.to_i64()
         if sharp > 0 {
-            inner = std.num.clamp(inner>>sharp_shift,1,sharp_max)
+            let v = inner>>sharp_shift
+            inner = if v < 1 { 1i64 } else if v > sharp_max { sharp_max } else { v }
         }
         let threshold = if f.level >= 40 { if h.key { 2i32 } else { 3i32 } }
             else if !h.key && f.level >= 20 { 2i32 } else if f.level >= 15 { 1i32 } else { 0i32 }

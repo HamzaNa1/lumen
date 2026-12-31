@@ -119,8 +119,11 @@ priv fn candidates(pic: Picture, pos: MbPos, zone: Part, list: u64) -> [Motion;3
     [a,b,c]
 }
 
+@inline(always)
 priv fn median(a: i16, b: i16, c: i16) -> i16 {
-    std.num.clamp(c,std.num.min(a,b),std.num.max(a,b))
+    let lo = if a < b { a } else { b }
+    let hi = if a < b { b } else { a }
+    if c < lo { lo } else if c > hi { hi } else { c }
 }
 
 priv fn predictor(n: [Motion;3], zone: Part, index: i8, skipped: bool) -> Motion {

@@ -36,8 +36,9 @@ priv fn intra_modes(mut c: Entropy, mut mb: Mb, a: Mb, b: Mb, p: Pps) fails { Er
     }
 }
 
-@inline
-priv fn clip8(x: i64) -> u8 { std.num.clamp(x,0,255).to_u8() }
+@inline(always)
+@overflow(wrap)
+priv fn clip8(x: i64) -> u8 { if x < 0 { 0u8 } else if x > 255 { 255u8 } else { x.to_u8() } }
 
 @inline
 priv fn avg(a: i64, b: i64) -> i64 { (a+b+1)>>1 }
