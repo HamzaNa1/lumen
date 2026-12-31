@@ -25,6 +25,7 @@ struct VideoDevice {
 };
 
 VideoDevice *va_open(const VideoConfig *, const char *);
+void va_warm(const char *);
 VideoDevice *nv_open(const VideoConfig *, int);
 
 static inline void upload_nv12(const VideoConfig *c, const uint8_t *restrict src, uint8_t *restrict y,

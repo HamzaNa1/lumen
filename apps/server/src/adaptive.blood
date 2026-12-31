@@ -81,10 +81,16 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
             ?? { fail service_unavailable("Cannot convert this audio track") }
     }
     let threads = settings.threads.to_u64()
-    let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
-        threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r),settings.encoder != "cpu")
-        ?? { fail service_unavailable("Cannot read this video track") }
     if settings.encoder == "vaapi" {
+        let warm_gpu = gpu.clone()
+        let opened = scope {
+            let warm = fork { warm_device("vaapi",warm_gpu) }
+            let res = try encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
+                threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r),true)
+            std.tasks.Task.join_ok(move warm)
+            move res
+        }
+        let .Ok(piece) = move opened else { fail service_unavailable("Cannot read this video track") }
         let depth = 10u64
         let jobs = std.sync.Channel.new<VaapiJob>(depth)
         let free = std.sync.Channel.new<Vec<u8>>(depth)
@@ -122,6 +128,9 @@ priv fn make_segment(r: net.Request, cfg: Config, conn: db.Connection, media: Me
         let _ = produced?
         return encode.Transport.finish(move done.mux) ?? { fail service_unavailable("Empty video piece") }
     }
+    let piece = encode.VideoSegment.open(size,start,duration.to_u64(),level.height.to_u64(),level.kbps.to_u64()*1000,
+        threads,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r),settings.encoder != "cpu")
+        ?? { fail service_unavailable("Cannot read this video track") }
     let mux = encode.Transport.video()
     if settings.encoder == "cpu" {
         piece.write_all(mut mux,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {

@@ -14,10 +14,20 @@ priv struct DeviceConfig {
 }
 
 priv shareable extern service VideoDevices {
+    fn warm(va: i32, device: std.ffi.CStr) = "lumen_video_warm"
     fn open(config: DeviceConfig, va: i32, device: std.ffi.CStr) -> u64 = "lumen_video_open"
     fn submit(handle: u64, frame: u32, src: [u8], sps: [u8], pps: [u8]) -> i32 = "lumen_video_submit"
     fn receive(handle: u64, mut dst: [u8]) -> i32 = "lumen_video_receive"
     fn close(handle: u64) = "lumen_video_close"
+}
+
+priv fn warm_device(backend: str, gpu: str) needs { VideoDevices } {
+    if backend != "vaapi" { return }
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(gpu)) is .Ok(name) {
+            VideoDevices.warm(1,name)
+        }
+    }
 }
 
 priv struct DeviceEncoder {
@@ -41,7 +51,7 @@ priv fn open_device(v: encode.Video, backend: str, gpu: str) -> DeviceEncoder ne
         VideoDevices.open(params,if backend == "vaapi" {1} else {0},name)
     }
     if handle == 0 { fail unavailable }
-    let cap = std.num.min(16777216u64,v.width*v.height*2+131072)
+    let cap = std.num.min(16777216u64,v.width*v.height+262144)
     DeviceEncoder { handle,format:v,headers,packet:Vec.filled(cap,0u8) }
 }
 

@@ -1,5 +1,20 @@
 #include "video.h"
 
+void lumen_video_warm(int va, const char *device) {
+#ifdef __linux__
+    if (!va || !device) return;
+    const char prefix[] = "/dev/dri/renderD";
+    if (strncmp(device, prefix, sizeof(prefix) - 1)) return;
+    const char *digits = device + sizeof(prefix) - 1;
+    size_t n = strspn(digits, "0123456789");
+    if (n == 0 || n > 5 || digits[n]) return;
+    va_warm(device);
+#else
+    (void)va;
+    (void)device;
+#endif
+}
+
 uintptr_t lumen_video_open(const VideoConfig *c, int va, const char *device) {
 #ifdef __linux__
     if (!c->width || !c->height || (c->width | c->height) & 1 || c->width > 8192 ||

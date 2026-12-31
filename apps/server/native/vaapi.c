@@ -1,6 +1,7 @@
 #include "video.h"
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <va/va.h>
@@ -21,7 +22,8 @@ enum { VA_SLOTS = 4, VA_REFS = 3, VA_SURFACES = VA_SLOTS + VA_REFS };
 typedef struct {
     VideoDevice base;
     void *lib, *drm;
-    int fd, initialized, allocated;
+    int fd, initialized, allocated, shared;
+    int major, minor;
     VADisplay dpy;
     VAContextID context;
     VAConfigID config;
@@ -37,7 +39,89 @@ typedef struct {
 #undef DECLARE
 } Va;
 
-static void va_close(VideoDevice *device) {
+typedef struct {
+    void *lib, *drm;
+    int fd, initialized;
+    int major, minor;
+    dev_t rdev;
+    unsigned active;
+    VADisplay dpy;
+    __typeof__(vaGetDisplayDRM) *get_display;
+    __typeof__(vaSyncBuffer) *sync_buffer;
+#define DECLARE(name) __typeof__(name) *name;
+    VA_API(DECLARE)
+#undef DECLARE
+} VaDriver;
+
+static pthread_mutex_t va_driver_mu = PTHREAD_MUTEX_INITIALIZER;
+static VaDriver va_driver = { .fd = -1 };
+
+static void va_copy_driver(Va *v, const VaDriver *d) {
+    v->dpy = d->dpy;
+    v->major = d->major;
+    v->minor = d->minor;
+    v->sync_buffer = d->sync_buffer;
+#define COPY(name) v->name = d->name;
+    VA_API(COPY)
+#undef COPY
+}
+
+static int va_init_driver(VaDriver *d, int fd, dev_t rdev) {
+    if (!d->lib) d->lib = dlopen("libva.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!d->drm) d->drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!d->lib || !d->drm) return 0;
+#define LOAD(name) if (!(d->name = dlsym(d->lib, #name))) return 0;
+    VA_API(LOAD)
+#undef LOAD
+    d->sync_buffer = dlsym(d->lib, "vaSyncBuffer");
+    d->get_display = dlsym(d->drm, "vaGetDisplayDRM");
+    if (!d->get_display || !(d->dpy = d->get_display(fd)) ||
+        d->vaInitialize(d->dpy, &d->major, &d->minor)) {
+        d->dpy = NULL;
+        return 0;
+    }
+    d->fd = fd;
+    d->rdev = rdev;
+    d->initialized = 1;
+    return 1;
+}
+
+static void va_drop_driver_locked(void) {
+    if (va_driver.initialized) {
+        va_driver.vaTerminate(va_driver.dpy);
+        va_driver.initialized = 0;
+        va_driver.dpy = NULL;
+    }
+    if (va_driver.fd >= 0) {
+        close(va_driver.fd);
+        va_driver.fd = -1;
+    }
+    va_driver.rdev = 0;
+}
+
+void va_warm(const char *path) {
+    int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) || !S_ISCHR(info.st_mode)) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    pthread_mutex_lock(&va_driver_mu);
+    if (va_driver.initialized && va_driver.rdev == info.st_rdev) {
+        pthread_mutex_unlock(&va_driver_mu);
+        close(fd);
+        return;
+    }
+    if (!va_driver.initialized && va_driver.active == 0) {
+        if (!va_init_driver(&va_driver, fd, info.st_rdev)) close(fd);
+        pthread_mutex_unlock(&va_driver_mu);
+        return;
+    }
+    pthread_mutex_unlock(&va_driver_mu);
+    close(fd);
+}
+
+static void va_close_inner(VideoDevice *device, int invalidate) {
     Va *v = (Va *)device;
     for (unsigned i = 0; i < VA_SLOTS; ++i) {
         if (v->coded[i] != VA_INVALID_ID) v->vaDestroyBuffer(v->dpy, v->coded[i]);
@@ -46,11 +130,22 @@ static void va_close(VideoDevice *device) {
     if (v->context != VA_INVALID_ID) v->vaDestroyContext(v->dpy, v->context);
     if (v->allocated) v->vaDestroySurfaces(v->dpy, v->surfaces, VA_SURFACES);
     if (v->config != VA_INVALID_ID) v->vaDestroyConfig(v->dpy, v->config);
-    if (v->initialized) v->vaTerminate(v->dpy);
-    if (v->fd >= 0) close(v->fd);
-    if (v->drm) dlclose(v->drm);
-    if (v->lib) dlclose(v->lib);
+    if (v->shared) {
+        pthread_mutex_lock(&va_driver_mu);
+        if (va_driver.active > 0) va_driver.active--;
+        if (invalidate && va_driver.active == 0) va_drop_driver_locked();
+        pthread_mutex_unlock(&va_driver_mu);
+    } else {
+        if (v->initialized) v->vaTerminate(v->dpy);
+        if (v->fd >= 0) close(v->fd);
+        if (v->drm) dlclose(v->drm);
+        if (v->lib) dlclose(v->lib);
+    }
     free(v);
+}
+
+static void va_close(VideoDevice *device) {
+    va_close_inner(device, 0);
 }
 
 static int configure(Va *v, VAEntrypoint entry) {
@@ -268,22 +363,50 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     if (!v) return NULL;
     v->base = (VideoDevice){ .config = *c, .submit = va_submit, .receive = va_receive, .close = va_close, .max_pending = VA_SLOTS };
     v->config = v->context = VA_INVALID_ID;
+    v->fd = -1;
     for (unsigned s = 0; s < VA_SLOTS; ++s) v->coded[s] = v->upload[s].image_id = VA_INVALID_ID;
-    v->fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path, O_RDWR | O_CLOEXEC | O_NOFOLLOW);
     struct stat info;
-    if (v->fd < 0 || fstat(v->fd, &info) || !S_ISCHR(info.st_mode)) goto fail;
-    v->lib = dlopen("libva.so.2", RTLD_NOW | RTLD_LOCAL);
-    v->drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_LOCAL);
-    if (!v->lib || !v->drm) goto fail;
+    if (fd < 0 || fstat(fd, &info) || !S_ISCHR(info.st_mode)) {
+        if (fd >= 0) close(fd);
+        free(v);
+        return NULL;
+    }
+    pthread_mutex_lock(&va_driver_mu);
+    if (va_driver.initialized && va_driver.rdev == info.st_rdev) {
+        va_driver.active++;
+        v->shared = 1;
+        va_copy_driver(v, &va_driver);
+        pthread_mutex_unlock(&va_driver_mu);
+        close(fd);
+    } else if (!va_driver.initialized && va_driver.active == 0) {
+        if (va_init_driver(&va_driver, fd, info.st_rdev)) {
+            va_driver.active = 1;
+            v->shared = 1;
+            va_copy_driver(v, &va_driver);
+            pthread_mutex_unlock(&va_driver_mu);
+        } else {
+            pthread_mutex_unlock(&va_driver_mu);
+            close(fd);
+            free(v);
+            return NULL;
+        }
+    } else {
+        pthread_mutex_unlock(&va_driver_mu);
+        v->fd = fd;
+        v->lib = dlopen("libva.so.2", RTLD_NOW | RTLD_LOCAL);
+        v->drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_LOCAL);
+        if (!v->lib || !v->drm) goto fail;
 #define LOAD(name) if (!(v->name = dlsym(v->lib, #name))) goto fail;
-    VA_API(LOAD)
+        VA_API(LOAD)
 #undef LOAD
-    v->sync_buffer = dlsym(v->lib, "vaSyncBuffer");
-    __typeof__(vaGetDisplayDRM) *get_display = dlsym(v->drm, "vaGetDisplayDRM");
-    int major, minor;
-    if (!get_display || !(v->dpy = get_display(v->fd)) || v->vaInitialize(v->dpy, &major, &minor))
-        goto fail;
-    v->initialized = 1;
+        v->sync_buffer = dlsym(v->lib, "vaSyncBuffer");
+        __typeof__(vaGetDisplayDRM) *get_display = dlsym(v->drm, "vaGetDisplayDRM");
+        if (!get_display || !(v->dpy = get_display(v->fd)) || v->vaInitialize(v->dpy, &v->major, &v->minor))
+            goto fail;
+        v->initialized = 1;
+    }
+    int major = v->major, minor = v->minor;
     if (!configure(v, VAEntrypointEncSlice) && !configure(v, VAEntrypointEncSliceLP)) goto fail;
     unsigned w = (c->width + 15) & ~15u, h = (c->height + 15) & ~15u;
     if (v->vaCreateSurfaces(v->dpy, VA_RT_FORMAT_YUV420, w, h, v->surfaces, VA_SURFACES, NULL, 0))
@@ -303,8 +426,8 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
         }
         if (!init_padding(v, &v->upload[s])) goto fail;
     }
-    unsigned cap = w * h + 131072;
-    if (cap < c->bitrate / 2) cap = c->bitrate / 2;
+    unsigned cap = w * h / 2 + 262144;
+    if (cap < c->bitrate / 3) cap = c->bitrate / 3;
     if (cap < 262144) cap = 262144;
     if (cap > 16777216) cap = 16777216;
     // Mesa 22 (VA-API <= 1.17) leaves the coded segment's status and bit_offset untouched;
@@ -325,6 +448,6 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     free(initial);
     return &v->base;
 fail:
-    va_close(&v->base);
+    va_close_inner(&v->base, 1);
     return NULL;
 }
