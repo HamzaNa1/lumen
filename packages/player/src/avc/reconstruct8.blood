@@ -318,10 +318,6 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
     let s = b.stride
     let col = 0u64
     if b.fx != 0 && b.fy != 0 && (b.fx == 2 || b.fy == 2) {
-        if b.w == 16 {
-            avc_diagonal_u8_16(data,base,b,mut out,out_at,out_stride)
-            return
-        }
         while col < b.w {
             avc_diagonal_u8(data,base+col,b,col,mut out,out_at,out_stride)
             col += 8
@@ -860,7 +856,12 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
 @inline(always)
 priv fn inter_picture_plane_u8(mut pixels: [u8], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64,
     area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, whole: bool, mut left: [u8], mut right: [u8], extra: [Picture] = [], extra2: [Picture] = []) {
-    avc_regions(field,addr,whole,|part,mv| {
+    let grid = avc_grid(field,addr)
+    if whole || grid.shift == 2 {
+        avc_partition_plane_u8(mut pixels,origin,plane,current,area,avc,sh,lists,Part {},field.pairs[grid.base],mut left,mut right,extra,extra2)
+        return
+    }
+    avc_regions(field,addr,false,|part,mv| {
         avc_partition_plane_u8(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,mut left,mut right,extra,extra2)
     })
 }
@@ -907,20 +908,32 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, qpu: u6
     }
     let m = [0i16;20]
     let any_ac = false
-    let sum_abs = 0i64
+    let ovf = 0u64
     if dc && dc_val != 0 {
-        sum_abs = if dc_val < 0 { -dc_val } else { dc_val }
+        ovf |= (dc_val+2048).to_u64()
         m[0] = dc_val.to_i16()
     }
     if flat {
-        for entry in coeffs {
-            let (i,v) = avc_unpack(entry)
-            let ii = i&15
-            let p = SCAN4[ii].to_u64()&15
-            if p != 0 { any_ac = true }
-            let dq = if dc && ii == 0 { v } else { v*Q4_FLAT[(qbase|ii)&1023].to_i64() }
-            sum_abs += if dq < 0 { -dq } else { dq }
-            m[p] = dq.to_i16()
+        if !dc {
+            for entry in coeffs {
+                let (i,v) = avc_unpack(entry)
+                let ii = i&15
+                let p = SCAN4[ii].to_u64()&15
+                if p != 0 { any_ac = true }
+                let dq = v*Q4_FLAT[(qbase|ii)&1023].to_i64()
+                ovf |= (dq+2048).to_u64()
+                m[p] = dq.to_i16()
+            }
+        } else {
+            for entry in coeffs {
+                let (i,v) = avc_unpack(entry)
+                let ii = i&15
+                let p = SCAN4[ii].to_u64()&15
+                if p != 0 { any_ac = true }
+                let dq = if ii == 0 { v } else { v*Q4_FLAT[(qbase|ii)&1023].to_i64() }
+                ovf |= (dq+2048).to_u64()
+                m[p] = dq.to_i16()
+            }
         }
     } else {
         for entry in coeffs {
@@ -930,11 +943,11 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, qpu: u6
             if p != 0 { any_ac = true }
             let dq = if dc && ii == 0 { v }
                 else { ((v*Q4_FLAT[(qbase|ii)&1023].to_i64()*list[ii].to_i64())+8)>>4 }
-            sum_abs += if dq < 0 { -dq } else { dq }
+            ovf |= (dq+2048).to_u64()
             m[p] = dq.to_i16()
         }
     }
-    if sum_abs > 8000 {
+    if (ovf>>12) != 0 {
         add_inverse4_sparse_wide_u8(coeffs,dc_val,qp,list,dc,mut dst,start,stride)
         return
     }
@@ -1011,7 +1024,7 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, qpu: u64, list: [u8]
     }
     let m = [0i16;64]
     let any_ac = false
-    let sum_abs = 0i64
+    let ovf = 0u64
     if flat {
         if qpu >= 12 {
             for entry in coeffs {
@@ -1020,7 +1033,7 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, qpu: u64, list: [u8]
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
                 let dq = c*Q8_FLAT[(qbase|ii)&4095].to_i64()
-                sum_abs += if dq < 0 { -dq } else { dq }
+                ovf |= (dq+512).to_u64()
                 m[p] = dq.to_i16()
             }
         } else {
@@ -1030,7 +1043,7 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, qpu: u64, list: [u8]
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
                 let dq = (c*Q8_FLAT[(qbase|ii)&4095].to_i64()+2)>>2
-                sum_abs += if dq < 0 { -dq } else { dq }
+                ovf |= (dq+512).to_u64()
                 m[p] = dq.to_i16()
             }
         }
@@ -1043,11 +1056,11 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, qpu: u64, list: [u8]
             let p = SCAN8[ii].to_u64()&63
             if p != 0 { any_ac = true }
             let dq = (((c*Q8_SCAN[k][ii].to_i64()*list[ii].to_i64())<<shift)+32)>>6
-            sum_abs += if dq < 0 { -dq } else { dq }
+            ovf |= (dq+512).to_u64()
             m[p] = dq.to_i16()
         }
     }
-    if sum_abs > 3600 {
+    if (ovf>>10) != 0 {
         add_inverse8_sparse_wide_u8(coeffs,qp,list,mut dst,start,stride)
         return
     }

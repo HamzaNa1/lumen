@@ -167,8 +167,8 @@ priv fn cabac_ensure(mut x: CabacWindow, mut c: Entropy, need: i64) {
 @overflow(wrap)
 priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
     let s = state.to_u64()
-    let qidx = (((x.range.to_u64()&192)<<1)+s)&511
-    let lps = CABAC_LPS_U8[qidx].to_i64()
+    let rq = x.range.to_u64()&192
+    let lps = CABAC_LPS_256[((s>>1)&63)|rq].to_i64()
     let threshold = x.range-lps
     if (x.offset.to_u64()>>48).to_i64() < threshold {
         let narrow = threshold < 256
@@ -178,7 +178,7 @@ priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
         let next_s = (if s < 124 { s+2 } else { s }).to_u8()
         return (next_s,(s&1).to_i64())
     }
-    let info = CABAC_LPS_INFO[qidx]
+    let info = CABAC_LPS_INFO[(rq<<1)|(s&127)]
     let lshift = ((info>>16)&255).to_i64()
     x.range = ((info>>24)<<1).to_i64()
     x.offset = (x.offset-(threshold<<48))<<lshift
@@ -191,8 +191,8 @@ priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
 priv fn cabac_read_fast(mut x: CabacWindow, mut c: Entropy, ctx: u64) -> i64 {
     let idx = ctx&1023
     let s = c.state[idx].to_u64()
-    let qidx = (((x.range.to_u64()&192)<<1)+s)&511
-    let lps = CABAC_LPS_U8[qidx].to_i64()
+    let rq = x.range.to_u64()&192
+    let lps = CABAC_LPS_256[((s>>1)&63)|rq].to_i64()
     let threshold = x.range-lps
     if (x.offset.to_u64()>>48).to_i64() < threshold {
         let narrow = threshold < 256
@@ -202,7 +202,7 @@ priv fn cabac_read_fast(mut x: CabacWindow, mut c: Entropy, ctx: u64) -> i64 {
         c.state[idx] = (if s < 124 { s+2 } else { s }).to_u8()
         return (s&1).to_i64()
     }
-    let info = CABAC_LPS_INFO[qidx]
+    let info = CABAC_LPS_INFO[(rq<<1)|(s&127)]
     let lshift = ((info>>16)&255).to_i64()
     x.range = ((info>>24)<<1).to_i64()
     x.offset = (x.offset-(threshold<<48))<<lshift
