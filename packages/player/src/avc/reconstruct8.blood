@@ -689,6 +689,57 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
             return
         }
     }
+    let abs_w = (if blend.w0 < 0 { -blend.w0 } else { blend.w0 })+(if blend.w1 < 0 { -blend.w1 } else { blend.w1 })
+    if abs_w <= 126 && blend.shift >= 0 && blend.shift <= 8 && blend.round >= -256 && blend.round <= 256 &&
+        block.h > 0 && block.h <= 16 && block.stride <= 65536 && pitch_u <= 65536 && pitch_v <= 65536 {
+        if block.w == 16 && (block.h-1)*pitch_u+16 <= src_u.len() && (block.h-1)*pitch_v+16 <= src_v.len() &&
+            dbase+(block.h-1)*block.stride+16 <= pixels.len() {
+            let su = src_u[..(block.h-1)*pitch_u+16]
+            let sv = src_v[..(block.h-1)*pitch_v+16]
+            let w0v = std.simd.i16x16.splat(blend.w0.to_i16())
+            let w1v = std.simd.i16x16.splat(blend.w1.to_i16())
+            let rv = std.simd.i16x16.splat(blend.round.to_i16())
+            let shv = std.simd.i16x16.splat(blend.shift.to_i16())
+            let offv = std.simd.i16x16.splat(blend.offset.to_i16())
+            for y in 0u64..block.h {
+                let u16 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(su,y*pitch_u))
+                let v16 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(sv,y*pitch_v))
+                let out16 = ((u16*w0v+v16*w1v+rv)>>shv)+offv
+                std.simd.u8x16.store(narrow16_u8(out16),mut pixels,dbase+y*block.stride)
+            }
+            return
+        }
+        if block.w == 8 && (block.h-1)*pitch_u+8 <= src_u.len() && (block.h-1)*pitch_v+8 <= src_v.len() &&
+            dbase+(block.h-1)*block.stride+8 <= pixels.len() {
+            let su = src_u[..(block.h-1)*pitch_u+8]
+            let sv = src_v[..(block.h-1)*pitch_v+8]
+            let w0v = std.simd.i16x8.splat(blend.w0.to_i16())
+            let w1v = std.simd.i16x8.splat(blend.w1.to_i16())
+            let rv = std.simd.i16x8.splat(blend.round.to_i16())
+            let shv = std.simd.i16x8.splat(blend.shift.to_i16())
+            let offv = std.simd.i16x8.splat(blend.offset.to_i16())
+            for y in 0u64..block.h {
+                let out8 = ((widen8_u8(su,y*pitch_u)*w0v+widen8_u8(sv,y*pitch_v)*w1v+rv)>>shv)+offv
+                store8_u8(out8,mut pixels,dbase+y*block.stride)
+            }
+            return
+        }
+        if block.w == 4 && (block.h-1)*pitch_u+4 <= src_u.len() && (block.h-1)*pitch_v+4 <= src_v.len() &&
+            dbase+(block.h-1)*block.stride+4 <= pixels.len() {
+            let su = src_u[..(block.h-1)*pitch_u+4]
+            let sv = src_v[..(block.h-1)*pitch_v+4]
+            let w0v = std.simd.i16x8.splat(blend.w0.to_i16())
+            let w1v = std.simd.i16x8.splat(blend.w1.to_i16())
+            let rv = std.simd.i16x8.splat(blend.round.to_i16())
+            let shv = std.simd.i16x8.splat(blend.shift.to_i16())
+            let offv = std.simd.i16x8.splat(blend.offset.to_i16())
+            for y in 0u64..block.h {
+                let out4 = ((widen4_u8(su,y*pitch_u)*w0v+widen4_u8(sv,y*pitch_v)*w1v+rv)>>shv)+offv
+                store4_u8(out4,mut pixels,dbase+y*block.stride)
+            }
+            return
+        }
+    }
     for y in 0u64..block.h {
         let dest = dbase+y*block.stride
         let u0 = y*pitch_u

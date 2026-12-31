@@ -21,7 +21,7 @@ enum { VA_SLOTS = 4, VA_REFS = 3, VA_SURFACES = VA_SLOTS + VA_REFS };
 typedef struct {
     VideoDevice base;
     void *lib, *drm;
-    int fd, initialized, allocated;
+    int fd, initialized, allocated, derived;
     VADisplay dpy;
     VAContextID context;
     VAConfigID config;
@@ -32,6 +32,7 @@ typedef struct {
     VAPictureH264 previous;
     unsigned packed;
     __typeof__(vaSyncBuffer) *sync_buffer;
+    __typeof__(vaDeriveImage) *derive_image;
 #define DECLARE(name) __typeof__(name) *name;
     VA_API(DECLARE)
 #undef DECLARE
@@ -105,6 +106,7 @@ static int upload(Va *v, unsigned slot, const uint8_t *src) {
                     (uint8_t *)addr + img->offsets[1], img->pitches[1]);
     }
     if (v->vaUnmapBuffer(v->dpy, img->buf) || !addr) return 0;
+    if (v->derived) return 1;
     return !v->vaPutImage(v->dpy, v->surfaces[slot], img->image_id,
                           0, 0, img->width, img->height, 0, 0, img->width, img->height);
 }
@@ -279,6 +281,7 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     VA_API(LOAD)
 #undef LOAD
     v->sync_buffer = dlsym(v->lib, "vaSyncBuffer");
+    v->derive_image = dlsym(v->lib, "vaDeriveImage");
     __typeof__(vaGetDisplayDRM) *get_display = dlsym(v->drm, "vaGetDisplayDRM");
     int major, minor;
     if (!get_display || !(v->dpy = get_display(v->fd)) || v->vaInitialize(v->dpy, &major, &minor))
@@ -291,17 +294,42 @@ VideoDevice *va_open(const VideoConfig *c, const char *path) {
     v->allocated = 1;
     if (v->vaCreateContext(v->dpy, v->config, w, h, VA_PROGRESSIVE, v->surfaces, VA_SURFACES, &v->context))
         goto fail;
-    VAImageFormat format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
-    for (unsigned s = 0; s < VA_SLOTS; ++s) {
-        if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload[s])) goto fail;
-        if (v->upload[s].width != w || v->upload[s].height != h ||
-            v->upload[s].format.fourcc != VA_FOURCC_NV12 || v->upload[s].num_planes < 2) goto fail;
-        for (unsigned i = 0; i < 2; ++i) {
-            if (v->upload[s].pitches[i] < w ||
-                v->upload[s].offsets[i] + (uint64_t)v->upload[s].pitches[i] * (h >> i) > v->upload[s].data_size)
-                goto fail;
+    if (v->derive_image) {
+        v->derived = 1;
+        for (unsigned s = 0; s < VA_SLOTS; ++s) {
+            if (v->derive_image(v->dpy, v->surfaces[s], &v->upload[s]) ||
+                v->upload[s].width < w || v->upload[s].height < h ||
+                v->upload[s].format.fourcc != VA_FOURCC_NV12 || v->upload[s].num_planes < 2 ||
+                v->upload[s].pitches[0] < w || v->upload[s].pitches[1] < w ||
+                v->upload[s].offsets[0] + (uint64_t)v->upload[s].pitches[0] * h > v->upload[s].data_size ||
+                v->upload[s].offsets[1] + (uint64_t)v->upload[s].pitches[1] * (h >> 1) > v->upload[s].data_size ||
+                !init_padding(v, &v->upload[s])) {
+                v->derived = 0;
+                break;
+            }
         }
-        if (!init_padding(v, &v->upload[s])) goto fail;
+        if (!v->derived) {
+            for (unsigned s = 0; s < VA_SLOTS; ++s) {
+                if (v->upload[s].image_id != VA_INVALID_ID) {
+                    v->vaDestroyImage(v->dpy, v->upload[s].image_id);
+                    v->upload[s].image_id = VA_INVALID_ID;
+                }
+            }
+        }
+    }
+    if (!v->derived) {
+        VAImageFormat format = { .fourcc = VA_FOURCC_NV12, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 12 };
+        for (unsigned s = 0; s < VA_SLOTS; ++s) {
+            if (v->vaCreateImage(v->dpy, &format, w, h, &v->upload[s])) goto fail;
+            if (v->upload[s].width != w || v->upload[s].height != h ||
+                v->upload[s].format.fourcc != VA_FOURCC_NV12 || v->upload[s].num_planes < 2) goto fail;
+            for (unsigned i = 0; i < 2; ++i) {
+                if (v->upload[s].pitches[i] < w ||
+                    v->upload[s].offsets[i] + (uint64_t)v->upload[s].pitches[i] * (h >> i) > v->upload[s].data_size)
+                    goto fail;
+            }
+            if (!init_padding(v, &v->upload[s])) goto fail;
+        }
     }
     unsigned cap = w * h + 131072;
     if (cap < c->bitrate / 2) cap = c->bitrate / 2;
