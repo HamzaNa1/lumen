@@ -54,9 +54,11 @@ priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut
         if n == 8 && dst_u8.len() >= 64 && dst.len() >= 64 && (y+7)*w+x+8 <= src.len() {
             let s = src[y*w+x..(y+7)*w+x+8]
             for row in 0u64..8 {
-                let at = row*w
-                std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(s,at))
-                std.simd.i16x8.store_slice(widen8_u8_enc(s,at),mut dst,row*8)
+                std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(s,row*w))
+            }
+            for k in 0u64..4 {
+                let off = k*16
+                std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(dst_u8,off)),mut dst,off)
             }
             return
         }

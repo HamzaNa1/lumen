@@ -23,7 +23,7 @@ pub fn Vp8.new(video: Video, threads: u64 = 0) -> Vp8 needs { std.tasks.Tasks } 
     let density = v.bitrate.to_f64()*v.divisor.to_f64()/(v.width*v.height*v.rate).to_f64()
     let q = std.num.clamp((28.0-9.0*(density/0.15).log2()).round(),6.0,95.0).to_u64()
     let workers = parallelism(threads)
-    let strip = std.num.min(h,std.num.max(1u64,workers))
+    let strip = std.num.min(h,std.num.max(8u64,workers))
     let trials: Vec<VpTrial> = Vec.with_capacity(w*strip)
     for _ in 0u64..w*strip { trials.push(VpTrial {}) }
     Vp8 { video,threads:workers,q,
@@ -151,7 +151,7 @@ priv fn vp_picture(mut e: Vp8, pixels: [u8], key: bool, refresh: bool, q: u64, m
         }
         parts.push(move lane.bits)
     }
-    player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1)
+    player.vp8_filter_picture(mut e.recon,filters,strength,key,w,h,e.threads > 1,e.threads)
     vp_frame(v,key,mut header,mut parts)?
 }
 

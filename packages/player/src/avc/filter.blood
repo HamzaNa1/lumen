@@ -370,13 +370,13 @@ priv fn i16x16_max(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
 
 @inline(always)
 @overflow(wrap)
-priv fn i16x8_min(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+pub fn i16x8_min(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
     std.simd.i16x8.select(a < b,a,b)
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn i16x8_max(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+pub fn i16x8_max(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
     std.simd.i16x8.select(a > b,a,b)
 }
 

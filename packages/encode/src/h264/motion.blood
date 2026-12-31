@@ -117,7 +117,7 @@ priv fn sad8(a: [i16], pitch: u64, b: [i16], start: u64, stride: u64, height: u6
     let sum = zero
     for i in 0u64..height {
         let v = std.simd.i16x8.load_slice(a,i*pitch)-std.simd.i16x8.load_slice(b,start+i*stride)
-        sum += std.simd.i16x8.max(v,zero-v)
+        sum += player.i16x8_max(v,zero-v)
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
@@ -261,7 +261,7 @@ priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u
     let sum = zero
     for i in 0u64..height {
         let v = widen8_u8_enc(a,i*pitch)-widen8_u8_enc(b,start+i*stride)
-        sum = std.simd.i16x8.wrapping_add(sum,std.simd.i16x8.max(v,std.simd.i16x8.wrapping_sub(zero,v)))
+        sum = std.simd.i16x8.wrapping_add(sum,player.i16x8_max(v,std.simd.i16x8.wrapping_sub(zero,v)))
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
@@ -668,52 +668,61 @@ priv fn compensate_plane(ref: Reference, x: u64, y: u64, mb: Coded, plane_start:
                 let fy = v.y&7
                 let bx = if fx == 0 { 8i64 } else { 9i64 }
                 let by = if fy == 0 { rows.to_i64() } else { rows.to_i64()+1 }
-                if cx >= 0 && cy >= 0 && cx+bx <= cw.to_i64() && cy+by <= ch.to_i64() {
+                if cx >= 0 && cy >= 0 && cx+bx <= cw.to_i64() && cy+by <= ch.to_i64() && cw <= 65536 {
                     let base = origin+cy.to_u64()*cw+cx.to_u64()
-                    if (fx|fy) == 0 {
-                        for j in 0u64..rows {
-                            std.simd.i16x8.store_slice(widen8_u8_enc(ref.data,base+j*cw),mut prediction,pos+j*8)
+                    let need_end = base+(by.to_u64()-1)*cw+bx.to_u64()
+                    if need_end <= ref.data.len() && pos+rows*8 <= prediction.len() {
+                        let sb = ref.data[base..need_end]
+                        if (fx|fy) == 0 {
+                            let tmp8 = [0u8;64]
+                            for j in 0u64..rows {
+                                std.bytes.store_u64_le_slice(mut tmp8,j*8,std.bytes.load_u64_le(sb,j*cw))
+                            }
+                            for k in 0u64..rows/2 {
+                                let off = k*16
+                                std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(tmp8,off)),mut prediction,pos+off)
+                            }
+                        } else if fy == 0 {
+                            let w0 = std.simd.i16x8.splat(8-fx)
+                            let w1 = std.simd.i16x8.splat(fx)
+                            let r4 = std.simd.i16x8.splat(4)
+                            let sh3 = std.simd.i16x8.splat(3)
+                            for j in 0u64..rows {
+                                let at = j*cw
+                                let v = (w0*widen8_u8_enc(sb,at)+w1*widen8_u8_enc(sb,at+1)+r4)>>sh3
+                                std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
+                            }
+                        } else if fx == 0 {
+                            let w0 = std.simd.i16x8.splat(8-fy)
+                            let w1 = std.simd.i16x8.splat(fy)
+                            let r4 = std.simd.i16x8.splat(4)
+                            let sh3 = std.simd.i16x8.splat(3)
+                            let top = widen8_u8_enc(sb,0)
+                            for j in 0u64..rows {
+                                let bot = widen8_u8_enc(sb,(j+1)*cw)
+                                std.simd.i16x8.store_slice((w0*top+w1*bot+r4)>>sh3,mut prediction,pos+j*8)
+                                top = bot
+                            }
+                        } else {
+                            let w00 = std.simd.i16x8.splat((8-fx)*(8-fy))
+                            let w01 = std.simd.i16x8.splat(fx*(8-fy))
+                            let w10 = std.simd.i16x8.splat((8-fx)*fy)
+                            let w11 = std.simd.i16x8.splat(fx*fy)
+                            let r32 = std.simd.i16x8.splat(32)
+                            let sh6 = std.simd.i16x8.splat(6)
+                            let t0 = widen8_u8_enc(sb,0)
+                            let t1 = widen8_u8_enc(sb,1)
+                            for j in 0u64..rows {
+                                let at = (j+1)*cw
+                                let b0 = widen8_u8_enc(sb,at)
+                                let b1 = widen8_u8_enc(sb,at+1)
+                                let v = (w00*t0+w01*t1+w10*b0+w11*b1+r32)>>sh6
+                                std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
+                                t0 = b0; t1 = b1
+                            }
                         }
-                    } else if fy == 0 {
-                        let w0 = std.simd.i16x8.splat(8-fx)
-                        let w1 = std.simd.i16x8.splat(fx)
-                        let r4 = std.simd.i16x8.splat(4)
-                        let sh3 = std.simd.i16x8.splat(3)
-                        for j in 0u64..rows {
-                            let at = base+j*cw
-                            let v = (w0*widen8_u8_enc(ref.data,at)+w1*widen8_u8_enc(ref.data,at+1)+r4)>>sh3
-                            std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
-                        }
-                    } else if fx == 0 {
-                        let w0 = std.simd.i16x8.splat(8-fy)
-                        let w1 = std.simd.i16x8.splat(fy)
-                        let r4 = std.simd.i16x8.splat(4)
-                        let sh3 = std.simd.i16x8.splat(3)
-                        let top = widen8_u8_enc(ref.data,base)
-                        for j in 0u64..rows {
-                            let bot = widen8_u8_enc(ref.data,base+(j+1)*cw)
-                            std.simd.i16x8.store_slice((w0*top+w1*bot+r4)>>sh3,mut prediction,pos+j*8)
-                            top = bot
-                        }
-                    } else {
-                        let w00 = std.simd.i16x8.splat((8-fx)*(8-fy))
-                        let w01 = std.simd.i16x8.splat(fx*(8-fy))
-                        let w10 = std.simd.i16x8.splat((8-fx)*fy)
-                        let w11 = std.simd.i16x8.splat(fx*fy)
-                        let r32 = std.simd.i16x8.splat(32)
-                        let sh6 = std.simd.i16x8.splat(6)
-                        let t0 = widen8_u8_enc(ref.data,base)
-                        let t1 = widen8_u8_enc(ref.data,base+1)
-                        for j in 0u64..rows {
-                            let at = base+(j+1)*cw
-                            let b0 = widen8_u8_enc(ref.data,at)
-                            let b1 = widen8_u8_enc(ref.data,at+1)
-                            let v = (w00*t0+w01*t1+w10*b0+w11*b1+r32)>>sh6
-                            std.simd.i16x8.store_slice(v,mut prediction,pos+j*8)
-                            t0 = b0; t1 = b1
-                        }
+                        continue
                     }
-                    continue
                 }
             }
             if cols == pitch {
@@ -824,7 +833,7 @@ priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start:
     for y in 0u64..h {
         let prediction = (widen8_u8_enc(a,at+y*pitch)+widen8_u8_enc(b,start+y*stride)+one)>>one
         let diff = widen8_u8_enc(src,y*16)-prediction
-        sum = std.simd.i16x8.wrapping_add(sum,std.simd.i16x8.max(diff,std.simd.i16x8.wrapping_sub(zero,diff)))
+        sum = std.simd.i16x8.wrapping_add(sum,player.i16x8_max(diff,std.simd.i16x8.wrapping_sub(zero,diff)))
     }
     std.simd.i16x8.reduce_add(sum).to_u64()
 }
