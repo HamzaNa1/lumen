@@ -94,7 +94,8 @@ priv fn pair_hadamard(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
 @inline(always)
 @overflow(wrap)
 priv fn satd8x4_rows(rows: [simd<i16,8>;4]) -> u64 {
-    let t = pair_hadamard(pair_transpose(pair_hadamard(pair_transpose(rows))))
+    // H * X * H^T has identical L1 norm to its transpose H * (H * X)^T, saving one transpose.
+    let t = pair_hadamard(pair_transpose(pair_hadamard(rows)))
     let zero = std.simd.i16x8.splat(0)
     let sum = std.simd.i16x8.max(t[0],zero-t[0])+std.simd.i16x8.max(t[1],zero-t[1])+
         std.simd.i16x8.max(t[2],zero-t[2])+std.simd.i16x8.max(t[3],zero-t[3])
@@ -252,9 +253,19 @@ priv fn pair_scan(rows: [simd<i16,8>;4], k: u64, mut coeff: [i16;16]) -> u8 {
 }
 
 @inline(always)
+priv fn pair_scan_t(rows: [simd<i16,8>;4], k: u64, mut coeff: [i16;16]) -> u8 {
+    let a = std.simd.i16x8.to_array(rows[0])
+    let b = std.simd.i16x8.to_array(rows[1])
+    let c = std.simd.i16x8.to_array(rows[2])
+    let d = std.simd.i16x8.to_array(rows[3])
+    coeff = [a[k],b[k],a[k+1],a[k+2],b[k+1],c[k],d[k],c[k+1],
+        b[k+2],a[k+3],b[k+3],c[k+2],d[k+1],d[k+2],c[k+3],d[k+3]]
+    coefficient_mask(coeff).popcount().to_u8()
+}
+
+@inline(always)
 @overflow(wrap)
-priv fn apply_pair_idct(mut pixels: [i16], at: u64, stride: u64, rows: [simd<i16,8>;4]) {
-    let mid = pair_transpose(pair_idct(pair_transpose(rows)))
+priv fn apply_pair_idct_mid(mut pixels: [i16], at: u64, stride: u64, mid: [simd<i16,8>;4]) {
     let one = std.simd.i16x8.splat(1)
     let r32 = std.simd.i16x8.splat(32)
     let six = std.simd.i16x8.splat(6)
@@ -270,6 +281,19 @@ priv fn apply_pair_idct(mut pixels: [i16], at: u64, stride: u64, rows: [simd<i16
         let v = std.simd.i16x8.load_slice(pixels,k)+(out[y]>>six)
         std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,v)),mut pixels,k)
     }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn apply_pair_idct(mut pixels: [i16], at: u64, stride: u64, rows: [simd<i16,8>;4]) {
+    apply_pair_idct_mid(mut pixels,at,stride,pair_transpose(pair_idct(pair_transpose(rows))))
+}
+
+// Inverse transform starting from transposed dequantized coefficients Q^T: runs horizontal IDCT on rows of Q in one transpose.
+@inline(always)
+@overflow(wrap)
+priv fn apply_pair_idct_t(mut pixels: [i16], at: u64, stride: u64, rows_t: [simd<i16,8>;4]) {
+    apply_pair_idct_mid(mut pixels,at,stride,pair_transpose(pair_idct(rows_t)))
 }
 
 @overflow(wrap)
@@ -290,7 +314,7 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
         }
     }
     if std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero) == 0 { return }
-    rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+    rows = pair_dct(pair_transpose(pair_dct(rows)))
     if separate {
         let first = std.simd.i16x8.to_array(rows[0])
         dc[0] = first[0].to_i32()
@@ -300,8 +324,8 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
     for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
     let nz_mask = std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero)
     if nz_mask == 0 { return }
-    if (nz_mask&15) != 0 { counts[0] = pair_scan(rows,0,mut ac[0]) }
-    if stride > 4 && (nz_mask&240) != 0 { counts[1] = pair_scan(rows,4,mut ac[1]) }
+    if (nz_mask&15) != 0 { counts[0] = pair_scan_t(rows,0,mut ac[0]) }
+    if stride > 4 && (nz_mask&240) != 0 { counts[1] = pair_scan_t(rows,4,mut ac[1]) }
     if fuse_restore && !separate && stride > 4 {
         let dc0 = counts[0] == 0 || (counts[0] == 1 && ac[0][0] != 0)
         let dc1 = counts[1] == 0 || (counts[1] == 1 && ac[1][0] != 0)
@@ -325,7 +349,7 @@ priv fn forward_blocks(original: [i16], mut pred: [i16], at: u64, stride: u64, q
             let i2 = q.inverse[2].to_i16()
             let ie = std.simd.i16x8.from_array([i0,i1,i0,i1,i0,i1,i0,i1])
             let io = std.simd.i16x8.from_array([i1,i2,i1,i2,i1,i2,i1,i2])
-            apply_pair_idct(mut pred,at,stride,[rows[0]*ie,rows[1]*io,rows[2]*ie,rows[3]*io])
+            apply_pair_idct_t(mut pred,at,stride,[rows[0]*ie,rows[1]*io,rows[2]*ie,rows[3]*io])
         } else {
             restore_pair(mut pred,at,stride,q,ac[0],ac[1],false,0,0,counts[0],counts[1])
         }
@@ -575,7 +599,7 @@ priv fn forward_blocks_rows(original: [i16], pred: [i16], at: u64, stride: u64, 
         rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
     }
     if std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero) == 0 { return (rows,false) }
-    rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+    rows = pair_dct(pair_transpose(pair_dct(rows)))
     if separate {
         let first = std.simd.i16x8.to_array(rows[0])
         dc[0] = first[0].to_i32()
@@ -585,8 +609,8 @@ priv fn forward_blocks_rows(original: [i16], pred: [i16], at: u64, stride: u64, 
     for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
     let nz_mask = std.simd.boolx8.bitmask((rows[0]|rows[1]|rows[2]|rows[3]) != zero)
     if nz_mask == 0 { return (rows,false) }
-    if (nz_mask&15) != 0 { counts[0] = pair_scan(rows,0,mut ac[0]) }
-    if (nz_mask&240) != 0 { counts[1] = pair_scan(rows,4,mut ac[1]) }
+    if (nz_mask&15) != 0 { counts[0] = pair_scan_t(rows,0,mut ac[0]) }
+    if (nz_mask&240) != 0 { counts[1] = pair_scan_t(rows,4,mut ac[1]) }
     (rows,true)
 }
 
@@ -617,7 +641,7 @@ priv fn restore_quant_pair(mut pred: [i16], at: u64, stride: u64, q: Quantizer,
         let i2 = q.inverse[2].to_i16()
         let ie = std.simd.i16x8.from_array([i0,i1,i0,i1,i0,i1,i0,i1])
         let io = std.simd.i16x8.from_array([i1,i2,i1,i2,i1,i2,i1,i2])
-        apply_pair_idct(mut pred,at,stride,[rows[0]*ie,rows[1]*io,rows[2]*ie,rows[3]*io])
+        apply_pair_idct_t(mut pred,at,stride,[rows[0]*ie,rows[1]*io,rows[2]*ie,rows[3]*io])
     } else {
         restore_pair(mut pred,at,stride,q,c0,c1,false,0,0,n0,n1)
     }
@@ -643,11 +667,11 @@ priv fn try_zero_luma(original: [i16], pred: [i16], q: Quantizer) -> bool {
                 rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
             }
             if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
-            rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+            rows = pair_dct(pair_transpose(pair_dct(rows)))
             for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
             if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
-            counts[0] = pair_scan(rows,0,mut ac[0])
-            counts[1] = pair_scan(rows,4,mut ac[1])
+            counts[0] = pair_scan_t(rows,0,mut ac[0])
+            counts[1] = pair_scan_t(rows,4,mut ac[1])
             if counts[0] != 0 { q_score += decimate_score(ac[0],0) }
             if counts[1] != 0 { q_score += decimate_score(ac[1],0) }
             if mb_score+q_score >= 5 && q_score >= 4 { return false }
@@ -675,15 +699,15 @@ priv fn try_zero_chroma(original: [i16], pred: [i16], q: Quantizer) -> bool {
             rows[j] = std.simd.i16x8.load_slice(original,start)-std.simd.i16x8.load_slice(pred,start)
         }
         if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
-        rows = pair_dct(pair_transpose(pair_dct(pair_transpose(rows))))
+        rows = pair_dct(pair_transpose(pair_dct(rows)))
         let first = std.simd.i16x8.to_array(rows[0])
         dc[pair*2] = first[0].to_i32()
         dc[pair*2+1] = first[4].to_i32()
         rows[0] &= std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
         for k in 0u64..4 { rows[k] = pair_quant(rows[k],q,k&1) }
         if !std.simd.boolx8.any((rows[0]|rows[1]|rows[2]|rows[3]) != zero) { continue }
-        if pair_scan(rows,0,mut ac[0]) != 0 { ac_score += decimate_score(ac[0],1) }
-        if pair_scan(rows,4,mut ac[1]) != 0 { ac_score += decimate_score(ac[1],1) }
+        if pair_scan_t(rows,0,mut ac[0]) != 0 { ac_score += decimate_score(ac[0],1) }
+        if pair_scan_t(rows,4,mut ac[1]) != 0 { ac_score += decimate_score(ac[1],1) }
         if ac_score >= 7 { return false }
     }
     let a = dc[0]+dc[1]

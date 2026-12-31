@@ -1353,7 +1353,7 @@ priv fn avc_reconstruct_intra_mb_u8(mut pix: [u8], y_row_off: u64, u_row_off: u6
 @inline(always)
 @overflow(wrap)
 priv fn u8_absdiff16(a: simd<u8,16>, b: simd<u8,16>) -> simd<u8,16> {
-    std.simd.u8x16.max(std.simd.u8x16.sat_sub(a,b),std.simd.u8x16.sat_sub(b,a))
+    std.simd.u8x16.sat_sub(a,b)|std.simd.u8x16.sat_sub(b,a)
 }
 
 @inline
@@ -1416,11 +1416,13 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     std.simd.u8x16.store(narrow16_u8(p0+delta),mut pix,at-d)
     std.simd.u8x16.store(narrow16_u8(q0-delta),mut pix,at)
     let mid = (p0+q0+one)>>one
-    let t = std.simd.i16x16.select(active,i16x16_max(zero,tc0),zero)
-    let p2 = std.simd.i16x16.widen_u8(p2_b)
-    let q2 = std.simd.i16x16.widen_u8(q2_b)
-    std.simd.u8x16.store(narrow16_u8(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero))),mut pix,at-2*d)
-    std.simd.u8x16.store(narrow16_u8(q1+avc_clip16((q2+mid-two*q1)>>one,std.simd.i16x16.select(lq,t,zero))),mut pix,at+d)
+    if a > 0 || b > 0 || c > 0 || e > 0 {
+        let t = std.simd.i16x16.select(active,i16x16_max(zero,tc0),zero)
+        let p2 = std.simd.i16x16.widen_u8(p2_b)
+        let q2 = std.simd.i16x16.widen_u8(q2_b)
+        std.simd.u8x16.store(narrow16_u8(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero))),mut pix,at-2*d)
+        std.simd.u8x16.store(narrow16_u8(q1+avc_clip16((q2+mid-two*q1)>>one,std.simd.i16x16.select(lq,t,zero))),mut pix,at+d)
+    }
     true
 }
 
