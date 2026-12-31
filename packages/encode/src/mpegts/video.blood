@@ -31,6 +31,7 @@ pub struct VideoSegment {
     priv stub: bool
     priv terminal: bool
     priv exhausted: bool = false
+    priv pipelined: bool = false
     priv threads: u64
     priv enc_threads: u64
     priv cpu: PictureEncoder = .Empty
@@ -67,7 +68,8 @@ pub fn VideoSegment.open(size: u64, start_ms: u64, total_ms: u64, height: u64, b
     let scale = Scaler {}
     let _ = scale.frame_from(mut src,mut last,video,dec_threads,cancelled)?
     src.recycle(mut last)
-    VideoSegment { video,src,scale,pts,end,terminal,stub,threads:dec_threads,enc_threads,exhausted }
+    let pipelined = !hardware && pipeline(video,threads)
+    VideoSegment { video,src,scale,pts,end,terminal,stub,threads:dec_threads,enc_threads,exhausted,pipelined }
 }
 
 pub fn VideoSegment.pixels(part: VideoSegment) -> [u8] { part.scale.pixels() }
@@ -132,7 +134,7 @@ pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
     if cancelled() { fail .Limit }
     let encoder = std.mem.replace(mut part.cpu,.Empty)
     if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.enc_threads)? } }
-    if part.pictures.ready.is_empty() && (part.stub || part.exhausted || !pipeline(part.video,part.threads)) {
+    if part.pictures.ready.is_empty() && (part.stub || part.exhausted || !part.pipelined) {
         let (cpu,packet) = encode_frame(move encoder,part.pixels(),cancelled)?
         mux.write(packet.view_of(),part.pts,part.index == 0)?
         part.cpu = move cpu
@@ -176,6 +178,82 @@ priv fn run_cpu_segment(init: std.sync.Channel<SegmentInit>, jobs: std.sync.Chan
     let .Ok(start) = (try init.recv()) else { return SegmentDone { error:.Some(.Video) } }
     let encoder = move start.encoder
     let mux = move start.mux
+    if encoder is .Avc { .. } {
+        let .Avc { state } = std.mem.replace(mut encoder,.Empty) else {
+            return SegmentDone { mux:move mux,error:.Some(.Video) }
+        }
+        if h264_pipe_lanes(state) >= 2 {
+            let meta_ch = std.sync.Channel.new<(u64,bool)>(16)
+            defer {
+                std.sync.Channel.close(meta_ch)
+                std.sync.Channel.release(move meta_ch)
+            }
+            let last_pixels: Vec<u8> = []
+            let deferred_rep: Vec<(u64,bool)> = []
+            let err = try h264_run_pipelined(mut state,stop,|| {
+                let .Ok(job) = (try jobs.recv()) else { return .None }
+                if job.repeated {
+                    deferred_rep.push((job.pts,job.key))
+                    return .None
+                }
+                let _ = meta_ch.send((job.pts,job.key))
+                .Some(move job.pixels)
+            },|move packet,move pixels| {
+                let (pts,key) = match try meta_ch.recv() { .Ok(v) => v, .Err(_) => (0u64,false) }
+                let old = std.mem.replace(mut last_pixels,move pixels)
+                if !old.is_empty() { let _ = free.send(move old) }
+                try mux.write(packet.view_of(),pts,key)
+            })
+            if move err is .Err(e) {
+                stop.flag.store(1,.Relaxed)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                return SegmentDone { encoder:.Avc { state:move state },mux:move mux,error:.Some(e) }
+            }
+            for (pts,key) in deferred_rep {
+                match try avc_picture(mut state,last_pixels.view_of(),|| stop.flag.load(.Relaxed) != 0,stop) {
+                    .Ok(pkt) => {
+                        if (try mux.write(pkt.view_of(),pts,key)) is .Err(e) {
+                            stop.flag.store(1,.Relaxed)
+                            std.sync.Channel.close(jobs)
+                            std.sync.Channel.close(free)
+                            return SegmentDone { encoder:.Avc { state:move state },mux:move mux,error:.Some(e) }
+                        }
+                    }
+                    .Err(e) => {
+                        stop.flag.store(1,.Relaxed)
+                        std.sync.Channel.close(jobs)
+                        std.sync.Channel.close(free)
+                        return SegmentDone { encoder:.Avc { state:move state },mux:move mux,error:.Some(e) }
+                    }
+                }
+            }
+            while (try jobs.recv()) is .Ok(job) {
+                if !job.repeated {
+                    let old = std.mem.replace(mut last_pixels,move job.pixels)
+                    if !old.is_empty() { let _ = free.send(move old) }
+                }
+                match try avc_picture(mut state,last_pixels.view_of(),|| stop.flag.load(.Relaxed) != 0,stop) {
+                    .Ok(pkt) => {
+                        if (try mux.write(pkt.view_of(),job.pts,job.key)) is .Err(e) {
+                            stop.flag.store(1,.Relaxed)
+                            std.sync.Channel.close(jobs)
+                            std.sync.Channel.close(free)
+                            return SegmentDone { encoder:.Avc { state:move state },mux:move mux,error:.Some(e) }
+                        }
+                    }
+                    .Err(e) => {
+                        stop.flag.store(1,.Relaxed)
+                        std.sync.Channel.close(jobs)
+                        std.sync.Channel.close(free)
+                        return SegmentDone { encoder:.Avc { state:move state },mux:move mux,error:.Some(e) }
+                    }
+                }
+            }
+            return SegmentDone { encoder:.Avc { state:move state },mux:move mux }
+        }
+        encoder = .Avc { state:move state }
+    }
     let prev: Vec<u8> = []
     while (try jobs.recv()) is .Ok(job) {
         if !job.repeated {
@@ -207,14 +285,14 @@ priv fn run_cpu_segment(init: std.sync.Channel<SegmentInit>, jobs: std.sync.Chan
 @inline
 pub fn VideoSegment.write_all(mut part: VideoSegment, mut mux: Transport,
     load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) needs { std.tasks.Tasks } fails { player.Error } {
-    if part.stub || part.exhausted || !pipeline(part.video,part.threads) {
+    if part.stub || part.exhausted || !part.pipelined {
         while part.write(mut mux,load,cancelled)? {}
         return
     }
     if cancelled() { fail .Limit }
     let encoder = std.mem.replace(mut part.cpu,.Empty)
     if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.enc_threads)? } }
-    let depth = group_size(part.video)
+    let depth = group_size(part.video)+4
     let init = std.sync.Channel.new<SegmentInit>(1)
     let jobs = std.sync.Channel.new<SegmentJob>(depth)
     let free = std.sync.Channel.new<Vec<u8>>(depth)

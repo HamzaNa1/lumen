@@ -685,7 +685,17 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
         filter_frame_u8(mut e.reference,e.blocks.view_of(),e.cols,e.rows)
     }
     update_persistence(mut e.persist,e.blocks.view_of(),key)
-    let bits = out.len()*8
+    h264_update_rc(mut e,key,qp,out.len()*8)
+    out
+}
+
+priv fn h264_update_rc(mut e: H264, key: bool, qp: i64, bits: u64) {
+    let v = e.video
+    let drain = v.bitrate*v.divisor/v.rate
+    let constant_quality = e.crf is .Some(_)
+    let percent = if constant_quality { 84u64 } else { std.num.clamp(e.qp+45,65i64,75i64).to_u64() }
+    let average = std.num.max(256u64,drain*percent/100)
+    let target = if key { average*3 } else { average }
     e.buffer = e.buffer+bits-std.num.min(e.buffer+bits,drain)
     if key && e.crf is .None {
         let ratio = (bits.to_f64()/std.num.max(target,1u64).to_f64()).log2()
@@ -698,7 +708,402 @@ priv fn avc_picture(mut e: H264, pixels: [u8], cancelled: () -> bool, stop: Fram
         else { e.qp = qp }
     }
     e.frame += 1
+}
+
+priv const PIPE_BAND_ROWS: u64 = 2
+priv const PIPE_LOOKAHEAD_ROWS: u64 = 10
+
+priv struct RefBand {
+    r0: u64 = 0
+    r1: u64 = 0
+    y: Vec<u8> = []
+    u: Vec<u8> = []
+    v: Vec<u8> = []
+    seeds: Vec<Vector> = []
+}
+
+priv struct H264PipeIn {
+    frame: u64
+    key: bool
+    send_bands: bool
+    wait_bands: bool
+    qp: i64
+    persist: Vec<u8>
+    pixels: Vec<u8>
+}
+
+priv struct H264PipeOut {
+    frame: u64 = 0
+    key: bool = false
+    qp: i64 = 23
+    packet: std.bytes.Bytes = std.bytes.Bytes.new()
+    pixels: Vec<u8> = []
+    activity: Vec<u8> = []
+    error: Option<player.Error> = .None
+}
+
+@inline(always)
+priv fn copy_i16_to_front(mut buf: [i16], src_off: u64, len: u64) {
+    if src_off+len > buf.len() { return }
+    let x = 0u64
+    while x+16 <= len {
+        let v = std.simd.i16x16.load_slice(buf,src_off+x)
+        std.simd.i16x16.store_slice(v,mut buf,x)
+        x += 16
+    }
+    while x < len {
+        buf[x] = buf[src_off+x]
+        x += 1
+    }
+}
+
+priv fn pack_activity(blocks: [Coded]) -> Vec<u8> {
+    let out = Vec.filled(blocks.len(),0u8)
+    for i in 0u64..blocks.len() {
+        let b = blocks[i]
+        if b.kind == SKIP { out[i] = 1 }
+        else if intra(b) { out[i] = 0 }
+        else if b.pattern == 0 { out[i] = 2 }
+        else {
+            let nz = 0u64
+            for k in 0u64..16 { nz += b.counts[k].to_u64() }
+            if nz >= 24 { out[i] = 3 }
+            else if nz <= 6 { out[i] = 4 }
+            else { out[i] = 5 }
+        }
+    }
     out
+}
+
+priv fn apply_activity(mut persist: [u8], activity: [u8], key: bool) {
+    let n = std.num.min(persist.len(),activity.len())
+    if key {
+        for i in 0u64..n { persist[i] = 4 }
+        return
+    }
+    for i in 0u64..n {
+        let a = activity[i]
+        if a == 1 { persist[i] = std.num.min(persist[i]+2,12u8) }
+        else if a == 0 { persist[i] = 0 }
+        else if a == 2 { persist[i] = std.num.min(persist[i]+1,12u8) }
+        else if a == 3 { persist[i] = persist[i]>>1 }
+        else if a == 4 { persist[i] = std.num.min(persist[i]+1,10u8) }
+    }
+}
+
+priv fn fill_band(mut band: RefBand, ref_buf: [u8], blocks: [Coded], r0: u64, r1: u64, w: u64, rows: u64, cols: u64) {
+    let uw = w/2
+    let full_size = w*rows*16
+    let n_rows = r1-r0
+    let y_len = n_rows*16*w
+    let uv_len = n_rows*8*uw
+    band.r0 = r0
+    band.r1 = r1
+    band.y.resize_u8(y_len,0)
+    band.u.resize_u8(uv_len,0)
+    band.v.resize_u8(uv_len,0)
+    let _ = std.slice.copy_from(mut band.y,ref_buf[r0*16*w..r1*16*w])
+    let _ = std.slice.copy_from(mut band.u,ref_buf[full_size+r0*8*uw..full_size+r1*8*uw])
+    let _ = std.slice.copy_from(mut band.v,ref_buf[full_size+full_size/4+r0*8*uw..full_size+full_size/4+r1*8*uw])
+    let mbs = n_rows*cols
+    band.seeds.clear()
+    if band.seeds.cap() < mbs { band.seeds.reserve(mbs) }
+    let base = r0*cols
+    for k in 0u64..mbs { band.seeds.push(blocks[base+k].motion[0]) }
+}
+
+priv fn unpack_band(band: RefBand, mut dst_ref: [u8], mut dst_seeds: [Vector], w: u64, rows: u64, cols: u64) {
+    let uw = w/2
+    let full_size = w*rows*16
+    let _ = std.slice.copy_from(mut dst_ref[band.r0*16*w..band.r1*16*w],band.y.view_of())
+    let _ = std.slice.copy_from(mut dst_ref[full_size+band.r0*8*uw..full_size+band.r1*8*uw],band.u.view_of())
+    let _ = std.slice.copy_from(mut dst_ref[full_size+full_size/4+band.r0*8*uw..full_size+full_size/4+band.r1*8*uw],band.v.view_of())
+    let base = band.r0*cols
+    for k in 0u64..band.seeds.len() { dst_seeds[base+k] = band.seeds[k] }
+}
+
+priv fn h264_pipe_lanes(e: H264) -> u64 {
+    if e.workers < 2 || e.rows < 20 || e.cols < 8 { return 0 }
+    let w = e.cols*16
+    let h = e.rows*16
+    let mem_lanes = std.num.max(2u64,67108864u64/std.num.max(1u64,w*h*6))
+    std.num.min(e.workers,std.num.min(4u64,mem_lanes))
+}
+
+priv fn h264_pipe_worker(v: Video, headers: Headers, tables: Cavlc, cols: u64, rows: u64, crf: Option<i64>, avcc: bool,
+    in_ch: std.sync.Channel<H264PipeIn>, out_ch: std.sync.Channel<H264PipeOut>,
+    in_band: std.sync.Channel<RefBand>, in_free: std.sync.Channel<RefBand>,
+    out_band: std.sync.Channel<RefBand>, out_free: std.sync.Channel<RefBand>,
+    stop: FrameStop) needs { std.tasks.Tasks } {
+    let w = cols*16
+    let h = rows*16
+    let uw = w/2
+    let full_size = w*h
+    let use_half = w*h >= 320*180 && w*h <= 4194304
+    let my_ref = Vec.filled(full_size+full_size/2,0u8)
+    let my_next_ref = Vec.filled(full_size+full_size/2,0u8)
+    let my_half = if use_half { Vec.filled(w*h*3,0u8) } else { [] }
+    let my_seeds = Vec.filled(rows*cols,Vector {})
+    let ry = Vec.filled(17*w,0i16)
+    let ru = Vec.filled(9*uw,0i16)
+    let rv = Vec.filled(9*uw,0i16)
+    let top_blocks = Vec.filled(cols,Coded {})
+    let row_blocks = Vec.filled(cols,Coded {})
+    let frame_blocks = Vec.filled(rows*cols,Coded {})
+    let writer = Writer {}
+    let original_u8 = [0u8;384]
+    let original = [0i16;384]
+    let r = Residual {}
+    let constant_quality = crf is .Some(_)
+    while (try in_ch.recv()) is .Ok(job) {
+        if stop.flag.load(.Relaxed) != 0 {
+            let _ = out_ch.send(H264PipeOut { frame:job.frame,pixels:move job.pixels,error:.Some(.Limit) })
+            break
+        }
+        let (factor,strength) = picture_quality(v,job.pixels.view_of(),crf,job.key)
+        let minimum = if constant_quality { std.num.max(12i64,factor-2) } else { 12i64 }
+        let qp = std.num.max(job.qp,factor)
+        if job.key && job.frame > 0 { qp = std.num.max(12i64,qp-3) }
+        let aq = compute_aq_offsets(v,job.pixels.view_of(),job.persist.view_of(),job.key,cols,rows,1)
+        let init_qp = std.num.min(51i64,qp)
+        writer.data.clear()
+        writer.word = 0
+        writer.used = 0
+        let cabac = if v.main { Cabac { state:player.cabac_states(set(!job.key),init_qp) } } else { Cabac {} }
+        start_slice(mut writer,0,job.frame,v.gop,init_qp,v.main)
+        let run = 0u64
+        let last_qp = init_qp
+        let have_rows = 0u64
+        let interp_y = 0u64
+        let last_sent = 0u64
+        let aborted = false
+        for row in 0u64..rows {
+            if stop.flag.load(.Relaxed) != 0 { aborted = true; break }
+            if job.wait_bands {
+                let need = std.num.min(rows,row+PIPE_LOOKAHEAD_ROWS)
+                while have_rows < need {
+                    match try in_band.recv() {
+                        .Ok(band) => {
+                            let end_r = band.r1
+                            unpack_band(band,mut my_ref,mut my_seeds,w,rows,cols)
+                            have_rows = end_r
+                            let _ = in_free.try_send(move band)
+                        }
+                        .Err(_) => { aborted = true; break }
+                    }
+                }
+                if aborted { break }
+                if use_half {
+                    let target_y = if have_rows == rows { h } else if have_rows*16 > 4 { have_rows*16-4 } else { 0u64 }
+                    if target_y > interp_y {
+                        player.avc_interpolate_u8(my_ref.view_of(),w,h,interp_y,mut my_half[interp_y*w*3..target_y*w*3])
+                        interp_y = target_y
+                    }
+                }
+            }
+            let y_off = if row == 0 { 0u64 } else { 1u64 }
+            if row > 0 {
+                let prev_off = if row == 1 { 0u64 } else { 1u64 }
+                copy_i16_to_front(mut ry,(15+prev_off)*w,w)
+                copy_i16_to_front(mut ru,(7+prev_off)*uw,uw)
+                copy_i16_to_front(mut rv,(7+prev_off)*uw,uw)
+                for c in 0u64..cols { top_blocks[c] = row_blocks[c] }
+            }
+            let src = AvcInput { video:v,pixels:job.pixels.view_of(),aq:aq.view_of(),key:job.key,constant_quality,minimum,strength,
+                ref:Reference { width:w,height:h,data:my_ref.view_of(),half:my_half.view_of() } }
+            for col in 0u64..cols {
+                let i = row*cols+col
+                read_mb_pair(v,job.pixels.view_of(),col*16,row*16,mut original_u8,mut original)
+                let neighbors = surround_row(row_blocks,top_blocks,col,cols,row > 0)
+                let mb = predict_mb_row(src,original_u8,original,mut ry,mut ru,mut rv,
+                    cols,row,col,y_off,qp,my_seeds[i],neighbors,mut r)
+                if mb.pattern == 0 && mb.kind != INTRA16 { mb.qp = last_qp }
+                if v.main {
+                    if row != 0 || col != 0 { cabac_end(mut writer,mut cabac,false) }
+                    cabac_macroblock(mut writer,mut cabac,mb,neighbors.left,neighbors.top,r,job.key,mb.qp-last_qp)
+                } else if mb.kind == SKIP { run += 1 }
+                else {
+                    if !job.key { ue(mut writer,run); run = 0 }
+                    vlc_macroblock(mut writer,tables,mb,neighbors.left,neighbors.top,r,job.key,mb.qp-last_qp)
+                }
+                last_qp = mb.qp
+                row_blocks[col] = mb
+                frame_blocks[i] = mb
+            }
+            narrow_i16_to_u8(ry,y_off*w,mut my_next_ref,row*16*w,16*w)
+            narrow_i16_to_u8(ru,y_off*uw,mut my_next_ref,full_size+row*8*uw,8*uw)
+            narrow_i16_to_u8(rv,y_off*uw,mut my_next_ref,full_size+full_size/4+row*8*uw,8*uw)
+            filter_row_pair_u8(mut my_next_ref,row_blocks,top_blocks,cols,rows,row)
+            if job.send_bands && row > 0 && row%PIPE_BAND_ROWS == 0 {
+                let band = match out_free.try_recv() { .Ok(b) => move b, .Err(_) => RefBand {} }
+                fill_band(mut band,my_next_ref.view_of(),frame_blocks.view_of(),last_sent,row,w,rows,cols)
+                if out_band.send(move band).is_err() { aborted = true; break }
+                last_sent = row
+            }
+            if writer.data.len() > SEGMENT_BYTES { aborted = true; break }
+        }
+        if !aborted && job.send_bands && last_sent < rows {
+            let band = match out_free.try_recv() { .Ok(b) => move b, .Err(_) => RefBand {} }
+            fill_band(mut band,my_next_ref.view_of(),frame_blocks.view_of(),last_sent,rows,w,rows,cols)
+            if out_band.send(move band).is_err() { aborted = true }
+        }
+        if aborted {
+            stop.flag.store(1,.Relaxed)
+            let _ = out_ch.send(H264PipeOut { frame:job.frame,pixels:move job.pixels,error:.Some(.Limit) })
+            break
+        }
+        if v.main { cabac_end(mut writer,mut cabac,true) }
+        if run > 0 { ue(mut writer,run) }
+        trailing(mut writer)
+        let bytes = writer.data.len()+5
+        if bytes > SEGMENT_BYTES {
+            stop.flag.store(1,.Relaxed)
+            let _ = out_ch.send(H264PipeOut { frame:job.frame,pixels:move job.pixels,error:.Some(.Limit) })
+            break
+        }
+        let out = std.bytes.Bytes.with_capacity(bytes+64)
+        if avcc {
+            nal(mut out,if job.key { 0x65 } else { 0x41 },writer.data.view_of())
+            out.put_u32_be(0,(out.len()-4).to_u32())
+        } else {
+            out.push_u32_be(1)
+            out.push_byte(9)
+            out.push_byte(if job.key { 16 } else { 48 })
+            if job.key {
+                out.push_bytes(headers.sps.view_of())
+                out.push_bytes(headers.pps.view_of())
+            }
+            nal(mut out,if job.key { 0x65 } else { 0x41 },writer.data.view_of())
+        }
+        if out.len() > SEGMENT_BYTES {
+            stop.flag.store(1,.Relaxed)
+            let _ = out_ch.send(H264PipeOut { frame:job.frame,pixels:move job.pixels,error:.Some(.Limit) })
+            break
+        }
+        let act = pack_activity(frame_blocks.view_of())
+        if out_ch.send(H264PipeOut { frame:job.frame,key:job.key,qp,packet:move out,pixels:move job.pixels,activity:move act }).is_err() {
+            break
+        }
+    }
+}
+
+priv fn h264_run_pipelined(mut e: H264, stop: FrameStop,
+    next_frame: () -> Option<Vec<u8>>,
+    on_packet: (move std.bytes.Bytes,move Vec<u8>) -> Result<(),player.Error>)
+    needs { std.tasks.Tasks } fails { player.Error } {
+    if e.frame == 0 {
+        let .Some(pixels) = next_frame() else { return }
+        let pkt = avc_picture(mut e,pixels.view_of(),|| stop.flag.load(.Relaxed) != 0,stop)?
+        match on_packet(move pkt,move pixels) { .Ok(_) => {}, .Err(err) => fail err }
+    }
+    let lanes = h264_pipe_lanes(e)
+    if lanes < 2 {
+        while next_frame() is .Some(pixels) {
+            let pkt = avc_picture(mut e,pixels.view_of(),|| stop.flag.load(.Relaxed) != 0,stop)?
+            match on_packet(move pkt,move pixels) { .Ok(_) => {}, .Err(err) => fail err }
+        }
+        return
+    }
+    let v = e.video
+    let w = e.cols*16
+    let rows = e.rows
+    let cols = e.cols
+    let num_bands = (rows+PIPE_BAND_ROWS-1)/PIPE_BAND_ROWS
+    let band_cap = num_bands*2+2
+    let slot_in = Vec.new_linear<std.sync.Channel<H264PipeIn>>()
+    let slot_out = Vec.new_linear<std.sync.Channel<H264PipeOut>>()
+    let band_ch = Vec.new_linear<std.sync.Channel<RefBand>>()
+    let free_band = Vec.new_linear<std.sync.Channel<RefBand>>()
+    for _ in 0u64..lanes {
+        slot_in.push_linear(std.sync.Channel.new<H264PipeIn>(2))
+        slot_out.push_linear(std.sync.Channel.new<H264PipeOut>(2))
+        band_ch.push_linear(std.sync.Channel.new<RefBand>(band_cap))
+        free_band.push_linear(std.sync.Channel.new<RefBand>(band_cap))
+    }
+    let sin = slot_in.view_of()
+    let sout = slot_out.view_of()
+    let bch = band_ch.view_of()
+    let fch = free_band.view_of()
+    // Seed the reference bands from the last completed frame (usually Frame 0).
+    let start_frame = e.frame
+    if start_frame%v.gop != 0 {
+        let prev_slot = (start_frame-1)%lanes
+        let r0 = 0u64
+        while r0 < rows {
+            let r1 = std.num.min(rows,r0+PIPE_BAND_ROWS)
+            let band = RefBand {}
+            fill_band(mut band,e.reference.view_of(),e.blocks.view_of(),r0,r1,w,rows,cols)
+            let _ = bch[prev_slot].send(move band)
+            r0 = r1
+        }
+    }
+    let headers = e.headers
+    let tables = e.tables
+    let crf = e.crf
+    let avcc = e.avcc
+    let status: Result<(),player.Error> = Result.Ok(())
+    scope {
+        let workers_task = fork {
+            let ids = Vec.filled(lanes,0u8)
+            std.tasks.par_for_chunks_mut<u8>(mut ids,1,|s,mut _| {
+                let prev = (s+lanes-1)%lanes
+                h264_pipe_worker(v,headers,tables,cols,rows,crf,avcc,
+                    sin[s],sout[s],bch[prev],fch[prev],bch[s],fch[s],stop)
+            })
+        }
+        status = try {
+            let sent = start_frame
+            let recvd = start_frame
+            loop {
+                if stop.flag.load(.Relaxed) != 0 { break }
+                if sent-recvd >= lanes {
+                    let s = recvd%lanes
+                    let .Ok(out) = (try sout[s].recv()) else { fail .Limit }
+                    recvd += 1
+                    if move out.error is .Some(err) { fail err }
+                    apply_activity(mut e.persist,out.activity.view_of(),out.key)
+                    h264_update_rc(mut e,out.key,out.qp,out.packet.len()*8)
+                    match on_packet(move out.packet,move out.pixels) { .Ok(_) => {}, .Err(err) => fail err }
+                }
+                let .Some(pixels) = next_frame() else { break }
+                if pixels.len() != v.width*v.height*3/2 || sent >= 4294967296 { fail .Limit }
+                let key = sent%v.gop == 0
+                let send_bands = (sent+1)%v.gop != 0
+                let wait_bands = !key
+                let slot = sent%lanes
+                let job = H264PipeIn { frame:sent,key,send_bands,wait_bands,qp:e.qp,persist:e.persist.clone(),pixels:move pixels }
+                if sin[slot].send(move job).is_err() { fail .Limit }
+                sent += 1
+            }
+            for s in 0u64..lanes { std.sync.Channel.close(sin[s]) }
+            while recvd < sent {
+                let s = recvd%lanes
+                let .Ok(out) = (try sout[s].recv()) else { fail .Limit }
+                recvd += 1
+                if move out.error is .Some(err) { fail err }
+                apply_activity(mut e.persist,out.activity.view_of(),out.key)
+                h264_update_rc(mut e,out.key,out.qp,out.packet.len()*8)
+                on_packet(move out.packet,move out.pixels)?
+            }
+        }
+        if status.is_err() {
+            stop.flag.store(1,.Relaxed)
+            for s in 0u64..lanes {
+                std.sync.Channel.close(sin[s])
+                std.sync.Channel.close(sout[s])
+                std.sync.Channel.close(bch[s])
+                std.sync.Channel.close(fch[s])
+            }
+        } else {
+            for s in 0u64..lanes { std.sync.Channel.close(sin[s]) }
+        }
+        std.tasks.Task.join_ok(move workers_task)
+    }
+    slot_in.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    slot_out.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    band_ch.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    free_band.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
+    status?
 }
 
 priv fn reference_plane(e: H264, plane: u64) -> Vec<u8> {
@@ -815,6 +1220,54 @@ test "AVC keeps scene changes and fine detail within the two-second buffer" {
             buffer += packet.len()*8
             assert buffer <= 2*v.bitrate
             buffer -= std.num.min(buffer,v.bitrate/v.rate)
+        }
+    }
+}
+
+test "frame-pipelined AVC encodes decodable streams across thread lanes" {
+    provide { std.tasks.PoolTasks } {
+        for main in [false,true] {
+            for workers in [2u64,3u64] {
+                let v = Video { width:320,height:320,rate:24,bitrate:600000,gop:6,main }
+                let e = H264.new(v,workers,if main { .None } else { .Some(23) })?
+                let frames: Vec<Vec<u8>> = []
+                let state = 91u64
+                for f in 0u64..14 {
+                    let buf = Vec.filled(v.width*v.height*3/2,128u8)
+                    for i in 0u64..v.width*v.height {
+                        state = (state*1664525+1013904223)&4294967295
+                        buf[i] = ((state>>24)+(f*9)).to_u8()
+                    }
+                    frames.push(move buf)
+                }
+                let next = 0u64
+                let mux = Transport { audio:false }
+                let count = 0u64
+                let stop = FrameStop { shared:true }
+                h264_run_pipelined(mut e,stop,|| {
+                    if next >= frames.len() { return .None }
+                    let pixels = std.mem.replace(mut frames[next],[])
+                    next += 1
+                    .Some(move pixels)
+                },|move pkt,move _| {
+                    let pts = count*3750
+                    let first = count == 0
+                    count += 1
+                    try mux.write(pkt.view_of(),pts,first)
+                })?
+                assert count == 14 && e.frame == 14
+                let stream = mux.data.view_of()
+                let decoded = Source.open(stream.len(),player.Selection { audio:0 },|at,n| {
+                    std.bytes.Bytes.from_vec(stream[at..at+n].to_vec())
+                },|| false)?
+                let seen = 0u64
+                while decoded.next(|at,n| { std.bytes.Bytes.from_vec(stream[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                    if chunk.frame.width == 0 { continue }
+                    assert chunk.frame.width == v.width && chunk.frame.height == v.height
+                    seen += 1
+                }
+                assert seen == 14
+            }
         }
     }
 }

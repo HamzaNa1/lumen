@@ -74,7 +74,7 @@ pub fn Progressive.open(size: u64, settings: Conversion, load: (u64,u64) -> std.
     }
     if !select.video && !pass_video.active && !pass_audio.active && select.audio == 0 { fail .Unsupported }
     let decode_threads = if settings.video == .Avc || settings.video == .Vp8 {
-        let (dec,_) = pipeline_threads(1080,settings.threads)
+        let (dec,_) = pipeline_threads(1080,settings.threads,true)
         dec
     } else { settings.threads }
     let src = indexed_source(move reader,move movie,select,true,decode_threads)?
@@ -163,11 +163,11 @@ priv fn progressive_picture(mut p: Progressive, mut item: player.Chunk, cancelle
     }
     if p.frame > 0 && pts <= p.pts { p.src.recycle(mut item.frame); return }
     let (dec_t,enc_t) = if p.settings.video == .Avc || p.settings.video == .Vp8 {
-        pipeline_threads(p.format.height,p.settings.threads)
+        pipeline_threads(p.format.height,p.settings.threads,true)
     } else { (p.settings.threads,p.settings.threads) }
     if p.frame == 0 {
         p.format = video_format(item.frame,p.src.fps,0,4000000)?
-        let (_,e_t) = pipeline_threads(p.format.height,p.settings.threads)
+        let (_,e_t) = pipeline_threads(p.format.height,p.settings.threads,true)
         enc_t = e_t
         if p.settings.video == .Vp8 { p.encoder = .Vp8 { state:Vp8.new(p.format,enc_t)? } }
         else {
@@ -360,6 +360,26 @@ pub fn ProgressivePipe.run_worker(s: ProgressivePipe) -> ProgressiveDone needs {
     run_progressive_encoder(s.init,s.jobs,s.free,s.chunks,s.stop)
 }
 
+priv struct ProgressiveMeta {
+    pts: u64
+    fragment: Option<Fragment> = .None
+}
+
+priv fn emit_progressive_fragment(mut video: stream.SampleRun, mut sequence: u32, image: stream.Mp4Track,
+    audio_codec: SoundCodec, src_video: bool, fragment: Fragment, chunks: std.sync.Channel<std.bytes.Bytes>) -> bool fails { player.Error } {
+    if fragment.next is .Some(dts) {
+        if (try video.end_at(dts)).is_err() { fail .Malformed }
+    }
+    let bytes = if audio_codec == .Opus {
+        webm_piece(src_video,video,fragment.audio)?
+    } else {
+        stream.mp4_piece(sequence,!image.config.is_empty(),video,fragment.audio) ?? { fail .Malformed }
+    }
+    video.clear()
+    sequence += 1
+    chunks.send(move bytes).is_ok()
+}
+
 priv fn run_progressive_encoder(init: std.sync.Channel<ProgressiveInit>, jobs: std.sync.Channel<ProgressiveJob>,
     free: std.sync.Channel<Vec<u8>>, chunks: std.sync.Channel<std.bytes.Bytes>, stop: FrameStop)
     -> ProgressiveDone needs { std.tasks.Tasks } {
@@ -374,6 +394,63 @@ priv fn run_progressive_encoder(init: std.sync.Channel<ProgressiveInit>, jobs: s
     let frame = st.frame
     let sequence = st.sequence
     let length = std.num.max(1u64,(90000*format.divisor+format.rate/2)/format.rate)
+    if codec == .Avc {
+        let .Avc { state } = std.mem.replace(mut encoder,.Empty) else {
+            return ProgressiveDone { frame,sequence,error:.Some(.Video) }
+        }
+        if h264_pipe_lanes(state) >= 2 {
+            let meta_ch = std.sync.Channel.new<ProgressiveMeta>(16)
+            defer {
+                std.sync.Channel.close(meta_ch)
+                std.sync.Channel.release(move meta_ch)
+            }
+            let tail_frag: Option<Fragment> = .None
+            let client_closed = false
+            let res = try h264_run_pipelined(mut state,stop,|| {
+                let .Ok(job) = (try jobs.recv()) else { return .None }
+                if job.pixels.is_empty() {
+                    tail_frag = move job.fragment
+                    return .None
+                }
+                let _ = meta_ch.send(ProgressiveMeta { pts:job.pts,fragment:move job.fragment })
+                .Some(move job.pixels)
+            },|move packet,move pixels| {
+                try {
+                    let _ = free.send(move pixels)
+                    let .Ok(meta) = (try meta_ch.recv()) else { fail player.Error.Video }
+                    let key = frame%format.gop == 0
+                    if (try video.push(packet.view_of(),meta.pts,meta.pts,length,key)).is_err() { fail player.Error.Limit }
+                    frame += 1
+                    if move meta.fragment is .Some(fragment) {
+                        if !emit_progressive_fragment(mut video,mut sequence,image,audio_codec,src_video,fragment,chunks)? {
+                            client_closed = true
+                            stop.flag.store(1,.Relaxed)
+                        }
+                    }
+                }
+            })
+            if move res is .Err(e) {
+                stop.flag.store(1,.Relaxed)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                std.sync.Channel.close(chunks)
+                return ProgressiveDone { encoder:.Avc { state:move state },frame,sequence,
+                    error:if client_closed { .None } else { .Some(e) } }
+            }
+            if !client_closed && (move tail_frag is .Some(fragment)) {
+                if (try emit_progressive_fragment(mut video,mut sequence,image,audio_codec,src_video,fragment,chunks)) is .Err(e) {
+                    stop.flag.store(1,.Relaxed)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    std.sync.Channel.close(chunks)
+                    return ProgressiveDone { encoder:.Avc { state:move state },frame,sequence,error:.Some(e) }
+                }
+            }
+            std.sync.Channel.close(chunks)
+            return ProgressiveDone { encoder:.Avc { state:move state },frame,sequence }
+        }
+        encoder = .Avc { state:move state }
+    }
     while (try jobs.recv()) is .Ok(job) {
         let pixels = move job.pixels
         if !pixels.is_empty() {
@@ -474,7 +551,7 @@ pub fn Progressive.can_stream(p: Progressive) -> bool needs { std.tasks.Tasks } 
 }
 
 pub fn Progressive.open_stream(mut p: Progressive) -> (ProgressivePipe,ProgressiveCursor) needs { std.tasks.Tasks } {
-    let depth = group_size(p.format)
+    let depth = group_size(p.format)+4
     let init = std.sync.Channel.new<ProgressiveInit>(1)
     let jobs = std.sync.Channel.new<ProgressiveJob>(depth)
     let free = std.sync.Channel.new<Vec<u8>>(depth)
