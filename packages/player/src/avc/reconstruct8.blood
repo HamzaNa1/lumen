@@ -1858,7 +1858,7 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
     }
     if y == 0 && height == rows {
         let failed = false
-        let above = Vec.filled(stride,0u8)
+        let empty_above: [u8] = []
         let pitch = (w+31)>>5
         for r in 0u64..rows {
             let base = r*n*stride
@@ -1866,13 +1866,13 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
                 let lo = j*32
                 let bits = avc_active(active.intra,r*w+lo,std.num.min(32u64,w-lo))
                 if bits == 0 { continue }
-                if (try avc_intra_row_u8(mut band,meta,coeffs,plane,n,stride,r*w,base,lo,bits,p,above)) is .Err(_) {
+                if (try avc_intra_row_u8(mut band,meta,coeffs,plane,n,stride,r*w,base,lo,bits,p,empty_above)) is .Err(_) {
                     failed = true
                 }
             }
-            if r+1 < rows {
-                copy_u8(mut above,0,band,base+(n-1)*stride,stride)
-            }
+        }
+        for r in 0u64..rows {
+            let base = r*n*stride
             for j in 0u64..pitch {
                 let lo = j*32
                 let bits = avc_active(active.filter,r*w+lo,std.num.min(32u64,w-lo))
@@ -1985,7 +1985,6 @@ priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [A
     let y = w*rows*256
     let end = y+y/2
     let lanes = std.num.max(1u64,std.num.min(workers,std.tasks.Tasks.width()))
-    if lanes > 6 && (rows&3) == 0 { lanes = 6 }
     let step = (end+w*256*lanes-1)/(w*256*lanes)*w*256
     let count = (end+step-1)/step
     let channels = Vec.new_linear<std.sync.Channel<AvcBoundaryU8>>()
@@ -1994,21 +1993,19 @@ priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [A
     let complete = std.sync.Channel.new<AvcBandU8>(count+2)
     std.tasks.par_for_chunks_mut<u8>(mut pic.bytes,step,|i, mut band| {
         let from = i*step
-        let limit = from+band.len()
-        let cur = from
-        while cur < limit {
-            let plane = if cur < y { 0u64 } else if cur < y+y/4 { 1u64 } else { 2u64 }
+        let last = from+band.len()
+        while last > from {
+            let plane = if last <= y { 0u64 } else if last <= y+y/4 { 1u64 } else { 2u64 }
             let start = if plane == 0 { 0u64 } else { y+(plane-1)*(y/4) }
-            let plane_end = if plane == 0 { y } else { start+y/4 }
-            let next = std.num.min(plane_end,limit)
             let n = if plane == 0 { 16u64 } else { 8u64 }
-            let row = (cur-start)/(n*n*w)
+            let first = std.num.max(start,from)
+            let row = (first-start)/(n*n*w)
             if plane == 0 {
-                avc_wave_u8(mut band[cur-from..next-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,cur,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
+                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             } else {
-                avc_wave_u8(mut band[cur-from..next-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,cur,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
+                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             }
-            cur = next
+            last = first
         }
     })
     let failed = false
