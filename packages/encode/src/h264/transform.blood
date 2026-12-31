@@ -33,14 +33,14 @@ priv fn quantizer(qp: i64, is_intra: bool, attenuation: i64 = 0) -> Quantizer {
 
 @inline(always)
 priv fn transpose4(rows: [simd<i32,4>;4]) -> [simd<i32,4>;4] {
-    let a = std.simd.i32x4.to_array(rows[0])
-    let b = std.simd.i32x4.to_array(rows[1])
-    let c = std.simd.i32x4.to_array(rows[2])
-    let d = std.simd.i32x4.to_array(rows[3])
-    [std.simd.i32x4.from_array([a[0],b[0],c[0],d[0]]),
-     std.simd.i32x4.from_array([a[1],b[1],c[1],d[1]]),
-     std.simd.i32x4.from_array([a[2],b[2],c[2],d[2]]),
-     std.simd.i32x4.from_array([a[3],b[3],c[3],d[3]])]
+    let t0 = player.i32x4_unpcklo(rows[0],rows[1])
+    let t1 = player.i32x4_unpckhi(rows[0],rows[1])
+    let t2 = player.i32x4_unpcklo(rows[2],rows[3])
+    let t3 = player.i32x4_unpckhi(rows[2],rows[3])
+    [player.i16x8_to_i32x4(player.combine_lo64_i16x8(t0,t2)),
+     player.i16x8_to_i32x4(player.combine_hi64_i16x8(t0,t2)),
+     player.i16x8_to_i32x4(player.combine_lo64_i16x8(t1,t3)),
+     player.i16x8_to_i32x4(player.combine_hi64_i16x8(t1,t3))]
 }
 
 @inline(always)
@@ -104,16 +104,19 @@ priv fn satd8x4_rows(rows: [simd<i16,8>;4]) -> u64 {
 @inline
 @overflow(wrap)
 priv fn satd8x8_i16(a: [i16], at_a: u64, stride_a: u64, b: [i16], at_b: u64, stride_b: u64) -> u64 {
+    if stride_a > 65536 || stride_b > 65536 || at_a+7*stride_a+8 > a.len() || at_b+7*stride_b+8 > b.len() { return 0 }
+    let sa = a[at_a..at_a+7*stride_a+8]
+    let sb = b[at_b..at_b+7*stride_b+8]
     let r0 = [
-        std.simd.i16x8.load_slice(a,at_a)-std.simd.i16x8.load_slice(b,at_b),
-        std.simd.i16x8.load_slice(a,at_a+stride_a)-std.simd.i16x8.load_slice(b,at_b+stride_b),
-        std.simd.i16x8.load_slice(a,at_a+2*stride_a)-std.simd.i16x8.load_slice(b,at_b+2*stride_b),
-        std.simd.i16x8.load_slice(a,at_a+3*stride_a)-std.simd.i16x8.load_slice(b,at_b+3*stride_b)]
+        std.simd.i16x8.load_slice(sa,0)-std.simd.i16x8.load_slice(sb,0),
+        std.simd.i16x8.load_slice(sa,stride_a)-std.simd.i16x8.load_slice(sb,stride_b),
+        std.simd.i16x8.load_slice(sa,2*stride_a)-std.simd.i16x8.load_slice(sb,2*stride_b),
+        std.simd.i16x8.load_slice(sa,3*stride_a)-std.simd.i16x8.load_slice(sb,3*stride_b)]
     let r1 = [
-        std.simd.i16x8.load_slice(a,at_a+4*stride_a)-std.simd.i16x8.load_slice(b,at_b+4*stride_b),
-        std.simd.i16x8.load_slice(a,at_a+5*stride_a)-std.simd.i16x8.load_slice(b,at_b+5*stride_b),
-        std.simd.i16x8.load_slice(a,at_a+6*stride_a)-std.simd.i16x8.load_slice(b,at_b+6*stride_b),
-        std.simd.i16x8.load_slice(a,at_a+7*stride_a)-std.simd.i16x8.load_slice(b,at_b+7*stride_b)]
+        std.simd.i16x8.load_slice(sa,4*stride_a)-std.simd.i16x8.load_slice(sb,4*stride_b),
+        std.simd.i16x8.load_slice(sa,5*stride_a)-std.simd.i16x8.load_slice(sb,5*stride_b),
+        std.simd.i16x8.load_slice(sa,6*stride_a)-std.simd.i16x8.load_slice(sb,6*stride_b),
+        std.simd.i16x8.load_slice(sa,7*stride_a)-std.simd.i16x8.load_slice(sb,7*stride_b)]
     satd8x4_rows(r0)+satd8x4_rows(r1)
 }
 
@@ -205,14 +208,16 @@ priv fn pair_dct(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
 
 @inline(always)
 priv fn pair_transpose(rows: [simd<i16,8>;4]) -> [simd<i16,8>;4] {
-    let a = std.simd.i16x8.to_array(rows[0])
-    let b = std.simd.i16x8.to_array(rows[1])
-    let c = std.simd.i16x8.to_array(rows[2])
-    let d = std.simd.i16x8.to_array(rows[3])
-    [std.simd.i16x8.from_array([a[0],b[0],c[0],d[0],a[4],b[4],c[4],d[4]]),
-     std.simd.i16x8.from_array([a[1],b[1],c[1],d[1],a[5],b[5],c[5],d[5]]),
-     std.simd.i16x8.from_array([a[2],b[2],c[2],d[2],a[6],b[6],c[6],d[6]]),
-     std.simd.i16x8.from_array([a[3],b[3],c[3],d[3],a[7],b[7],c[7],d[7]])]
+    let t0 = player.i16x8_to_i32x4(player.i16x8_unpcklo(rows[0],rows[1]))
+    let t1 = player.i16x8_to_i32x4(player.i16x8_unpckhi(rows[0],rows[1]))
+    let t2 = player.i16x8_to_i32x4(player.i16x8_unpcklo(rows[2],rows[3]))
+    let t3 = player.i16x8_to_i32x4(player.i16x8_unpckhi(rows[2],rows[3]))
+    let u0 = player.i32x4_unpcklo(t0,t2)
+    let u1 = player.i32x4_unpckhi(t0,t2)
+    let u2 = player.i32x4_unpcklo(t1,t3)
+    let u3 = player.i32x4_unpckhi(t1,t3)
+    [player.combine_lo64_i16x8(u0,u2),player.combine_hi64_i16x8(u0,u2),
+     player.combine_lo64_i16x8(u1,u3),player.combine_hi64_i16x8(u1,u3)]
 }
 
 @inline(always)
@@ -223,13 +228,10 @@ priv fn pair_quant(row: simd<i16,8>, q: Quantizer, k: u64) -> simd<i16,8> {
     let bias = std.simd.i32x4.splat(q.bias)
     let shift = std.simd.i32x4.splat(q.shift)
     let mag = std.simd.i16x8.max(row,std.simd.i16x8.splat(0)-row)
-    let lo = std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([a,0,a,0,a,0,a,0]))
-    let hi = std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([0,b,0,b,0,b,0,b]))
-    let u = std.simd.i32x4.to_array((lo+bias)>>shift)
-    let v = std.simd.i32x4.to_array((hi+bias)>>shift)
+    let lo = (std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([a,0,a,0,a,0,a,0]))+bias)>>shift
+    let hi = (std.simd.i16x8.madd(mag,std.simd.i16x8.from_array([0,b,0,b,0,b,0,b]))+bias)>>shift
     let sign = row>>std.simd.i16x8.splat(15)
-    let levels = std.simd.i16x8.from_array([u[0].to_i16(),v[0].to_i16(),u[1].to_i16(),v[1].to_i16(),
-        u[2].to_i16(),v[2].to_i16(),u[3].to_i16(),v[3].to_i16()])
+    let levels = player.i32x4_to_i16x8(lo|(hi<<std.simd.i32x4.splat(16)))
     (levels^sign)-sign
 }
 

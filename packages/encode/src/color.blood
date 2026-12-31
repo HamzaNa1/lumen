@@ -72,11 +72,9 @@ priv fn color16_u8(data: [u8], at: u64) -> simd<i16,16> {
 @inline(always)
 @overflow(wrap)
 priv fn color_dot8(a: simd<i16,8>, c: simd<i16,8>, w0: i16, w1: i16, bias: simd<i32,4>) -> (simd<i32,4>,simd<i32,4>) {
-    let x = std.simd.i16x8.to_array(a)
-    let y = std.simd.i16x8.to_array(c)
     let w = std.simd.i16x8.from_array([w0,w1,w0,w1,w0,w1,w0,w1])
-    let p0 = std.simd.i16x8.from_array([x[0],y[0],x[1],y[1],x[2],y[2],x[3],y[3]])
-    let p1 = std.simd.i16x8.from_array([x[4],y[4],x[5],y[5],x[6],y[6],x[7],y[7]])
+    let p0 = player.i16x8_unpcklo(a,c)
+    let p1 = player.i16x8_unpckhi(a,c)
     (bias+std.simd.i16x8.madd(p0,w),bias+std.simd.i16x8.madd(p1,w))
 }
 

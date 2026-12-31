@@ -288,22 +288,86 @@ priv fn idct8_lanes(mut v: [simd<i16,8>;8], av1: bool) {
     v[4] = (a-d)-(e+f)
 }
 
+// Explicit 2-vector SSE2 unpack primitives: avoids LLVM 19 high-half insertelement mis-lowering.
 @inline(always)
-priv fn interleave_samples(v: [simd<i16,8>;8]) -> [simd<i16,8>;8] {
-    let dst = [std.simd.i16x8.splat(0);8]
-    for i in 0u64..4 {
-        let a = std.simd.i16x8.to_array(v[i])
-        let b = std.simd.i16x8.to_array(v[i+4])
-        dst[2*i] = std.simd.i16x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]])
-        dst[2*i+1] = std.simd.i16x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]])
-    }
-    dst
+pub fn i16x8_unpcklo(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    let x = std.simd.i16x8.to_array(a)
+    let y = std.simd.i16x8.to_array(b)
+    std.simd.i16x8.from_array([x[0],y[0],x[1],y[1],x[2],y[2],x[3],y[3]])
+}
+
+@inline(always)
+pub fn i16x8_unpckhi(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    let ba = [0u8;16]; let bb = [0u8;16]
+    std.simd.i16x8.store(a,mut ba,0); std.simd.i16x8.store(b,mut bb,0)
+    let oa = [0u8;16]; let ob = [0u8;16]
+    std.bytes.store_u64_le_slice(mut oa,0,std.bytes.load_u64_le(ba,8))
+    std.bytes.store_u64_le_slice(mut ob,0,std.bytes.load_u64_le(bb,8))
+    i16x8_unpcklo(std.simd.i16x8.load(oa,0),std.simd.i16x8.load(ob,0))
+}
+
+@inline(always)
+pub fn i16x8_to_i32x4(v: simd<i16,8>) -> simd<i32,4> {
+    let b = [0u8;16]; std.simd.i16x8.store(v,mut b,0); std.simd.i32x4.load(b,0)
+}
+
+@inline(always)
+pub fn i32x4_to_i16x8(v: simd<i32,4>) -> simd<i16,8> {
+    let b = [0u8;16]; std.simd.i32x4.store(v,mut b,0); std.simd.i16x8.load(b,0)
+}
+
+@inline(always)
+pub fn i32x4_unpcklo(a: simd<i32,4>, b: simd<i32,4>) -> simd<i32,4> {
+    let x = std.simd.i32x4.to_array(a); let y = std.simd.i32x4.to_array(b)
+    std.simd.i32x4.from_array([x[0],y[0],x[1],y[1]])
+}
+
+@inline(always)
+pub fn i32x4_unpckhi(a: simd<i32,4>, b: simd<i32,4>) -> simd<i32,4> {
+    let x = std.simd.i32x4.to_array(a); let y = std.simd.i32x4.to_array(b)
+    std.simd.i32x4.from_array([x[2],y[2],x[3],y[3]])
+}
+
+@inline(always)
+pub fn combine_lo64_i16x8(a: simd<i32,4>, b: simd<i32,4>) -> simd<i16,8> {
+    let ba = [0u8;16]; let bb = [0u8;16]; let o = [0u8;16]
+    std.simd.i32x4.store(a,mut ba,0); std.simd.i32x4.store(b,mut bb,0)
+    std.bytes.store_u64_le_slice(mut o,0,std.bytes.load_u64_le(ba,0))
+    std.bytes.store_u64_le_slice(mut o,8,std.bytes.load_u64_le(bb,0))
+    std.simd.i16x8.load(o,0)
+}
+
+@inline(always)
+pub fn combine_hi64_i16x8(a: simd<i32,4>, b: simd<i32,4>) -> simd<i16,8> {
+    let ba = [0u8;16]; let bb = [0u8;16]; let o = [0u8;16]
+    std.simd.i32x4.store(a,mut ba,0); std.simd.i32x4.store(b,mut bb,0)
+    std.bytes.store_u64_le_slice(mut o,0,std.bytes.load_u64_le(ba,8))
+    std.bytes.store_u64_le_slice(mut o,8,std.bytes.load_u64_le(bb,8))
+    std.simd.i16x8.load(o,0)
 }
 
 @inline(always)
 priv fn transpose_samples(mut v: [simd<i16,8>;8]) {
-    // Each interleave rotates the six-bit sample index left once. Three rotations swap row and column.
-    for _ in 0u64..3 { v = interleave_samples(v) }
+    let a0 = i16x8_to_i32x4(i16x8_unpcklo(v[0],v[1]))
+    let a1 = i16x8_to_i32x4(i16x8_unpckhi(v[0],v[1]))
+    let a2 = i16x8_to_i32x4(i16x8_unpcklo(v[2],v[3]))
+    let a3 = i16x8_to_i32x4(i16x8_unpckhi(v[2],v[3]))
+    let a4 = i16x8_to_i32x4(i16x8_unpcklo(v[4],v[5]))
+    let a5 = i16x8_to_i32x4(i16x8_unpckhi(v[4],v[5]))
+    let a6 = i16x8_to_i32x4(i16x8_unpcklo(v[6],v[7]))
+    let a7 = i16x8_to_i32x4(i16x8_unpckhi(v[6],v[7]))
+    let b0 = i32x4_unpcklo(a0,a2); let b1 = i32x4_unpckhi(a0,a2)
+    let b2 = i32x4_unpcklo(a1,a3); let b3 = i32x4_unpckhi(a1,a3)
+    let b4 = i32x4_unpcklo(a4,a6); let b5 = i32x4_unpckhi(a4,a6)
+    let b6 = i32x4_unpcklo(a5,a7); let b7 = i32x4_unpckhi(a5,a7)
+    v[0] = combine_lo64_i16x8(b0,b4)
+    v[1] = combine_hi64_i16x8(b0,b4)
+    v[2] = combine_lo64_i16x8(b1,b5)
+    v[3] = combine_hi64_i16x8(b1,b5)
+    v[4] = combine_lo64_i16x8(b2,b6)
+    v[5] = combine_hi64_i16x8(b2,b6)
+    v[6] = combine_lo64_i16x8(b3,b7)
+    v[7] = combine_hi64_i16x8(b3,b7)
 }
 
 // A nonnegative DC predictor replaces the pixels normally read from the destination.

@@ -50,10 +50,8 @@ priv fn fir_narrow(sum: Sum8) -> simd<i16,8> {
 @inline(always)
 @overflow(wrap)
 priv fn fir_pair(x: simd<i16,8>, y: simd<i16,8>, weights: simd<i16,8>) -> Sum8 {
-    let a = std.simd.i16x8.to_array(x)
-    let b = std.simd.i16x8.to_array(y)
-    let lo = std.simd.i16x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]])
-    let hi = std.simd.i16x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]])
+    let lo = i16x8_unpcklo(x,y)
+    let hi = i16x8_unpckhi(x,y)
     Sum8 { lo: std.simd.i16x8.madd(lo,weights), hi: std.simd.i16x8.madd(hi,weights) }
 }
 

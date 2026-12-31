@@ -577,13 +577,20 @@ priv fn encode_wavefront(mut e: H264, src: AvcInput, qp: i64, stop: FrameStop)
 
 @overflow(wrap)
 priv fn narrow_i16_to_u8(src: [i16], from: u64, mut dst: [u8], at: u64, len: u64) {
+    if from+len > src.len() || at+len > dst.len() { return }
+    let s = src[from..from+len]
     let i = 0u64
+    while i+32 <= len {
+        std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(s,i)),mut dst,at+i)
+        std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(s,i+16)),mut dst,at+i+16)
+        i += 32
+    }
     while i+16 <= len {
-        std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(src,from+i)),mut dst,at+i)
+        std.simd.u8x16.store(narrow16(std.simd.i16x16.load_slice(s,i)),mut dst,at+i)
         i += 16
     }
     while i < len {
-        dst[at+i] = std.num.clamp(src[from+i],0i16,255i16).to_u8()
+        dst[at+i] = std.num.clamp(s[i],0i16,255i16).to_u8()
         i += 1
     }
 }
