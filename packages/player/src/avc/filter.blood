@@ -148,11 +148,14 @@ priv const MIXED_EDGE: u32 = 0xffffffff
 
 @overflow(wrap)
 priv fn avc_edges(mut out: AvcEdges, addr: u64, meta: AvcMetadata, width: u64, pps: Pps, fields: [bool], vectors: AvcMotionField, chroma_bias: i64) {
+    avc_edges_xy(mut out,addr,addr%width,addr/width,meta,width,pps,fields,vectors,chroma_bias)
+}
+
+@overflow(wrap)
+priv fn avc_edges_xy(mut out: AvcEdges, addr: u64, x: u64, y: u64, meta: AvcMetadata, width: u64, pps: Pps, fields: [bool], vectors: AvcMotionField, chroma_bias: i64) {
     let mb = meta.items[meta.ids[addr+1]>>1]
     if mb.filter == 1 { return }
     let pos = MbPos { addr,width,first: 0,adaptive: !fields.is_empty(),field: mb.field }
-    let x = addr%width
-    let y = addr/width
     let min_q = 16-std.num.min(mb.alpha.to_i64(),mb.beta.to_i64())-chroma_bias
     let has_nz = mb.cbp&15 != 0
     let internal = mb.qp.to_i64() >= min_q && !(mb.uniform && !has_nz)
@@ -419,8 +422,8 @@ priv fn avc_filter16_h(mut pix: [i16], at: u64, d: u64, limit: AvcLimit, bs: [u8
     let extra = std.simd.i16x16.select(lp,one,zero)+std.simd.i16x16.select(lq,one,zero)
     let bound = std.simd.i16x16.select(active & (tc0 >= zero),tc0+extra,zero)
     let delta = avc_clip16((four*(q0-p0)+p1-q1+four)>>three,bound)
-    std.simd.i16x16.store_slice(std.simd.i16x16.max(zero,std.simd.i16x16.min(peak,p0+delta)),mut pix,at-d)
-    std.simd.i16x16.store_slice(std.simd.i16x16.max(zero,std.simd.i16x16.min(peak,q0-delta)),mut pix,at)
+    std.simd.i16x16.store_slice(i16x16_max(zero,i16x16_min(peak,p0+delta)),mut pix,at-d)
+    std.simd.i16x16.store_slice(i16x16_max(zero,i16x16_min(peak,q0-delta)),mut pix,at)
     let mid = (p0+q0+one)>>one
     let t = std.simd.i16x16.select(active,std.simd.i16x16.max(zero,tc0),zero)
     std.simd.i16x16.store_slice(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero)),mut pix,at-2*d)

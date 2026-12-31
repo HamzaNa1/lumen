@@ -500,6 +500,7 @@ priv fn avc_pack_u8_pair(lo: simd<i16,8>, hi: simd<i16,8>) -> simd<u8,16> {
         b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8()])
 }
 
+@overflow(wrap)
 priv fn avc_interpolate_u8_rows(src: [u8], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [u8]) {
     let bias16 = std.simd.i16x16.splat(4096)
     for y in row..end {

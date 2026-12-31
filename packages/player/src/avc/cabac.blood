@@ -151,44 +151,75 @@ priv fn cabac_mps(mut range: i64, mut bits: i64, state: u8) -> u8 {
     ((packed>>17)&127).to_u8()
 }
 
-// The low bit is the decoded flag. Keep the next probability state in the upper bits across repeated contexts.
 @inline(always)
 @overflow(wrap)
-priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 {
-    if x.avail < 8 {
+priv fn cabac_ensure(mut x: CabacWindow, mut c: Entropy, need: i64) {
+    if x.avail < need {
         let (off,av,trunc) = cabac_refill_bits(x.offset,x.avail,mut c.b)
         x.offset = off
         x.avail = av
         if trunc { c.truncated = true }
     }
-    let packed = CABAC_DEC[(state.to_u64()&127)|((x.range<<1)&384).to_u64()]
-    let lps = (packed&255).to_i64()
+}
+
+// Branchless decode step assuming x.avail >= 7. Returns (next_state, decoded_bit).
+@inline(always)
+@overflow(wrap)
+priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
+    let s = state.to_u64()&127
+    let info = CABAC_LPS_INFO[s|((x.range<<1)&384).to_u64()]
+    let lps = (info&255).to_i64()
     let threshold = x.range-lps
     let bound = threshold<<48
-    let lps_off = x.offset-bound
     let rare = x.offset >= bound
-    let lshift = ((packed>>8)&255).to_i64()
     let under = threshold < 256
     let mshift = if under { 1i64 } else { 0i64 }
     let mrange = if under { threshold+threshold } else { threshold }
-    let lrange = (packed>>32).to_i64()
-    let bits = if rare { lshift } else { mshift }
+    let lshift = ((info>>8)&255).to_i64()
+    let lrange = (info>>16).to_i64()
+    let shift = if rare { lshift } else { mshift }
     x.range = if rare { lrange } else { mrange }
-    x.offset = (if rare { lps_off } else { x.offset })<<bits
-    x.avail -= bits
-    let mps_next = (packed>>16)&255
-    let lps_next = (packed>>24)&255
-    (if rare { lps_next } else { mps_next }).to_u8()
+    x.offset = (if rare { x.offset-bound } else { x.offset })<<shift
+    x.avail -= shift
+    let next_s = CABAC_MLPS_STATE[s+(if rare { 128u64 } else { 0u64 })]
+    let bit = ((s&1)^(if rare { 1u64 } else { 0u64 })).to_i64()
+    (next_s,bit)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_read_fast(mut x: CabacWindow, mut c: Entropy, ctx: u64) -> i64 {
+    let idx = ctx&1023
+    let (ns,bit) = cabac_step(mut x,c.state[idx])
+    c.state[idx] = ns
+    bit
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn cabac_bypass_fast(mut window: CabacWindow) -> bool {
+    let next = window.offset+window.offset
+    let bound = window.range<<48
+    let bit = next >= bound
+    window.offset = if bit { next-bound } else { next }
+    window.avail -= 1
+    bit
+}
+
+// The low bit is the decoded flag. Keep the next probability state in the upper bits across repeated contexts.
+@inline(always)
+@overflow(wrap)
+priv fn cabac_next(mut x: CabacWindow, mut c: Entropy, state: u8) -> u8 {
+    cabac_ensure(mut x,mut c,8)
+    let (ns,bit) = cabac_step(mut x,state)
+    ((ns.to_u64()<<1)|bit.to_u64()).to_u8()
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn cabac_read(mut x: CabacWindow, mut c: Entropy, ctx: u64) -> i64 {
-    let idx = ctx&1023
-    let state = c.state[idx]
-    let next = cabac_next(mut x,mut c,state)
-    c.state[idx] = next>>1
-    (next&1).to_i64()
+    cabac_ensure(mut x,mut c,8)
+    cabac_read_fast(mut x,mut c,ctx)
 }
 
 @inline(always)
@@ -452,25 +483,27 @@ priv fn avc_significance(mut c: Entropy, mut window: CabacWindow, sig_base: u64,
 @overflow(wrap)
 priv fn cabac_level(mut window: CabacWindow, mut c: Entropy, lvl_base: u64,
     j: u64, mut greater: u64, g_cap: u64) -> i64 {
+    cabac_ensure(mut window,mut c,16)
     let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+j) }
-    let magnitude = 1i64
-    if cabac_read(mut window,mut c,lvl_base+ctx) == 1 {
-        let next = lvl_base+5+std.num.min(greater,g_cap)
-        let ns = c.state[next&1023]
-        magnitude = 2
-        while magnitude < 15 {
-            let code = cabac_next(mut window,mut c,ns)
-            ns = code>>1
-            if code&1 == 0 { break }
-            magnitude += 1
-        }
-        c.state[next&1023] = ns
-        if magnitude == 15 {
-            magnitude += cabac_extension_cold(mut c,window.range,window.offset,window.avail,0)
-            window = cabac_window(c)
-        }
-        greater += 1
+    if cabac_read_fast(mut window,mut c,lvl_base+ctx) == 0 {
+        return if cabac_bypass_fast(mut window) { -1i64 } else { 1i64 }
     }
+    let next = lvl_base+5+std.num.min(greater,g_cap)
+    let ns = c.state[next&1023]
+    let magnitude = 2i64
+    while magnitude < 15 {
+        cabac_ensure(mut window,mut c,8)
+        let (next_s,bit) = cabac_step(mut window,ns)
+        ns = next_s
+        if bit == 0 { break }
+        magnitude += 1
+    }
+    c.state[next&1023] = ns
+    if magnitude == 15 {
+        magnitude += cabac_extension_cold(mut c,window.range,window.offset,window.avail,0)
+        window = cabac_window(c)
+    }
+    greater += 1
     if cabac_bypass(mut window,mut c) { -magnitude } else { magnitude }
 }
 
@@ -509,10 +542,11 @@ priv fn coeff_cabac_sparse_8x8(mut window: CabacWindow, mut c: Entropy, mut out:
             n += 1
             break
         }
-        if cabac_read(mut w,mut c,402+SIG8[i].to_u64()) != 0 {
+        cabac_ensure(mut w,mut c,16)
+        if cabac_read_fast(mut w,mut c,402+SIG8[i].to_u64()) != 0 {
             ids[n&63] = i.to_u8()
             n += 1
-            if cabac_read(mut w,mut c,417+LAST8[i].to_u64()) != 0 { break }
+            if cabac_read_fast(mut w,mut c,417+LAST8[i].to_u64()) != 0 { break }
         }
         i += 1
     }
@@ -542,10 +576,11 @@ priv fn coeff_cabac_sparse_body(mut window: CabacWindow, mut c: Entropy, cat: u6
             n += 1
             break
         }
-        if cabac_read(mut w,mut c,ctx) != 0 {
+        cabac_ensure(mut w,mut c,16)
+        if cabac_read_fast(mut w,mut c,ctx) != 0 {
             ids[n&15] = (ctx-sig_base).to_u8()
             n += 1
-            if cabac_read(mut w,mut c,ctx+61) != 0 { break }
+            if cabac_read_fast(mut w,mut c,ctx+61) != 0 { break }
         }
         ctx += 1
     }

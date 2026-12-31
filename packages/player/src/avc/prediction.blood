@@ -3,10 +3,10 @@ namespace player
 @inline(always)
 @overflow(wrap)
 priv fn widen8_u8(src: [u8], at: u64) -> simd<i16,8> {
-    let a = src[at..at+8]
-    std.simd.i16x8.from_array([
-        a[0].to_i16(),a[1].to_i16(),a[2].to_i16(),a[3].to_i16(),
-        a[4].to_i16(),a[5].to_i16(),a[6].to_i16(),a[7].to_i16()])
+    let buf = [0u8;16]
+    std.bytes.store_u64_le_slice(mut buf,0,std.bytes.load_u64_le(src,at))
+    let v = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(buf,0)))
+    std.simd.i16x8.from_array([v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]])
 }
 
 @overflow(wrap)

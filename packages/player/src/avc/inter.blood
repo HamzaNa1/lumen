@@ -279,7 +279,7 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
                 let m16 = std.simd.i16x16.splat(((1i64<<depth)-1).to_i16())
                 for y in 0u64..block.h {
                     let sum = std.simd.i16x16.load_slice(src,y*pitch)+std.simd.i16x16.load_slice(r,rbase+y*rstride)
-                    std.simd.i16x16.store_slice(std.simd.i16x16.max(z16,std.simd.i16x16.min(m16,sum)),mut pixels,dbase+y*block.stride)
+                    std.simd.i16x16.store_slice(i16x16_max(z16,i16x16_min(m16,sum)),mut pixels,dbase+y*block.stride)
                 }
                 return
             }
@@ -320,7 +320,7 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
             for y in 0u64..block.h {
                 let pred = (std.simd.i16x16.load_slice(src_u,y*pitch_u)+std.simd.i16x16.load_slice(src_v,y*pitch_v)+one16)>>one16
                 let out_v = if empty { pred } else {
-                    std.simd.i16x16.max(z16,std.simd.i16x16.min(m16,pred+std.simd.i16x16.load_slice(r,rbase+y*rstride)))
+                    i16x16_max(z16,i16x16_min(m16,pred+std.simd.i16x16.load_slice(r,rbase+y*rstride)))
                 }
                 std.simd.i16x16.store_slice(out_v,mut pixels,dbase+y*block.stride)
             }
