@@ -33,6 +33,15 @@ priv fn store8_u8(v: simd<i16,8>, mut dst: [u8], at: u64) {
 
 @inline(always)
 @overflow(wrap)
+priv fn widen4_u8(src: [u8], at: u64) -> simd<i16,8> {
+    let u = std.bytes.load_u32_le(src,at)
+    std.simd.i16x8.from_array([
+        (u&255).to_i16(),((u>>8)&255).to_i16(),((u>>16)&255).to_i16(),(u>>24).to_i16(),
+        0,0,0,0])
+}
+
+@inline(always)
+@overflow(wrap)
 priv fn store4_u8(v: simd<i16,8>, mut dst: [u8], at: u64) {
     let b = std.simd.i16x8.to_array(i16x8_min(i16x8_max(v,std.simd.i16x8.splat(0)),std.simd.i16x8.splat(255)))
     let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
@@ -254,24 +263,53 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
         }
         return
     }
+    if b.h == 0 || b.h > 16 || s > 65536 || out_stride > 65536 ||
+        out_at+(b.h-1)*out_stride+b.w > out.len() { return }
     if b.fy == 0 {
         let dx = yes(b.fx == 3)
         let half = b.fx == 2
         if b.w == 16 {
-            for y in 0u64..b.h {
-                let at = base+y*s
-                let h = avc_half8_16(avc_taps_u8_16(data,at))
-                let value = if half { h } else { avc_average16(h,std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,at+dx))) }
-                std.simd.u8x16.store(narrow16_u8(value),mut out,out_at+y*out_stride)
+            if base < 2 || base+(b.h-1)*s+19 > data.len() { return }
+            let src = data[base-2..base+(b.h-1)*s+19]
+            if half {
+                for y in 0u64..b.h {
+                    let h = avc_half8_16(avc_taps_u8_16(src,y*s+2))
+                    std.simd.u8x16.store(narrow16_u8(h),mut out,out_at+y*out_stride)
+                }
+            } else {
+                for y in 0u64..b.h {
+                    let at = y*s+2
+                    let h = avc_half8_16(avc_taps_u8_16(src,at))
+                    let value = avc_average16(h,std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at+dx)))
+                    std.simd.u8x16.store(narrow16_u8(value),mut out,out_at+y*out_stride)
+                }
             }
             return
         }
+        if base < 2 || base+(b.h-1)*s+11 > data.len() { return }
+        let src = data[base-2..base+(b.h-1)*s+11]
         let w_here = b.w
-        for y in 0u64..b.h {
-            let at = base+y*s
-            let h = avc_half8(avc_taps_u8_8(data,at))
-            let value = if half { h } else { avc_average(h,widen8_u8(data,at+dx)) }
-            store_n_u8(value,mut out,out_at+y*out_stride,w_here)
+        if w_here == 8 {
+            for y in 0u64..b.h {
+                let at = y*s+2
+                let h = avc_half8(avc_taps_u8_8(src,at))
+                let value = if half { h } else { avc_average(h,widen8_u8(src,at+dx)) }
+                store8_u8(value,mut out,out_at+y*out_stride)
+            }
+        } else if w_here == 4 {
+            for y in 0u64..b.h {
+                let at = y*s+2
+                let h = avc_half8(avc_taps_u8_8(src,at))
+                let value = if half { h } else { avc_average(h,widen8_u8(src,at+dx)) }
+                store4_u8(value,mut out,out_at+y*out_stride)
+            }
+        } else {
+            for y in 0u64..b.h {
+                let at = y*s+2
+                let h = avc_half8(avc_taps_u8_8(src,at))
+                let value = if half { h } else { avc_average(h,widen8_u8(src,at+dx)) }
+                store_n_u8(value,mut out,out_at+y*out_stride,w_here)
+            }
         }
         return
     }
@@ -279,13 +317,15 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
         let dy_bottom = b.fy == 3
         let half = b.fy == 2
         if b.w == 16 {
-            let r0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base-2*s))
-            let r1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base-s))
-            let r2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base))
-            let r3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+s))
-            let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+2*s))
+            if base < 2*s || base+(b.h+2)*s+16 > data.len() { return }
+            let src = data[base-2*s..base+(b.h+2)*s+16]
+            let r0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,0))
+            let r1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,s))
+            let r2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,2*s))
+            let r3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,3*s))
+            let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,4*s))
             for y in 0u64..b.h {
-                let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+(y+3)*s))
+                let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s))
                 let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
                 let value = if half { v } else { avc_average16(v,if dy_bottom { r3 } else { r2 }) }
                 std.simd.u8x16.store(narrow16_u8(value),mut out,out_at+y*out_stride)
@@ -293,48 +333,72 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
             }
             return
         }
+        if base < 2*s || base+(b.h+2)*s+8 > data.len() { return }
+        let src = data[base-2*s..base+(b.h+2)*s+8]
         let w_here = b.w
-        let r0 = widen8_u8(data,base-2*s)
-        let r1 = widen8_u8(data,base-s)
-        let r2 = widen8_u8(data,base)
-        let r3 = widen8_u8(data,base+s)
-        let r4 = widen8_u8(data,base+2*s)
-        for y in 0u64..b.h {
-            let r5 = widen8_u8(data,base+(y+3)*s)
-            let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
-            let value = if half { v } else { avc_average(v,if dy_bottom { r3 } else { r2 }) }
-            store_n_u8(value,mut out,out_at+y*out_stride,w_here)
-            r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+        let r0 = widen8_u8(src,0)
+        let r1 = widen8_u8(src,s)
+        let r2 = widen8_u8(src,2*s)
+        let r3 = widen8_u8(src,3*s)
+        let r4 = widen8_u8(src,4*s)
+        if w_here == 8 {
+            for y in 0u64..b.h {
+                let r5 = widen8_u8(src,(y+5)*s)
+                let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
+                let value = if half { v } else { avc_average(v,if dy_bottom { r3 } else { r2 }) }
+                store8_u8(value,mut out,out_at+y*out_stride)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
+        } else if w_here == 4 {
+            for y in 0u64..b.h {
+                let r5 = widen8_u8(src,(y+5)*s)
+                let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
+                let value = if half { v } else { avc_average(v,if dy_bottom { r3 } else { r2 }) }
+                store4_u8(value,mut out,out_at+y*out_stride)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
+        } else {
+            for y in 0u64..b.h {
+                let r5 = widen8_u8(src,(y+5)*s)
+                let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
+                let value = if half { v } else { avc_average(v,if dy_bottom { r3 } else { r2 }) }
+                store_n_u8(value,mut out,out_at+y*out_stride,w_here)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
         }
         return
     }
     let dx = yes(b.fx == 3)
     let dy = yes(b.fy == 3)*s
     if b.w == 16 {
-        let r0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base-2*s+dx))
-        let r1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base-s+dx))
-        let r2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+dx))
-        let r3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+s+dx))
-        let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+2*s+dx))
+        if base < 2*s+2 || base+(b.h+2)*s+19 > data.len() { return }
+        let src = data[base-2*s-2..base+(b.h+2)*s+19]
+        let r0 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,2+dx))
+        let r1 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,s+2+dx))
+        let r2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,2*s+2+dx))
+        let r3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,3*s+2+dx))
+        let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,4*s+2+dx))
         for y in 0u64..b.h {
-            let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(data,base+(y+3)*s+dx))
+            let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s+2+dx))
             let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
-            let h = avc_half8_16(avc_taps_u8_16(data,base+y*s+dy))
+            let h = avc_half8_16(avc_taps_u8_16(src,(y+2)*s+2+dy))
             std.simd.u8x16.store(narrow16_u8(avc_average16(h,v)),mut out,out_at+y*out_stride)
             r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
         }
         return
     }
+    if base < 2*s+2 || base+(b.h+2)*s+11 > data.len() { return }
+    let src = data[base-2*s-2..base+(b.h+2)*s+11]
     let w_here = b.w
-    let r0 = widen8_u8(data,base-2*s+dx)
-    let r1 = widen8_u8(data,base-s+dx)
-    let r2 = widen8_u8(data,base+dx)
-    let r3 = widen8_u8(data,base+s+dx)
-    let r4 = widen8_u8(data,base+2*s+dx)
+    let r0 = widen8_u8(src,2+dx)
+    let r1 = widen8_u8(src,s+2+dx)
+    let r2 = widen8_u8(src,2*s+2+dx)
+    let r3 = widen8_u8(src,3*s+2+dx)
+    let r4 = widen8_u8(src,4*s+2+dx)
     for y in 0u64..b.h {
-        let r5 = widen8_u8(data,base+(y+3)*s+dx)
+        let r5 = widen8_u8(src,(y+5)*s+2+dx)
         let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
-        let h = avc_half8(avc_taps_u8_8(data,base+y*s+dy))
+        let h = avc_half8(avc_taps_u8_8(src,(y+2)*s+2+dy))
         store_n_u8(avc_average(h,v),mut out,out_at+y*out_stride,w_here)
         r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
     }
@@ -342,43 +406,80 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
 
 @overflow(wrap)
 priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u64, out_stride: u64) {
+    let s = b.stride
+    if b.h == 0 || b.h > 8 || s > 65536 || out_stride > 65536 ||
+        out_at+(b.h-1)*out_stride+b.w > out.len() { return }
     if b.fy == 0 {
+        if base+(b.h-1)*s+9 > data.len() { return }
+        let src = data[base..base+(b.h-1)*s+9]
         let left = std.simd.i16x8.splat((8-b.fx).to_i16())
         let right = std.simd.i16x8.splat(b.fx.to_i16())
         let four = std.simd.i16x8.splat(4)
         let three = std.simd.i16x8.splat(3)
-        for y in 0u64..b.h {
-            let row = data[base+y*b.stride..base+y*b.stride+9]
-            let value = (widen8_u8(row,0)*left+widen8_u8(row,1)*right+four)>>three
-            store_n_u8(value,mut out,out_at+y*out_stride,b.w)
+        if b.w == 8 {
+            for y in 0u64..b.h {
+                let value = (widen8_u8(src,y*s)*left+widen8_u8(src,y*s+1)*right+four)>>three
+                store8_u8(value,mut out,out_at+y*out_stride)
+            }
+        } else {
+            for y in 0u64..b.h {
+                let value = (widen8_u8(src,y*s)*left+widen8_u8(src,y*s+1)*right+four)>>three
+                store_n_u8(value,mut out,out_at+y*out_stride,b.w)
+            }
         }
         return
     }
     let top = std.simd.i16x8.splat((8-b.fy).to_i16())
     let bottom = std.simd.i16x8.splat(b.fy.to_i16())
     if b.fx == 0 {
+        if base+b.h*s+8 > data.len() { return }
+        let src = data[base..base+b.h*s+8]
         let four = std.simd.i16x8.splat(4)
         let three = std.simd.i16x8.splat(3)
-        let first = widen8_u8(data,base)
-        for y in 0u64..b.h {
-            let second = widen8_u8(data,base+(y+1)*b.stride)
-            store_n_u8((first*top+second*bottom+four)>>three,mut out,out_at+y*out_stride,b.w)
-            first = second
+        let first = widen8_u8(src,0)
+        if b.w == 8 {
+            for y in 0u64..b.h {
+                let second = widen8_u8(src,(y+1)*s)
+                store8_u8((first*top+second*bottom+four)>>three,mut out,out_at+y*out_stride)
+                first = second
+            }
+        } else {
+            for y in 0u64..b.h {
+                let second = widen8_u8(src,(y+1)*s)
+                store_n_u8((first*top+second*bottom+four)>>three,mut out,out_at+y*out_stride,b.w)
+                first = second
+            }
         }
         return
     }
+    if base+b.h*s+9 > data.len() { return }
+    let src = data[base..base+b.h*s+9]
     let left = std.simd.i16x8.splat((8-b.fx).to_i16())
     let right = std.simd.i16x8.splat(b.fx.to_i16())
     let round = std.simd.i16x8.splat(32)
     let six = std.simd.i16x8.splat(6)
-    let r0 = data[base..base+9]
-    let first = widen8_u8(r0,0)*left+widen8_u8(r0,1)*right
-    for y in 0u64..b.h {
-        let r = base+(y+1)*b.stride
-        let row = data[r..r+9]
-        let second = widen8_u8(row,0)*left+widen8_u8(row,1)*right
-        store_n_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride,b.w)
-        first = second
+    let first = widen8_u8(src,0)*left+widen8_u8(src,1)*right
+    if b.w == 8 {
+        for y in 0u64..b.h {
+            let r = (y+1)*s
+            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            store8_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride)
+            first = second
+        }
+    } else if b.w == 4 {
+        for y in 0u64..b.h {
+            let r = (y+1)*s
+            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            store4_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride)
+            first = second
+        }
+    } else {
+        for y in 0u64..b.h {
+            let r = (y+1)*s
+            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            store_n_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride,b.w)
+            first = second
+        }
     }
 }
 
@@ -569,9 +670,22 @@ priv fn add_inverse4_sparse_wide_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, li
 @overflow(wrap)
 @inline(always)
 priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], dc: bool, mut dst: [u8], start: u64, stride: u64) {
-    let m = [0i16;16]
+    if stride > 65536 || start+3*stride+4 > dst.len() { return }
     let k = (qp%6).to_u64()
     let shift = qp/6
+    if !dc && coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
+        let c = (coeffs[0].packed>>8).to_i64()
+        let dq = (((c*Q4_SCAN[k][0].to_i64()*list[0].to_i64())<<shift)+8)>>4
+        let v = (dq+32)>>6
+        if v == 0 { return }
+        let vv = std.simd.i16x8.splat(v.to_i16())
+        store4_u8(widen4_u8(dst,start)+vv,mut dst,start)
+        store4_u8(widen4_u8(dst,start+stride)+vv,mut dst,start+stride)
+        store4_u8(widen4_u8(dst,start+2*stride)+vv,mut dst,start+2*stride)
+        store4_u8(widen4_u8(dst,start+3*stride)+vv,mut dst,start+3*stride)
+        return
+    }
+    let m = [0i16;16]
     let any_ac = false
     let sum_abs = 0i64
     if dc && dc_val != 0 {
@@ -594,13 +708,11 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
     if !any_ac {
         let v = (m[0]+32)>>6
         if v == 0 { return }
-        for r in 0u64..4 {
-            let row = start+r*stride
-            dst[row] = add_clamp8(dst[row],v)
-            dst[row+1] = add_clamp8(dst[row+1],v)
-            dst[row+2] = add_clamp8(dst[row+2],v)
-            dst[row+3] = add_clamp8(dst[row+3],v)
-        }
+        let vv = std.simd.i16x8.splat(v)
+        store4_u8(widen4_u8(dst,start)+vv,mut dst,start)
+        store4_u8(widen4_u8(dst,start+stride)+vv,mut dst,start+stride)
+        store4_u8(widen4_u8(dst,start+2*stride)+vv,mut dst,start+2*stride)
+        store4_u8(widen4_u8(dst,start+3*stride)+vv,mut dst,start+3*stride)
         return
     }
     for i in 0u64..4 {
@@ -616,18 +728,21 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
         m[o+2] = b-c
         m[o+3] = a-d
     }
-    for i in 0u64..4 {
-        let m0 = m[i]; let m1 = m[i+4]; let m2 = m[i+8]; let m3 = m[i+12]
-        let a = m0+m2+32
-        let b = m0-m2+32
-        let c = (m1>>1)-m3
-        let d = m1+(m3>>1)
-        let p0 = start+i
-        dst[p0] = add_clamp8(dst[p0],(a+d)>>6)
-        dst[p0+stride] = add_clamp8(dst[p0+stride],(b+c)>>6)
-        dst[p0+2*stride] = add_clamp8(dst[p0+2*stride],(b-c)>>6)
-        dst[p0+3*stride] = add_clamp8(dst[p0+3*stride],(a-d)>>6)
-    }
+    let one = std.simd.i16x8.splat(1)
+    let six = std.simd.i16x8.splat(6)
+    let r32 = std.simd.i16x8.splat(32)
+    let v0 = std.simd.i16x8.from_array([m[0],m[1],m[2],m[3],0,0,0,0])
+    let v1 = std.simd.i16x8.from_array([m[4],m[5],m[6],m[7],0,0,0,0])
+    let v2 = std.simd.i16x8.from_array([m[8],m[9],m[10],m[11],0,0,0,0])
+    let v3 = std.simd.i16x8.from_array([m[12],m[13],m[14],m[15],0,0,0,0])
+    let a = v0+v2+r32
+    let b = v0-v2+r32
+    let c = (v1>>one)-v3
+    let d = v1+(v3>>one)
+    store4_u8(widen4_u8(dst,start)+((a+d)>>six),mut dst,start)
+    store4_u8(widen4_u8(dst,start+stride)+((b+c)>>six),mut dst,start+stride)
+    store4_u8(widen4_u8(dst,start+2*stride)+((b-c)>>six),mut dst,start+2*stride)
+    store4_u8(widen4_u8(dst,start+3*stride)+((a-d)>>six),mut dst,start+3*stride)
 }
 
 @cold
@@ -824,6 +939,30 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
             }
             return
         }
+        if n == 4 && h == 4 && !chroma {
+            if mode == 0 {
+                let v = std.simd.i16x8.load_slice(e.top,1)
+                for y in 0u64..4 {
+                    let o = from+y*pitch
+                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
+                    store4_u8(v+r,mut pixels,at+y*stride)
+                }
+            } else if mode == 1 {
+                for y in 0u64..4 {
+                    let o = from+y*pitch
+                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
+                    store4_u8(std.simd.i16x8.splat(e.left[y+1])+r,mut pixels,at+y*stride)
+                }
+            } else {
+                let v = std.simd.i16x8.splat(dc[0].to_i16())
+                for y in 0u64..4 {
+                    let o = from+y*pitch
+                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
+                    store4_u8(v+r,mut pixels,at+y*stride)
+                }
+            }
+            return
+        }
         for y in 0u64..h {
             let row = at+y*stride
             let block = if chroma { (y/4)*2 } else { 0u64 }
@@ -853,7 +992,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
             let start = a+b*(x.to_i64()-mid)+c*(1-h.to_i64()/2)+16
             let row = std.simd.i16x8.splat(start.to_i16())+dx
             for y in 0u64..h {
-                let pred = std.simd.i16x8.max(zero,std.simd.i16x8.min(peak,row>>std.simd.i16x8.splat(5)))
+                let pred = i16x8_max(zero,i16x8_min(peak,row>>std.simd.i16x8.splat(5)))
                 store8_u8(std.simd.i16x8.sat_add(pred,std.simd.i16x8.load_slice(narrow,from+y*pitch+x)),mut pixels,at+y*stride+x)
                 row += dy
             }
@@ -883,19 +1022,51 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
         }
         return
     }
-    for y in 0u64..h {
-        for x in 0u64..n {
-            let pred = match mode {
-                3 => tap(e.top[x+y+1].to_i64(),e.top[x+y+2].to_i64(),e.top[x+y+3].to_i64()),
-                4 => diagonal(e,x,y),
-                5 => angled(e.top,e.left,x,y,false),
-                6 => angled(e.left,e.top,y,x,false),
-                7 => angled(e.top,e.left,x,y,true),
-                8 => angled(e.left,e.top,y,x,true),
-                _ => fail .Video
+    match mode {
+        3 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    let pred = tap(e.top[x+y+1].to_i64(),e.top[x+y+2].to_i64(),e.top[x+y+3].to_i64())
+                    pixels[at+y*stride+x] = clip8(pred+narrow[from+y*pitch+x].to_i64())
+                }
             }
-            pixels[at+y*stride+x] = clip8(pred+narrow[from+y*pitch+x].to_i64())
         }
+        4 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    pixels[at+y*stride+x] = clip8(diagonal(e,x,y)+narrow[from+y*pitch+x].to_i64())
+                }
+            }
+        }
+        5 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    pixels[at+y*stride+x] = clip8(angled(e.top,e.left,x,y,false)+narrow[from+y*pitch+x].to_i64())
+                }
+            }
+        }
+        6 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    pixels[at+y*stride+x] = clip8(angled(e.left,e.top,y,x,false)+narrow[from+y*pitch+x].to_i64())
+                }
+            }
+        }
+        7 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    pixels[at+y*stride+x] = clip8(angled(e.top,e.left,x,y,true)+narrow[from+y*pitch+x].to_i64())
+                }
+            }
+        }
+        8 => {
+            for y in 0u64..h {
+                for x in 0u64..n {
+                    pixels[at+y*stride+x] = clip8(angled(e.left,e.top,y,x,true)+narrow[from+y*pitch+x].to_i64())
+                }
+            }
+        }
+        _ => fail .Video
     }
 }
 

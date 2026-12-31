@@ -739,7 +739,7 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
                 if p.v is .H264 { decoder: dec } && p.packets[0].plan is .Avc { work } && work.bytes.is_empty() && dec.config.sps.refs > 1 && workers > 1 {
                     let room = if p.queued.len() < 16 { 16-p.queued.len() } else { 1u64 }
                     let max_refs = if workers <= 2 { 1u64 } else { 2u64 }
-                    let limit = std.num.min(n,std.num.min(std.num.max(workers+1,4u64),room))
+                    let limit = std.num.min(n,std.num.min(std.num.max(workers+2,6u64),room))
                     let run = 0u64
                     let refs_seen = 0u64
                     while run < limit {

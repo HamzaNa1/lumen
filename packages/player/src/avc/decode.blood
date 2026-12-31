@@ -521,12 +521,14 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
         let ref1 = std.mem.replace(mut jobs[ref1_idx],AvcWaveJob {})
         let ref2 = if ref2_idx < jobs.len() { std.mem.replace(mut jobs[ref2_idx],AvcWaveJob {}) } else { AvcWaveJob {} }
         let bg_count = nonrefs.len()
-        // Run non-ref B-frames on dedicated single-threaded workers without wave overhead while ref1->ref2 pipeline on remaining workers.
+        // Run non-ref B-frames single-threaded with work-stealing while ref1->ref2 pipeline on remaining workers.
         let pool_w = std.num.max(1u64,std.tasks.Tasks.width())
-        let bg_lanes = if bg_count == 0 { 0u64 } else if workers <= 2 || bg_count == 1 || pool_w <= 3 { 1u64 } else { 2u64 }
+        let bg_lanes = if bg_count == 0 { 0u64 }
+            else if workers <= 2 || bg_count == 1 || pool_w <= 3 { 1u64 }
+            else { std.num.min(bg_count,std.num.max(2u64,workers/2)) }
         let bg_active = std.sync.Atomic.new<u64>(bg_lanes)
         let bg_active_view = bg_active
-        let bg_done: Vec<AvcWaveJob> = []
+        let bg_done: Vec<(u64,AvcWaveJob)> = []
         if bg_lanes == 0 {
             avc_run_wave_job(mut ref1,avc_ro,s,p,w,h,workers)
             if ref2_idx < jobs.len() && !ref1.failed {
@@ -547,34 +549,32 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
         } else {
             let ref1_w = std.num.max(1u64,workers-bg_lanes)
             let active_view = active_refs.view_of()
-            let split = if bg_lanes == 1 { bg_count } else { (bg_count+1)/2 }
-            let part0: Vec<AvcWaveJob> = Vec.with_capacity(split)
-            let part1: Vec<AvcWaveJob> = Vec.with_capacity(bg_count-split)
+            let bg_in = std.sync.Channel.new<(u64,AvcWaveJob)>(bg_count)
+            let bg_out = std.sync.Channel.new<(u64,AvcWaveJob)>(bg_count)
             let k_idx = 0u64
             for item in move nonrefs {
-                if k_idx < split { part0.push(move item) } else { part1.push(move item) }
+                let _ = bg_in.send((nonref_pos[k_idx],move item))
                 k_idx += 1
             }
-            let bg_in0 = std.sync.Channel.new<Vec<AvcWaveJob>>(1)
-            let _ = bg_in0.send(move part0)
-            let bg_in1 = std.sync.Channel.new<Vec<AvcWaveJob>>(1)
-            let _ = bg_in1.send(move part1)
-            let done0: Vec<AvcWaveJob> = []
-            let done1: Vec<AvcWaveJob> = []
+            std.sync.Channel.close(bg_in)
             scope {
-                let bg0 = fork {
-                    let list = bg_in0.recv() ?? []
-                    for k in 0u64..list.len() { avc_run_wave_job(mut list[k],avc_ro,s,p,w,h,1) }
-                    let _ = bg_active_view.fetch_sub(1,.Release)
-                    list
-                }
-                let bg1 = fork {
-                    let list = bg_in1.recv() ?? []
-                    if !list.is_empty() {
-                        for k in 0u64..list.len() { avc_run_wave_job(mut list[k],avc_ro,s,p,w,h,1) }
+                let bg = fork {
+                    if bg_lanes == 1 {
+                        while (try bg_in.recv()) is .Ok((pos,item)) {
+                            avc_run_wave_job(mut item,avc_ro,s,p,w,h,1)
+                            let _ = bg_out.send((pos,move item))
+                        }
                         let _ = bg_active_view.fetch_sub(1,.Release)
+                    } else {
+                        let lanes = Vec.filled(bg_lanes,0u8)
+                        std.tasks.par_for_chunks_mut<u8>(mut lanes,1,|_, mut _| {
+                            while (try bg_in.recv()) is .Ok((pos,item)) {
+                                avc_run_wave_job(mut item,avc_ro,s,p,w,h,1)
+                                let _ = bg_out.send((pos,move item))
+                            }
+                            let _ = bg_active_view.fetch_sub(1,.Release)
+                        })
                     }
-                    list
                 }
                 avc_run_wave_job(mut ref1,avc_ro,s,p,w,h,ref1_w)
                 if ref2_idx < jobs.len() && !ref1.failed {
@@ -596,20 +596,20 @@ priv fn avc_decode_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, move items: 
                         ref1.work = .Some(move w1)
                     }
                 }
-                done0 = std.tasks.Task.join_ok(move bg0)
-                done1 = std.tasks.Task.join_ok(move bg1)
+                // Steal any remaining non-ref frames so main never sits idle waiting for bg lanes.
+                while (try bg_in.recv()) is .Ok((pos,item)) {
+                    avc_run_wave_job(mut item,avc_ro,s,p,w,h,1)
+                    let _ = bg_out.send((pos,move item))
+                }
+                std.tasks.Task.join_ok(move bg)
             }
-            std.sync.Channel.release(move bg_in0)
-            std.sync.Channel.release(move bg_in1)
-            for d in move done0 { bg_done.push(move d) }
-            for d in move done1 { bg_done.push(move d) }
+            std.sync.Channel.release(move bg_in)
+            bg_done = std.sync.Channel.into_vec(move bg_out)
         }
         jobs[ref1_idx] = move ref1
         if ref2_idx < jobs.len() { jobs[ref2_idx] = move ref2 }
-        let idx = 0u64
-        for done_job in move bg_done {
-            jobs[nonref_pos[idx]] = move done_job
-            idx += 1
+        for (pos,done_job) in move bg_done {
+            jobs[pos] = move done_job
         }
     } else {
         let active_count = 0u64
@@ -958,22 +958,50 @@ priv fn avc_fill_work(avc: Avc, mut packets: [VideoPacket], initial: bool = fals
     if n == 0 { return }
     let workers = avc_workers(avc)
     let _ = initial
-    let chunk = if workers >= n { 1u64 } else { 1u64 }
-    std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],chunk,|group, mut dst| {
-        let base = group*chunk
-        for k in 0u64..dst.len() {
-            let i = base+k
-            let work = match std.mem.replace(mut dst[k].plan,.None) {
-                .Avc { work } => {
-                    if work.bytes.is_empty() { dst[k].plan = .Avc { work: move work }; continue }
-                    move work
-                }
-                .Scratch { scratch } => avc_prepare(avc,dst[k].data[starts[i]..],move scratch) ?? { continue }
-                _ => avc_prepare(avc,dst[k].data[starts[i]..],AvcScratch {}) ?? { continue }
-            }
-            if (try avc_continue(avc,mut work,1,1)) is .Ok(_) {
-                dst[k].plan = .Avc { work: move work }
-            }
+    let pool_w = std.num.max(1u64,std.tasks.Tasks.width())
+    let parse_w = if workers <= 1 { 1u64 } else if workers >= 4 { workers } else { std.num.min(4u64,pool_w) }
+    if n == 1 || parse_w <= 1 {
+        for i in 0u64..n { avc_parse_packet_slot(avc,mut packets[i],starts[i]) }
+        return
+    }
+    if n <= parse_w {
+        std.tasks.par_for_chunks_mut<VideoPacket>(mut packets[..n],1,|i, mut dst| {
+            avc_parse_packet_slot(avc,mut dst[0],starts[i])
+        })
+        return
+    }
+    // Cap CABAC parse concurrency to `parse_w` with dynamic work-stealing to prevent SMT oversubscription.
+    let jobs_ch = std.sync.Channel.new<(u64,VideoPacket)>(n)
+    let done_ch = std.sync.Channel.new<(u64,VideoPacket)>(n)
+    for i in 0u64..n {
+        let _ = jobs_ch.send((i,std.mem.replace(mut packets[i],VideoPacket { data: [] })))
+    }
+    std.sync.Channel.close(jobs_ch)
+    let starts_view = starts.view_of()
+    let slots = Vec.filled(parse_w,0u8)
+    std.tasks.par_for_chunks_mut<u8>(mut slots,1,|_, mut _| {
+        while (try jobs_ch.recv()) is .Ok((i,pkt)) {
+            avc_parse_packet_slot(avc,mut pkt,starts_view[i])
+            let _ = done_ch.send((i,move pkt))
         }
     })
+    std.sync.Channel.release(move jobs_ch)
+    let finished = std.sync.Channel.into_vec(move done_ch)
+    for (i,pkt) in move finished {
+        packets[i] = move pkt
+    }
+}
+
+priv fn avc_parse_packet_slot(avc: Avc, mut pkt: VideoPacket, start: u64) needs { std.tasks.Tasks } {
+    let work = match std.mem.replace(mut pkt.plan,.None) {
+        .Avc { work } => {
+            if work.bytes.is_empty() { pkt.plan = .Avc { work: move work }; return }
+            move work
+        }
+        .Scratch { scratch } => avc_prepare(avc,pkt.data[start..],move scratch) ?? { return }
+        _ => avc_prepare(avc,pkt.data[start..],AvcScratch {}) ?? { return }
+    }
+    if (try avc_continue(avc,mut work,1,1)) is .Ok(_) {
+        pkt.plan = .Avc { work: move work }
+    }
 }
