@@ -814,26 +814,35 @@ function updateHealthPage(page, s) {
   }
 }
 
-function renderLibraryList(s, dispatch) {
-  const list = el('div', { 'data-admin-libraries': '' })
+function renderLibraryList(s, dispatch, list = el('div', { 'data-admin-libraries': '' })) {
   const q = (s.libraryFilter || '').trim().toLowerCase()
   const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
   const off = Number(s.libraryOffset || 0)
   const pageLibs = allLibs.slice(off, off + 20)
-  if (allLibs.length > 20) {
-    list.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
-    list.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
+  const pageKey = JSON.stringify([off, allLibs.length, pageLibs.map(lib => lib.id)])
+  if (list.pageKey !== pageKey) {
+    list.pageKey = pageKey
+    list.replaceChildren()
+    if (allLibs.length > 20) {
+      list.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
+      list.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
+    }
   }
-  for (const lib of pageLibs) {
+  // A different library's roots can arrive while a folder button is pressed.
+  const cards = list.querySelectorAll('article')
+  for (const [index, lib] of pageLibs.entries()) {
     const roots = s.libraryRoots?.[lib.id]
     const rootErr = s.libraryRootsErr?.[lib.id]
     const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
+    const expanded = s.menu === 'lib-more' && s.menuId === lib.id
+    const cardKey = JSON.stringify([lib.name, lib.isEnabled, roots, rootErr, scan?.status, scan?.summary, expanded])
+    if (cards[index]?.cardKey === cardKey) continue
     const cardChildren = [
       el('h2', { text: lib.name }),
       pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
         !lib.isEnabled || !roots?.length || scan?.status === 'running'),
       popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
-        'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
+        'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(expanded),
       }),
     ]
     if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
@@ -856,7 +865,10 @@ function renderLibraryList(s, dispatch) {
       }
     }
     if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
-    list.appendChild(el('article', {}, cardChildren))
+    const card = el('article', {}, cardChildren)
+    card.cardKey = cardKey
+    if (cards[index]) cards[index].replaceWith(card)
+    else list.appendChild(card)
   }
   return list
 }
@@ -1708,8 +1720,7 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   function tryPatchPageInPlace(state, vpWidth) {
     if (mode !== 'workspace') return false
     if (state.admin && state.path === '/admin') {
-      // Library data can arrive between pressing and releasing New library.
-      semanticBase.querySelector('[data-admin-libraries]').replaceWith(renderLibraryList(state, dispatch))
+      renderLibraryList(state, dispatch, semanticBase.querySelector('[data-admin-libraries]'))
       return true
     }
     if (state.admin && state.path === '/admin/health') {
