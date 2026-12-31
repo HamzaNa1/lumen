@@ -16,19 +16,13 @@ priv fn measure_conversion(clip: str, mode: str, threads: u64)
         server.media_range(fd,at,n)
     },|| false) ?? { fail wire.internal("Cannot open $mode") }
     let result = Measurement {}
-    loop {
-        let next = mux.next(|at,n| { server.media_range(fd,at,n) },|| false)
-            ?? { fail wire.internal("Conversion failed for $mode after ${result.bytes.len()} bytes") }
-        match move next {
-            .Chunk { bytes } => {
-                if bytes.len() > 67108864-result.bytes.len() { fail wire.internal("Conversion exceeded 64 MiB") }
-                receive_output(mut result,bytes.view_of(),started)
-            }
-            .End => break,
-            .More => continue,
-            .Device | .DeviceBatch => fail wire.internal("Expected CPU conversion"),
-        }
-    }
+    let limit_err = false
+    let ok = mux.stream(|at,n| { server.media_range(fd,at,n) },|| false,|bytes| {
+        if bytes.len() > 67108864-result.bytes.len() { limit_err = true; return false }
+        receive_output(mut result,bytes,started)
+        true
+    }) ?? { fail wire.internal("Conversion failed for $mode after ${result.bytes.len()} bytes") }
+    if limit_err || !ok { fail wire.internal("Conversion exceeded 64 MiB") }
     result.total_ns = std.sys.Clock.now()-started
     let ext = if mode == "vp8" { "webm" } else { "mp4" }
     record("blood-$mode.$ext",clip,result,true)?

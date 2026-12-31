@@ -177,6 +177,65 @@ priv fn send_conversion(r: net.Request, conn: db.Connection, cfg: Config, media:
     let work = media_work(20)
     let mux = encode.Progressive.open(media.size.to_u64(),options,|at,n| { media_range(fd,at,n) },
         || poll_media(mut work,r)) ?? { fail service_unavailable("Cannot open the selected media tracks") }
+    if options.video == .Avc || options.video == .Vp8 {
+        loop {
+            if interrupted(mut work,r,cfg,conn,media,grant) { fail wire.missing() }
+            let next = mux.next(|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+                if work.revoked { fail wire.missing() }
+                fail service_unavailable("Cannot convert the selected media tracks")
+            }
+            match move next {
+                .More => continue,
+                .Chunk { bytes } => {
+                    send_chunk(r,conn,cfg,media,grant,mut work,mut res,bytes.view_of())?
+                    if mux.can_stream() { break }
+                }
+                .End => {
+                    check_revision(media)?
+                    if !net.chunk(r.conn,"") { fail unavailable() }
+                    return
+                }
+                .Device | .DeviceBatch => fail service_unavailable("Cannot convert the selected media tracks"),
+            }
+        }
+        let (pipe,cur) = mux.open_stream()
+        defer pipe.release()
+        let (done,produced) = scope {
+            let task = fork { pipe.run_worker() }
+            let status: Result<(),wire.Error> = try {
+                loop {
+                    while pipe.try_chunk(mut cur) is .Some(c) {
+                        send_chunk(r,conn,cfg,media,grant,mut work,mut res,c.view_of())?
+                    }
+                    if pipe.stopped() { break }
+                    if interrupted(mut work,r,cfg,conn,media,grant) { pipe.abort(); fail wire.missing() }
+                    if cur.must_drain() {
+                        let .Some(c) = pipe.wait_chunk(mut cur) else { break }
+                        send_chunk(r,conn,cfg,media,grant,mut work,mut res,c.view_of())?
+                    }
+                    let more = pipe.step(mut cur,mut mux,|at,n| { media_range(fd,at,n) },|| poll_media(mut work,r)) ?? {
+                        if work.revoked { fail wire.missing() }
+                        fail service_unavailable("Cannot convert the selected media tracks")
+                    }
+                    if !more { break }
+                }
+                pipe.close_jobs()
+                if !pipe.stopped() {
+                    while pipe.wait_chunk(mut cur) is .Some(c) {
+                        send_chunk(r,conn,cfg,media,grant,mut work,mut res,c.view_of())?
+                    }
+                }
+            }
+            if status.is_err() { pipe.abort() }
+            else { pipe.close_jobs() }
+            (std.tasks.Task.join_ok(move task),move status)
+        }
+        let _ = produced?
+        mux.finish_stream(move done) ?? { fail service_unavailable("Cannot convert the selected media tracks") }
+        check_revision(media)?
+        if !net.chunk(r.conn,"") { fail unavailable() }
+        return
+    }
     let device: Option<DeviceEncoder> = .None
     defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
     loop {

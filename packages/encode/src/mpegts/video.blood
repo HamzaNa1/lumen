@@ -153,6 +153,109 @@ pub fn VideoSegment.write(mut part: VideoSegment, mut mux: Transport,
     more || repeat_picture(mut part)
 }
 
+priv struct SegmentJob {
+    pixels: Vec<u8>
+    pts: u64
+    key: bool
+    repeated: bool
+}
+
+priv struct SegmentInit {
+    encoder: PictureEncoder
+    mux: Transport
+}
+
+priv struct SegmentDone {
+    encoder: PictureEncoder = .Empty
+    mux: Transport = Transport.video()
+    error: Option<player.Error> = .None
+}
+
+priv fn run_cpu_segment(init: std.sync.Channel<SegmentInit>, jobs: std.sync.Channel<SegmentJob>,
+    free: std.sync.Channel<Vec<u8>>, stop: FrameStop) -> SegmentDone needs { std.tasks.Tasks } {
+    let .Ok(start) = (try init.recv()) else { return SegmentDone { error:.Some(.Video) } }
+    let encoder = move start.encoder
+    let mux = move start.mux
+    let prev: Vec<u8> = []
+    while (try jobs.recv()) is .Ok(job) {
+        if !job.repeated {
+            let old = std.mem.replace(mut prev,move job.pixels)
+            if !old.is_empty() { let _ = free.send(move old) }
+        }
+        let encoded = try encode_frame(move encoder,prev.view_of(),|| stop.flag.load(.Relaxed) != 0,stop)
+        match move encoded {
+            .Ok((cpu,packet)) => {
+                encoder = move cpu
+                if (try mux.write(packet.view_of(),job.pts,job.key)) is .Err(e) {
+                    stop.flag.store(1,.Relaxed)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    return SegmentDone { encoder:move encoder,mux:move mux,error:.Some(e) }
+                }
+            }
+            .Err(e) => {
+                stop.flag.store(1,.Relaxed)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                return SegmentDone { mux:move mux,error:.Some(e) }
+            }
+        }
+    }
+    SegmentDone { encoder:move encoder,mux:move mux }
+}
+
+@inline
+pub fn VideoSegment.write_all(mut part: VideoSegment, mut mux: Transport,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) needs { std.tasks.Tasks } fails { player.Error } {
+    if part.stub || part.exhausted || !pipeline(part.video,part.threads) {
+        while part.write(mut mux,load,cancelled)? {}
+        return
+    }
+    if cancelled() { fail .Limit }
+    let encoder = std.mem.replace(mut part.cpu,.Empty)
+    if encoder is .Empty { encoder = .Avc { state:H264.new(part.video,part.enc_threads)? } }
+    let depth = group_size(part.video)
+    let init = std.sync.Channel.new<SegmentInit>(1)
+    let jobs = std.sync.Channel.new<SegmentJob>(depth)
+    let free = std.sync.Channel.new<Vec<u8>>(depth)
+    defer {
+        std.sync.Channel.release(move init)
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.release(move jobs)
+        std.sync.Channel.close(free)
+        std.sync.Channel.release(move free)
+    }
+    for _ in 0u64..depth { let _ = free.send([]) }
+    let _ = init.send(SegmentInit { encoder:move encoder,mux:std.mem.replace(mut mux,Transport.video()) })
+    let stop = FrameStop { shared:true }
+    let (done,produced) = scope {
+        let task = fork { run_cpu_segment(init,jobs,free,stop) }
+        let status: Result<(),player.Error> = try {
+            loop {
+                if cancelled() { stop.flag.store(1,.Relaxed); fail .Limit }
+                if stop.flag.load(.Relaxed) != 0 { break }
+                let repeated = part.repeated
+                let pixels = if repeated { [] } else {
+                    let spare = free.recv() ?? []
+                    part.take_pixels(move spare)
+                }
+                let job = SegmentJob { pixels:move pixels,pts:part.pts,key:part.index == 0,repeated }
+                if jobs.send(move job).is_err() { break }
+                let more = part.advance(load,cancelled)?
+                if !more { break }
+            }
+        }
+        if status.is_err() { stop.flag.store(1,.Relaxed) }
+        std.sync.Channel.close(jobs)
+        std.sync.Channel.close(free)
+        (std.tasks.Task.join_ok(move task),move status)
+    }
+    mux = move done.mux
+    part.cpu = move done.encoder
+    if move produced is .Err(e) { fail e }
+    if move done.error is .Some(e) { fail e }
+}
+
 test "pipelined HLS keeps the decoded frame through terminal padding and joins on cancellation" {
     provide { std.sys.Host,std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?

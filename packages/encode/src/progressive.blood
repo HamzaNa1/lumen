@@ -315,3 +315,319 @@ pub fn Progressive.next(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, 
     progressive_input(mut p,load,cancelled)?
     if p.prepared { submit_picture(mut p) } else { .More }
 }
+
+priv struct ProgressiveJob {
+    pixels: Vec<u8>
+    pts: u64
+    fragment: Option<Fragment> = .None
+}
+
+priv struct ProgressiveInit {
+    encoder: PictureEncoder
+    video: stream.SampleRun
+    image: stream.Mp4Track
+    format: Video
+    codec: PictureCodec
+    audio_codec: SoundCodec
+    src_video: bool
+    frame: u64
+    sequence: u32
+}
+
+pub struct ProgressiveDone {
+    priv encoder: PictureEncoder = .Empty
+    priv frame: u64 = 0
+    priv sequence: u32 = 0
+    priv error: Option<player.Error> = .None
+}
+
+pub struct ProgressivePipe {
+    priv init: std.sync.Channel<ProgressiveInit>
+    priv jobs: std.sync.Channel<ProgressiveJob>
+    priv free: std.sync.Channel<Vec<u8>>
+    priv chunks: std.sync.Channel<std.bytes.Bytes>
+    priv stop: FrameStop
+}
+
+pub struct ProgressiveCursor {
+    priv sent_frames: u64
+    priv has_video: bool
+    priv pending_bytes: u64
+    priv pending_chunks: u64 = 0
+}
+
+pub fn ProgressivePipe.run_worker(s: ProgressivePipe) -> ProgressiveDone needs { std.tasks.Tasks } {
+    run_progressive_encoder(s.init,s.jobs,s.free,s.chunks,s.stop)
+}
+
+priv fn run_progressive_encoder(init: std.sync.Channel<ProgressiveInit>, jobs: std.sync.Channel<ProgressiveJob>,
+    free: std.sync.Channel<Vec<u8>>, chunks: std.sync.Channel<std.bytes.Bytes>, stop: FrameStop)
+    -> ProgressiveDone needs { std.tasks.Tasks } {
+    let .Ok(st) = (try init.recv()) else { return ProgressiveDone { error:.Some(.Video) } }
+    let encoder = move st.encoder
+    let video = move st.video
+    let image = move st.image
+    let format = st.format
+    let codec = st.codec
+    let audio_codec = st.audio_codec
+    let src_video = st.src_video
+    let frame = st.frame
+    let sequence = st.sequence
+    let length = std.num.max(1u64,(90000*format.divisor+format.rate/2)/format.rate)
+    while (try jobs.recv()) is .Ok(job) {
+        let pixels = move job.pixels
+        if !pixels.is_empty() {
+            let encoded = try encode_frame(move encoder,pixels.view_of(),|| stop.flag.load(.Relaxed) != 0,stop)
+            let _ = free.send(move pixels)
+            match move encoded {
+                .Ok((cpu,packet)) => {
+                    encoder = move cpu
+                    let key = frame%format.gop == 0
+                    let pushed = if codec == .Vp8 || codec == .Avc {
+                        (try video.push(packet.view_of(),job.pts,job.pts,length,key)).is_ok()
+                    } else { false }
+                    if !pushed {
+                        stop.flag.store(1,.Relaxed)
+                        std.sync.Channel.close(jobs)
+                        std.sync.Channel.close(free)
+                        std.sync.Channel.close(chunks)
+                        return ProgressiveDone { encoder:move encoder,frame,sequence,error:.Some(.Limit) }
+                    }
+                    frame += 1
+                }
+                .Err(e) => {
+                    stop.flag.store(1,.Relaxed)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    std.sync.Channel.close(chunks)
+                    return ProgressiveDone { frame,sequence,error:.Some(e) }
+                }
+            }
+        }
+        if move job.fragment is .Some(fragment) {
+            if fragment.next is .Some(dts) {
+                if (try video.end_at(dts)).is_err() {
+                    stop.flag.store(1,.Relaxed)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    std.sync.Channel.close(chunks)
+                    return ProgressiveDone { encoder:move encoder,frame,sequence,error:.Some(.Malformed) }
+                }
+            }
+            let piece: Result<std.bytes.Bytes,player.Error> = if audio_codec == .Opus {
+                try webm_piece(src_video,video,fragment.audio)
+            } else {
+                match try stream.mp4_piece(sequence,!image.config.is_empty(),video,fragment.audio) {
+                    .Ok(b) => Result.Ok(move b),
+                    .Err(_) => Result.Err(player.Error.Malformed)
+                }
+            }
+            video.clear()
+            sequence += 1
+            match move piece {
+                .Ok(bytes) => {
+                    if chunks.send(move bytes).is_err() {
+                        stop.flag.store(1,.Relaxed)
+                        std.sync.Channel.close(jobs)
+                        std.sync.Channel.close(free)
+                        return ProgressiveDone { encoder:move encoder,frame,sequence,error:.None }
+                    }
+                }
+                .Err(e) => {
+                    stop.flag.store(1,.Relaxed)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    std.sync.Channel.close(chunks)
+                    return ProgressiveDone { encoder:move encoder,frame,sequence,error:.Some(e) }
+                }
+            }
+        }
+    }
+    std.sync.Channel.close(chunks)
+    ProgressiveDone { encoder:move encoder,frame,sequence }
+}
+
+priv fn stream_fragment_ready(p: Progressive, sent_frames: u64, has_video: bool, pending_bytes: u64) -> bool {
+    if !has_video && p.audio.samples.is_empty() { return false }
+    let key = sent_frames > 0 && sent_frames%48 == 0 && has_video
+    let interval = if !p.src.video || p.last_flush >= 4.0 { 1.0 }
+        else if p.last_flush < 0.25 { 0.125 }
+        else if p.last_flush < 1.0 { 0.25 }
+        else { 0.5 }
+    p.done || p.time >= p.last_flush+interval-0.00001 || key || pending_bytes+p.audio.data.len() >= 16777216
+}
+
+priv fn close_stream_fragment(mut p: Progressive, sent_frames: u64, has_video: bool, pending_bytes: u64) -> Option<Fragment> {
+    if !stream_fragment_ready(p,sent_frames,has_video,pending_bytes) { return .None }
+    p.last_flush = p.time
+    let fragment = Fragment { audio:std.mem.replace(mut p.audio,stream.SampleRun {}) }
+    if p.src.video && p.settings.video != .Vp8 && p.src.playback.next_picture_time() is .Some(next) {
+        let dts = video_pts(next-p.settings.start) ?? 0
+        if dts > p.pts { fragment.next = .Some(dts) }
+    }
+    .Some(move fragment)
+}
+
+pub fn Progressive.can_stream(p: Progressive) -> bool needs { std.tasks.Tasks } {
+    (p.settings.video == .Avc || p.settings.video == .Vp8) && !p.done && p.sequence >= 1 &&
+        pipeline(p.format,p.settings.threads)
+}
+
+pub fn Progressive.open_stream(mut p: Progressive) -> (ProgressivePipe,ProgressiveCursor) needs { std.tasks.Tasks } {
+    let depth = group_size(p.format)
+    let init = std.sync.Channel.new<ProgressiveInit>(1)
+    let jobs = std.sync.Channel.new<ProgressiveJob>(depth)
+    let free = std.sync.Channel.new<Vec<u8>>(depth)
+    let chunks = std.sync.Channel.new<std.bytes.Bytes>(8)
+    for _ in 0u64..depth { let _ = free.send([]) }
+    let has_video = !p.video.samples.is_empty()
+    let sent_frames = p.frame
+    let pending_bytes = p.video.data.len()
+    let _ = init.send(ProgressiveInit {
+        encoder:std.mem.replace(mut p.encoder,.Empty),
+        video:std.mem.replace(mut p.video,stream.SampleRun {}),
+        image:p.image.clone(),
+        format:p.format,
+        codec:p.settings.video,
+        audio_codec:p.settings.audio,
+        src_video:p.src.video,
+        frame:p.frame,
+        sequence:p.sequence
+    })
+    let stop = FrameStop { shared:true }
+    (ProgressivePipe { init,jobs,free,chunks,stop },ProgressiveCursor { sent_frames,has_video,pending_bytes })
+}
+
+pub fn ProgressivePipe.try_chunk(s: ProgressivePipe, mut cur: ProgressiveCursor) -> Option<std.bytes.Bytes> {
+    if s.chunks.try_recv() is .Ok(c) {
+        if cur.pending_chunks > 0 { cur.pending_chunks -= 1 }
+        return .Some(move c)
+    }
+    .None
+}
+
+pub fn ProgressivePipe.wait_chunk(s: ProgressivePipe, mut cur: ProgressiveCursor) -> Option<std.bytes.Bytes> {
+    if (try s.chunks.recv()) is .Ok(c) {
+        if cur.pending_chunks > 0 { cur.pending_chunks -= 1 }
+        return .Some(move c)
+    }
+    .None
+}
+
+pub fn ProgressiveCursor.must_drain(cur: ProgressiveCursor) -> bool { cur.pending_chunks >= 8 }
+
+pub fn ProgressivePipe.stopped(s: ProgressivePipe) -> bool { s.stop.flag.load(.Relaxed) != 0 }
+
+pub fn ProgressivePipe.abort(s: ProgressivePipe) {
+    s.stop.flag.store(1,.Relaxed)
+    std.sync.Channel.close(s.jobs)
+    std.sync.Channel.close(s.free)
+    std.sync.Channel.close(s.chunks)
+}
+
+pub fn ProgressivePipe.close_jobs(s: ProgressivePipe) { std.sync.Channel.close(s.jobs) }
+
+pub fn ProgressivePipe.release(move s: ProgressivePipe) {
+    std.sync.Channel.release(move s.init)
+    std.sync.Channel.close(s.jobs)
+    std.sync.Channel.release(move s.jobs)
+    std.sync.Channel.close(s.free)
+    std.sync.Channel.release(move s.free)
+    std.sync.Channel.close(s.chunks)
+    std.sync.Channel.release(move s.chunks)
+}
+
+pub fn ProgressivePipe.step(s: ProgressivePipe, mut cur: ProgressiveCursor, mut p: Progressive,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    if p.done || s.stop.flag.load(.Relaxed) != 0 { return false }
+    if cancelled() { s.stop.flag.store(1,.Relaxed); fail .Limit }
+    if p.pictures.spare.is_empty() {
+        let spare = s.free.recv() ?? []
+        p.pictures.spare.push(move spare)
+    }
+    progressive_input(mut p,load,cancelled)?
+    if !p.pictures.ready.is_empty() {
+        let pic = p.pictures.ready.pop() ?? { fail .Video }
+        cur.sent_frames += 1
+        cur.has_video = true
+        let frag = close_stream_fragment(mut p,cur.sent_frames,cur.has_video,cur.pending_bytes)
+        if frag.is_some() {
+            cur.has_video = false
+            cur.pending_bytes = 0
+            cur.pending_chunks += 1
+        }
+        if s.jobs.send(ProgressiveJob { pixels:move pic.pixels,pts:pic.pts,fragment:move frag }).is_err() { return false }
+    } else if p.done {
+        let frag = close_stream_fragment(mut p,cur.sent_frames,cur.has_video,cur.pending_bytes)
+        if frag.is_some() {
+            cur.has_video = false
+            cur.pending_bytes = 0
+            cur.pending_chunks += 1
+            if s.jobs.send(ProgressiveJob { pixels:[],pts:0,fragment:move frag }).is_err() { return false }
+        }
+        return false
+    }
+    !p.done
+}
+
+pub fn Progressive.finish_stream(mut p: Progressive, move done: ProgressiveDone) fails { player.Error } {
+    p.encoder = move done.encoder
+    p.frame = done.frame
+    p.sequence = done.sequence
+    if move done.error is .Some(e) { fail e }
+    if p.sequence < 2 { fail .Malformed }
+}
+
+pub fn Progressive.stream(mut p: Progressive, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool,
+    emit: ([u8]) -> bool) -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    while p.sequence == 0 {
+        match p.next(load,cancelled)? {
+            .More => continue,
+            .Chunk { bytes } => { if !emit(bytes.view_of()) { return false } }
+            .End => return true,
+            .Device | .DeviceBatch => fail .Video,
+        }
+    }
+    if !p.can_stream() {
+        loop {
+            match p.next(load,cancelled)? {
+                .More => continue,
+                .Chunk { bytes } => { if !emit(bytes.view_of()) { return false } }
+                .End => return true,
+                .Device | .DeviceBatch => fail .Video,
+            }
+        }
+    }
+    let (pipe,cur) = p.open_stream()
+    defer pipe.release()
+    let aborted = false
+    let (done,produced) = scope {
+        let task = fork { pipe.run_worker() }
+        let status: Result<(),player.Error> = try {
+            loop {
+                while pipe.try_chunk(mut cur) is .Some(c) {
+                    if !emit(c.view_of()) { aborted = true; pipe.abort(); break }
+                }
+                if aborted || pipe.stopped() { break }
+                if cur.must_drain() {
+                    let .Some(c) = pipe.wait_chunk(mut cur) else { break }
+                    if !emit(c.view_of()) { aborted = true; pipe.abort(); break }
+                }
+                if !pipe.step(mut cur,mut p,load,cancelled)? { break }
+            }
+            pipe.close_jobs()
+            if !aborted && !pipe.stopped() {
+                while pipe.wait_chunk(mut cur) is .Some(c) {
+                    if !emit(c.view_of()) { aborted = true; pipe.abort(); break }
+                }
+            }
+        }
+        if status.is_err() || aborted { pipe.abort() }
+        else { pipe.close_jobs() }
+        (std.tasks.Task.join_ok(move task),move status)
+    }
+    if move produced is .Err(e) { fail e }
+    if aborted { return false }
+    p.finish_stream(move done)?
+    true
+}

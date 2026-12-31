@@ -79,10 +79,8 @@ priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
             |at,n| { server.media_range(fd,at,n) },|| false) ?? { fail wire.internal("Cannot open video") }
         width = part.video.width.to_i64()
         let mux = encode.Transport.video()
-        loop {
-            if !(part.write(mut mux,|at,n| { server.media_range(fd,at,n) },|| false)
-                ?? { fail wire.internal("Video conversion failed at ${part.index}") }) { break }
-        }
+        part.write_all(mut mux,|at,n| { server.media_range(fd,at,n) },|| false)
+            ?? { fail wire.internal("Video conversion failed at ${part.index}") }
         index = part.index+1
         bytes = encode.Transport.finish(move mux) ?? { fail wire.internal("Empty video piece") }
     }
