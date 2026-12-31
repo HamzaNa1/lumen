@@ -398,6 +398,45 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
         let w0y = 8i32-fyi
         let inside_x = sx >= 0 && sx+bw.to_i64()+(if fx != 0 { 1i64 } else { 0i64 }) <= src_stride.to_i64()
         let inside_y = sy >= 0 && sy+bh.to_i64()+(if fy != 0 { 1i64 } else { 0i64 }) <= src_h
+        if inside_x && inside_y && bw == 8 && bh > 0 && bh <= 8 && src_stride <= 65536 {
+            let sbase = src_offset+sy.to_u64()*src_stride+sx.to_u64()
+            let need = (if fy == 0 { bh-1 } else { bh })*src_stride+(if fx == 0 { 8u64 } else { 9u64 })
+            if sbase+need <= src.len() {
+                let s = src[sbase..sbase+need]
+                let four = std.simd.i16x8.splat(4)
+                let three = std.simd.i16x8.splat(3)
+                if fy == 0 {
+                    let wx0 = std.simd.i16x8.splat(w0x.to_i16())
+                    let wx1 = std.simd.i16x8.splat(fxi.to_i16())
+                    for y in 0u64..bh {
+                        let r = y*src_stride
+                        vp_store8(mut dst,dst_at+y*dst_stride,(vp_load8(s,r)*wx0+vp_load8(s,r+1)*wx1+four)>>three)
+                    }
+                    return
+                }
+                let wy0 = std.simd.i16x8.splat(w0y.to_i16())
+                let wy1 = std.simd.i16x8.splat(fyi.to_i16())
+                if fx == 0 {
+                    let prev = vp_load8(s,0)
+                    for y in 0u64..bh {
+                        let cur = vp_load8(s,(y+1)*src_stride)
+                        vp_store8(mut dst,dst_at+y*dst_stride,(prev*wy0+cur*wy1+four)>>three)
+                        prev = cur
+                    }
+                    return
+                }
+                let wx0 = std.simd.i16x8.splat(w0x.to_i16())
+                let wx1 = std.simd.i16x8.splat(fxi.to_i16())
+                let prev = (vp_load8(s,0)*wx0+vp_load8(s,1)*wx1+four)>>three
+                for y in 0u64..bh {
+                    let r = (y+1)*src_stride
+                    let cur = (vp_load8(s,r)*wx0+vp_load8(s,r+1)*wx1+four)>>three
+                    vp_store8(mut dst,dst_at+y*dst_stride,(prev*wy0+cur*wy1+four)>>three)
+                    prev = cur
+                }
+                return
+            }
+        }
         if fy == 0 {
             for y in 0u64..bh {
                 let cy = if inside_y { (sy+y.to_i64()).to_u64() } else { std.num.clamp(sy+y.to_i64(),0,max_y).to_u64() }

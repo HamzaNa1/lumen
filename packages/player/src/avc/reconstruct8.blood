@@ -120,6 +120,12 @@ priv fn avc_taps_u8_16(data: [u8], at: u64) -> simd<i16,16> {
         std.simd.i16x16.widen_u8(std.simd.u8x16.load(row,5)))
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn avg_u8x16_dec(a: simd<u8,16>, b: simd<u8,16>) -> simd<u8,16> {
+    std.simd.u8x16.wrapping_sub(a|b,(a^b)>>std.simd.u8x16.splat(1))
+}
+
 @overflow(wrap)
 priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_at: u64, out_stride: u64) {
     let s = b.stride
@@ -129,8 +135,6 @@ priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_
     let six = std.simd.i16x16.splat(6)
     let mask = std.simd.i16x16.splat(63)
     let mid = std.simd.i16x16.splat(128)
-    let zero = std.simd.i16x16.splat(0)
-    let peak = std.simd.i16x16.splat(255)
     let bias = std.simd.i16x16.splat(4096)
     let r0 = avc_taps_u8_16(src,2)-bias
     let r1 = avc_taps_u8_16(src,s+2)-bias
@@ -160,10 +164,10 @@ priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_
             let r5 = avc_taps_u8_16(src,(j+5)*s+2)-bias
             let h5 = r5>>six; let l5 = r5&mask
             let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
-            let val = i16x16_max(zero,i16x16_min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+            let val = narrow16_u8(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)))
             let raw = if bottom { r3 } else { r2 }
-            let half_h = i16x16_max(zero,i16x16_min(mid+((raw+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)),peak))
-            std.simd.u8x16.store(narrow16_u8(avc_average16(val,half_h)),mut out,out_at+j*out_stride)
+            let half_h = narrow16_u8(mid+((raw+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)))
+            std.simd.u8x16.store(avg_u8x16_dec(val,half_h),mut out,out_at+j*out_stride)
             r2 = r3; r3 = r4; r4 = r5
             h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
             l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
@@ -181,10 +185,10 @@ priv fn avc_diagonal_u8_16(data: [u8], at: u64, b: AvcBlock, mut out: [u8], out_
         let r5 = avc_taps_u8_16(src,row_at+2)-bias
         let h5 = r5>>six; let l5 = r5&mask
         let v = avc_six16(h0,h1,h2,h3,h4,h5)+(avc_six16(l0,l1,l2,l3,l4,l5)>>six)
-        let val = i16x16_max(zero,i16x16_min(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)),peak))
+        let val = narrow16_u8(mid+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4)))
         let v5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,row_at+dx))
-        let vert = avc_half8_16(avc_six16(v0,v1,v2,v3,v4,v5))
-        std.simd.u8x16.store(narrow16_u8(avc_average16(val,vert)),mut out,out_at+j*out_stride)
+        let vert = narrow16_u8((avc_six16(v0,v1,v2,v3,v4,v5)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+        std.simd.u8x16.store(avg_u8x16_dec(val,vert),mut out,out_at+j*out_stride)
         h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
         l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
         v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5
@@ -284,15 +288,14 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
             let src = data[base-2..base+(b.h-1)*s+19]
             if half {
                 for y in 0u64..b.h {
-                    let h = avc_half8_16(avc_taps_u8_16(src,y*s+2))
-                    std.simd.u8x16.store(narrow16_u8(h),mut out,out_at+y*out_stride)
+                    let h = narrow16_u8((avc_taps_u8_16(src,y*s+2)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+                    std.simd.u8x16.store(h,mut out,out_at+y*out_stride)
                 }
             } else {
                 for y in 0u64..b.h {
                     let at = y*s+2
-                    let h = avc_half8_16(avc_taps_u8_16(src,at))
-                    let value = avc_average16(h,std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at+dx)))
-                    std.simd.u8x16.store(narrow16_u8(value),mut out,out_at+y*out_stride)
+                    let h = narrow16_u8((avc_taps_u8_16(src,at)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+                    std.simd.u8x16.store(avg_u8x16_dec(h,std.simd.u8x16.load(src,at+dx)),mut out,out_at+y*out_stride)
                 }
             }
             return
@@ -335,12 +338,21 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
             let r2 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,2*s))
             let r3 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,3*s))
             let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,4*s))
-            for y in 0u64..b.h {
-                let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s))
-                let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
-                let value = if half { v } else { avc_average16(v,if dy_bottom { r3 } else { r2 }) }
-                std.simd.u8x16.store(narrow16_u8(value),mut out,out_at+y*out_stride)
-                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            if half {
+                for y in 0u64..b.h {
+                    let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s))
+                    let v = narrow16_u8((avc_six16(r0,r1,r2,r3,r4,r5)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+                    std.simd.u8x16.store(v,mut out,out_at+y*out_stride)
+                    r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+                }
+            } else {
+                let pick = if dy_bottom { 3u64 } else { 2u64 }
+                for y in 0u64..b.h {
+                    let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s))
+                    let v = narrow16_u8((avc_six16(r0,r1,r2,r3,r4,r5)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+                    std.simd.u8x16.store(avg_u8x16_dec(v,std.simd.u8x16.load(src,(y+pick)*s)),mut out,out_at+y*out_stride)
+                    r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+                }
             }
             return
         }
@@ -391,9 +403,9 @@ priv fn avc_luma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at: u
         let r4 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,4*s+2+dx))
         for y in 0u64..b.h {
             let r5 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+5)*s+2+dx))
-            let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
-            let h = avc_half8_16(avc_taps_u8_16(src,(y+2)*s+2+dy))
-            std.simd.u8x16.store(narrow16_u8(avc_average16(h,v)),mut out,out_at+y*out_stride)
+            let v = narrow16_u8((avc_six16(r0,r1,r2,r3,r4,r5)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+            let h = narrow16_u8((avc_taps_u8_16(src,(y+2)*s+2+dy)+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5))
+            std.simd.u8x16.store(avg_u8x16_dec(h,v),mut out,out_at+y*out_stride)
             r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
         }
         return
@@ -684,10 +696,11 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
     if stride > 65536 || start+3*stride+4 > dst.len() { return }
     let k = (qp%6).to_u64()
     let shift = qp/6
+    let q4 = Q4_SCAN[k]
     if !dc && coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
-        let dq = if flat { (c*Q4_SCAN[k][0].to_i64())<<shift }
-            else { (((c*Q4_SCAN[k][0].to_i64()*list[0].to_i64())<<shift)+8)>>4 }
+        let dq = if flat { (c*q4[0].to_i64())<<shift }
+            else { (((c*q4[0].to_i64()*list[0].to_i64())<<shift)+8)>>4 }
         let v = (dq+32)>>6
         if v == 0 { return }
         let vv = std.simd.i16x8.splat(v.to_i16())
@@ -707,19 +720,21 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
     if flat {
         for entry in coeffs {
             let (i,v) = avc_unpack(entry)
-            let p = SCAN4[i].to_u64()
+            let ii = i&15
+            let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
-            let dq = if dc && i == 0 { v } else { (v*Q4_SCAN[k][i].to_i64())<<shift }
+            let dq = if dc && ii == 0 { v } else { (v*q4[ii].to_i64())<<shift }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
     } else {
         for entry in coeffs {
             let (i,v) = avc_unpack(entry)
-            let p = SCAN4[i].to_u64()
+            let ii = i&15
+            let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
-            let dq = if dc && i == 0 { v }
-                else { (((v*Q4_SCAN[k][i].to_i64()*list[i].to_i64())<<shift)+8)>>4 }
+            let dq = if dc && ii == 0 { v }
+                else { (((v*q4[ii].to_i64()*list[ii].to_i64())<<shift)+8)>>4 }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -745,11 +760,11 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
         let a = m0+m2
         let b = m0-m2
         let c = (m1>>1)-m3
-        let d = m1+(m3>>1)
-        m[o] = a+d
+        let dd = m1+(m3>>1)
+        m[o] = a+dd
         m[o+1] = b+c
         m[o+2] = b-c
-        m[o+3] = a-d
+        m[o+3] = a-dd
     }
     let one = std.simd.i16x8.splat(1)
     let six = std.simd.i16x8.splat(6)
@@ -761,11 +776,11 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
     let a = v0+v2+r32
     let b = v0-v2+r32
     let c = (v1>>one)-v3
-    let d = v1+(v3>>one)
-    store4_u8(widen4_u8(dst,start)+((a+d)>>six),mut dst,start)
+    let dd = v1+(v3>>one)
+    store4_u8(widen4_u8(dst,start)+((a+dd)>>six),mut dst,start)
     store4_u8(widen4_u8(dst,start+stride)+((b+c)>>six),mut dst,start+stride)
     store4_u8(widen4_u8(dst,start+2*stride)+((b-c)>>six),mut dst,start+2*stride)
-    store4_u8(widen4_u8(dst,start+3*stride)+((a-d)>>six),mut dst,start+3*stride)
+    store4_u8(widen4_u8(dst,start+3*stride)+((a-dd)>>six),mut dst,start+3*stride)
 }
 
 @cold
@@ -782,12 +797,14 @@ priv fn add_inverse8_sparse_wide_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], mut
 @overflow(wrap)
 @inline(always)
 priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bool, mut dst: [u8], start: u64, stride: u64) {
+    if stride > 65536 || start+7*stride+8 > dst.len() { return }
     let k = (qp%6).to_u64()
     let shift = qp/6
+    let q8 = Q8_SCAN[k]
     if coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
-        let dq = if flat { (((c*Q8_SCAN[k][0].to_i64())<<shift)+2)>>2 }
-            else { (((c*Q8_SCAN[k][0].to_i64()*list[0].to_i64())<<shift)+32)>>6 }
+        let dq = if flat { (((c*q8[0].to_i64())<<shift)+2)>>2 }
+            else { (((c*q8[0].to_i64()*list[0].to_i64())<<shift)+32)>>6 }
         let add = (dq+32)>>6
         if add == 0 { return }
         let vv = std.simd.i16x8.splat(add.to_i16())
@@ -805,18 +822,20 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
             let s2 = shift-2
             for entry in coeffs {
                 let (i,c) = avc_unpack(entry)
-                let p = SCAN8[i].to_u64()
+                let ii = i&63
+                let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = (c*Q8_SCAN[k][i].to_i64())<<s2
+                let dq = (c*q8[ii].to_i64())<<s2
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
         } else {
             for entry in coeffs {
                 let (i,c) = avc_unpack(entry)
-                let p = SCAN8[i].to_u64()
+                let ii = i&63
+                let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = (((c*Q8_SCAN[k][i].to_i64())<<shift)+2)>>2
+                let dq = (((c*q8[ii].to_i64())<<shift)+2)>>2
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
@@ -824,9 +843,10 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
     } else {
         for entry in coeffs {
             let (i,c) = avc_unpack(entry)
-            let p = SCAN8[i].to_u64()
+            let ii = i&63
+            let p = SCAN8[ii].to_u64()&63
             if p != 0 { any_ac = true }
-            let dq = (((c*Q8_SCAN[k][i].to_i64()*list[i].to_i64())<<shift)+32)>>6
+            let dq = (((c*q8[ii].to_i64()*list[ii].to_i64())<<shift)+32)>>6
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -1177,6 +1197,7 @@ priv fn u8_absdiff16(a: simd<u8,16>, b: simd<u8,16>) -> simd<u8,16> {
 @inline
 @overflow(wrap)
 priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [u8]) -> bool {
+    if d > 65536 || at < 3*d || at+2*d+16 > pix.len() { return false }
     let alpha_u8 = ALPHA[limit.alpha].to_u8()
     let p0_b = std.simd.u8x16.load(pix,at-d)
     let q0_b = std.simd.u8x16.load(pix,at)
@@ -1196,14 +1217,14 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     let q0 = std.simd.i16x16.widen_u8(q0_b)
     let p1 = std.simd.i16x16.widen_u8(p1_b)
     let q1 = std.simd.i16x16.widen_u8(q1_b)
-    let p2 = std.simd.i16x16.widen_u8(p2_b)
-    let q2 = std.simd.i16x16.widen_u8(q2_b)
     let zero = std.simd.i16x16.splat(0)
     let one = std.simd.i16x16.splat(1)
     let two = std.simd.i16x16.splat(2)
     let three = std.simd.i16x16.splat(3)
     let four = std.simd.i16x16.splat(4)
     if bs[0] == 4 {
+        let p2 = std.simd.i16x16.widen_u8(p2_b)
+        let q2 = std.simd.i16x16.widen_u8(q2_b)
         let p = (two*p1+p0+q1+two)>>two
         let q = (two*q1+q0+p1+two)>>two
         let strong = active & (diff_b < std.simd.u8x16.splat(((ALPHA[limit.alpha]>>2)+2).to_u8()))
@@ -1234,6 +1255,8 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     std.simd.u8x16.store(narrow16_u8(q0-delta),mut pix,at)
     let mid = (p0+q0+one)>>one
     let t = std.simd.i16x16.select(active,i16x16_max(zero,tc0),zero)
+    let p2 = std.simd.i16x16.widen_u8(p2_b)
+    let q2 = std.simd.i16x16.widen_u8(q2_b)
     std.simd.u8x16.store(narrow16_u8(p1+avc_clip16((p2+mid-two*p1)>>one,std.simd.i16x16.select(lp,t,zero))),mut pix,at-2*d)
     std.simd.u8x16.store(narrow16_u8(q1+avc_clip16((q2+mid-two*q1)>>one,std.simd.i16x16.select(lq,t,zero))),mut pix,at+d)
     true
@@ -1282,28 +1305,28 @@ priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, 
     let buf = [0u8;320]
     if has_e0 {
         avc_load_strip8_u8(chunk,row_off+x0-4,stride,mut buf,0)
-        if active&14 != 0 { avc_load_strip8_u8(chunk,row_off+x0+4,stride,mut buf,8) }
+        if active&6 != 0 { avc_load_strip8_u8(chunk,row_off+x0+4,stride,mut buf,8) }
         if active&8 != 0 { avc_load_strip8_u8(chunk,row_off+x0+8,stride,mut buf,12) }
     } else {
         if active&6 != 0 { avc_load_strip8_u8(chunk,row_off+x0,stride,mut buf,4) }
         if active&12 != 0 { avc_load_strip8_u8(chunk,row_off+x0+8,stride,mut buf,12) }
     }
-    let changed = false
+    let changed = 0u64
     let a = active
     while a != 0 {
         let edge = a.trailing_zeros()
         a &= a-1
         let lim = if edge == 0 { lim0 } else { internal }
-        if avc_filter16_h_u8(mut buf,(4+edge*4)*16,16,lim,strengths[edge*4..edge*4+4]) { changed = true }
+        if avc_filter16_h_u8(mut buf,(4+edge*4)*16,16,lim,strengths[edge*4..edge*4+4]) { changed |= 1u64<<edge }
     }
-    if !changed { return }
+    if changed == 0 { return }
     if has_e0 {
-        avc_store_strip8_u8(mut chunk,row_off+x0-4,stride,buf,0)
-        if active&14 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+4,stride,buf,8) }
-        if active&8 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
+        if changed&3 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0-4,stride,buf,0) }
+        if changed&6 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+4,stride,buf,8) }
+        if changed&8 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
     } else {
-        if active&6 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0,stride,buf,4) }
-        if active&12 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
+        if changed&6 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0,stride,buf,4) }
+        if changed&12 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
     }
 }
 

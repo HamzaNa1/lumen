@@ -7,8 +7,7 @@ priv struct VpMatch {
     score: u64 = std.u64.MAX
 }
 
-@inline
-@overflow(wrap)
+@inline(always)
 priv fn vp_sad_limit(original: [u8], pixels: [u8], start: u64, pitch: u64, limit: u64) -> u64 {
     sad16_u8(original,16,pixels,start,pitch,16,limit)
 }

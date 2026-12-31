@@ -162,7 +162,7 @@ priv fn cabac_ensure(mut x: CabacWindow, mut c: Entropy, need: i64) {
     }
 }
 
-// Branchless decode step assuming x.avail >= 7. Returns (next_state, decoded_bit).
+// MPS-fast-path decode step assuming x.avail >= 7. Returns (next_state, decoded_bit).
 @inline(always)
 @overflow(wrap)
 priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
@@ -171,19 +171,19 @@ priv fn cabac_step(mut x: CabacWindow, state: u8) -> (u8,i64) {
     let lps = (info&255).to_i64()
     let threshold = x.range-lps
     let bound = threshold<<48
-    let rare = x.offset >= bound
-    let under = threshold < 256
-    let mshift = if under { 1i64 } else { 0i64 }
-    let mrange = if under { threshold+threshold } else { threshold }
-    let lshift = ((info>>8)&255).to_i64()
-    let lrange = (info>>16).to_i64()
-    let shift = if rare { lshift } else { mshift }
-    x.range = if rare { lrange } else { mrange }
-    x.offset = (if rare { x.offset-bound } else { x.offset })<<shift
-    x.avail -= shift
-    let next_s = CABAC_MLPS_STATE[s+(if rare { 128u64 } else { 0u64 })]
-    let bit = ((s&1)^(if rare { 1u64 } else { 0u64 })).to_i64()
-    (next_s,bit)
+    if x.offset < bound {
+        let under = threshold < 256
+        x.range = if under { threshold+threshold } else { threshold }
+        x.offset = if under { x.offset+x.offset } else { x.offset }
+        x.avail -= if under { 1i64 } else { 0i64 }
+        let next_s = (if s < 124 { s+2 } else { s }).to_u8()
+        return (next_s,(s&1).to_i64())
+    }
+    let lshift = ((info>>16)&15).to_i64()
+    x.range = (info>>23).to_i64()
+    x.offset = (x.offset-bound)<<lshift
+    x.avail -= lshift
+    (((info>>8)&255).to_u8(),((s&1)^1).to_i64())
 }
 
 @inline(always)
@@ -483,7 +483,7 @@ priv fn avc_significance(mut c: Entropy, mut window: CabacWindow, sig_base: u64,
 @overflow(wrap)
 priv fn cabac_level(mut window: CabacWindow, mut c: Entropy, lvl_base: u64,
     j: u64, mut greater: u64, g_cap: u64) -> i64 {
-    cabac_ensure(mut window,mut c,16)
+    cabac_ensure(mut window,mut c,9)
     let ctx = if greater > 0 { 0u64 } else { std.num.min(4u64,1+j) }
     if cabac_read_fast(mut window,mut c,lvl_base+ctx) == 0 {
         return if cabac_bypass_fast(mut window) { -1i64 } else { 1i64 }
@@ -492,7 +492,7 @@ priv fn cabac_level(mut window: CabacWindow, mut c: Entropy, lvl_base: u64,
     let ns = c.state[next&1023]
     let magnitude = 2i64
     while magnitude < 15 {
-        cabac_ensure(mut window,mut c,8)
+        cabac_ensure(mut window,mut c,7)
         let (next_s,bit) = cabac_step(mut window,ns)
         ns = next_s
         if bit == 0 { break }
@@ -542,7 +542,7 @@ priv fn coeff_cabac_sparse_8x8(mut window: CabacWindow, mut c: Entropy, mut out:
             n += 1
             break
         }
-        cabac_ensure(mut w,mut c,16)
+        cabac_ensure(mut w,mut c,15)
         if cabac_read_fast(mut w,mut c,402+SIG8[i].to_u64()) != 0 {
             ids[n&63] = i.to_u8()
             n += 1
@@ -550,12 +550,14 @@ priv fn coeff_cabac_sparse_8x8(mut window: CabacWindow, mut c: Entropy, mut out:
         }
         i += 1
     }
-    out.reserve(n)
+    let buf = [AvcCoeff { packed:0 };64]
     let greater = 0u64
     for j in 0u64..n {
         let val = cabac_level(mut w,mut c,426,j,mut greater,4)
-        out.push(avc_coeff(ids[(n-1-j)&63].to_u64(),val))
+        buf[j&63] = avc_coeff(ids[(n-1-j)&63].to_u64(),val)
     }
+    out.reserve(n)
+    for j in 0u64..n { out.push(buf[j&63]) }
     window = w
     n.to_u8()
 }
@@ -576,7 +578,7 @@ priv fn coeff_cabac_sparse_body(mut window: CabacWindow, mut c: Entropy, cat: u6
             n += 1
             break
         }
-        cabac_ensure(mut w,mut c,16)
+        cabac_ensure(mut w,mut c,15)
         if cabac_read_fast(mut w,mut c,ctx) != 0 {
             ids[n&15] = (ctx-sig_base).to_u8()
             n += 1
@@ -584,12 +586,14 @@ priv fn coeff_cabac_sparse_body(mut window: CabacWindow, mut c: Entropy, cat: u6
         }
         ctx += 1
     }
-    out.reserve(n)
+    let buf = [AvcCoeff { packed:0 };16]
     let greater = 0u64
     for j in 0u64..n {
         let val = cabac_level(mut w,mut c,lvl_base,j,mut greater,g_cap)
-        out.push(avc_coeff(pos_off+ids[(n-1-j)&15].to_u64(),val))
+        buf[j&15] = avc_coeff(pos_off+ids[(n-1-j)&15].to_u64(),val)
     }
+    out.reserve(n)
+    for j in 0u64..n { out.push(buf[j&15]) }
     window = w
     n.to_u8()
 }
