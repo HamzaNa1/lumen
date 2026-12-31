@@ -152,13 +152,32 @@ priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: 
     let sum = 0u64
     if height == 16 && pitch == 16 && limit < 16*16*255 {
         let sa = a[..256]
-        for i in 0u64..4 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        let s2 = stride*2
+        let s3 = stride*3
+        let s4 = stride*4
+        let c0 = sb[..s3+16]
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,0),std.simd.u8x16.load(c0,0))
+            +row_psad16_u8(std.simd.u8x16.load(sa,16),std.simd.u8x16.load(c0,stride))
+            +row_psad16_u8(std.simd.u8x16.load(sa,32),std.simd.u8x16.load(c0,s2))
+            +row_psad16_u8(std.simd.u8x16.load(sa,48),std.simd.u8x16.load(c0,s3))
         if sum >= limit { return limit }
-        for i in 4u64..8 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        let c1 = sb[s4..s4+s3+16]
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,64),std.simd.u8x16.load(c1,0))
+            +row_psad16_u8(std.simd.u8x16.load(sa,80),std.simd.u8x16.load(c1,stride))
+            +row_psad16_u8(std.simd.u8x16.load(sa,96),std.simd.u8x16.load(c1,s2))
+            +row_psad16_u8(std.simd.u8x16.load(sa,112),std.simd.u8x16.load(c1,s3))
         if sum >= limit { return limit }
-        for i in 8u64..12 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        let c2 = sb[s4*2..s4*2+s3+16]
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,128),std.simd.u8x16.load(c2,0))
+            +row_psad16_u8(std.simd.u8x16.load(sa,144),std.simd.u8x16.load(c2,stride))
+            +row_psad16_u8(std.simd.u8x16.load(sa,160),std.simd.u8x16.load(c2,s2))
+            +row_psad16_u8(std.simd.u8x16.load(sa,176),std.simd.u8x16.load(c2,s3))
         if sum >= limit { return limit }
-        for i in 12u64..16 { sum += row_psad16_u8(std.simd.u8x16.load(sa,i*16),std.simd.u8x16.load(sb,i*stride)) }
+        let c3 = sb[s4*3..s4*3+s3+16]
+        sum += row_psad16_u8(std.simd.u8x16.load(sa,192),std.simd.u8x16.load(c3,0))
+            +row_psad16_u8(std.simd.u8x16.load(sa,208),std.simd.u8x16.load(c3,stride))
+            +row_psad16_u8(std.simd.u8x16.load(sa,224),std.simd.u8x16.load(c3,s2))
+            +row_psad16_u8(std.simd.u8x16.load(sa,240),std.simd.u8x16.load(c3,s3))
         return sum
     }
     let sa = a[..(height-1)*pitch+16]
@@ -175,11 +194,21 @@ priv fn sad16_u8_coarse(a: [u8], b: [u8], start: u64, stride: u64, limit: u64 = 
     if stride > 65536 || a.len() < 256 || start+14*stride+16 > b.len() { return limit }
     let sa = a[..256]
     let sb = b[start..start+14*stride+16]
-    let sum = 0u64
     let step = stride*2
-    for i in 0u64..8 {
-        sum += row_psad16_u8(std.simd.u8x16.load(sa,i*32),std.simd.u8x16.load(sb,i*step))
-    }
+    let st2 = step*2
+    let st3 = step*3
+    let st4 = step*4
+    let c0 = sb[..st3+16]
+    let sum = row_psad16_u8(std.simd.u8x16.load(sa,0),std.simd.u8x16.load(c0,0))
+        +row_psad16_u8(std.simd.u8x16.load(sa,32),std.simd.u8x16.load(c0,step))
+        +row_psad16_u8(std.simd.u8x16.load(sa,64),std.simd.u8x16.load(c0,st2))
+        +row_psad16_u8(std.simd.u8x16.load(sa,96),std.simd.u8x16.load(c0,st3))
+    if (sum<<1) >= limit { return limit }
+    let c1 = sb[st4..st4+st3+16]
+    sum += row_psad16_u8(std.simd.u8x16.load(sa,128),std.simd.u8x16.load(c1,0))
+        +row_psad16_u8(std.simd.u8x16.load(sa,160),std.simd.u8x16.load(c1,step))
+        +row_psad16_u8(std.simd.u8x16.load(sa,192),std.simd.u8x16.load(c1,st2))
+        +row_psad16_u8(std.simd.u8x16.load(sa,224),std.simd.u8x16.load(c1,st3))
     sum<<1
 }
 
@@ -704,24 +733,48 @@ priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start:
         let sum = 0u64
         if h == 16 {
             let s0 = src[..256]
-            for y in 0u64..4 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            let p2 = pitch*2; let p3 = pitch*3; let p4 = pitch*4
+            let t2 = stride*2; let t3 = stride*3; let t4 = stride*4
+            let a0 = sa[..p3+16]; let b0 = sb[..t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,0),std.simd.u8x16.load(a0,0),std.simd.u8x16.load(b0,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,16),std.simd.u8x16.load(a0,pitch),std.simd.u8x16.load(b0,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,32),std.simd.u8x16.load(a0,p2),std.simd.u8x16.load(b0,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,48),std.simd.u8x16.load(a0,p3),std.simd.u8x16.load(b0,t3))
             if sum >= limit { return limit }
-            for y in 4u64..8 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            let a1 = sa[p4..p4+p3+16]; let b1 = sb[t4..t4+t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,64),std.simd.u8x16.load(a1,0),std.simd.u8x16.load(b1,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,80),std.simd.u8x16.load(a1,pitch),std.simd.u8x16.load(b1,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,96),std.simd.u8x16.load(a1,p2),std.simd.u8x16.load(b1,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,112),std.simd.u8x16.load(a1,p3),std.simd.u8x16.load(b1,t3))
             if sum >= limit { return limit }
-            for y in 8u64..12 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            let a2 = sa[p4*2..p4*2+p3+16]; let b2 = sb[t4*2..t4*2+t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,128),std.simd.u8x16.load(a2,0),std.simd.u8x16.load(b2,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,144),std.simd.u8x16.load(a2,pitch),std.simd.u8x16.load(b2,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,160),std.simd.u8x16.load(a2,p2),std.simd.u8x16.load(b2,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,176),std.simd.u8x16.load(a2,p3),std.simd.u8x16.load(b2,t3))
             if sum >= limit { return limit }
-            for y in 12u64..16 { sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride)) }
+            let a3 = sa[p4*3..p4*3+p3+16]; let b3 = sb[t4*3..t4*3+t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,192),std.simd.u8x16.load(a3,0),std.simd.u8x16.load(b3,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,208),std.simd.u8x16.load(a3,pitch),std.simd.u8x16.load(b3,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,224),std.simd.u8x16.load(a3,p2),std.simd.u8x16.load(b3,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,240),std.simd.u8x16.load(a3,p3),std.simd.u8x16.load(b3,t3))
             return sum
         }
         let s0 = src[..(h-1)*16+16]
         if h == 8 {
-            for y in 0u64..4 {
-                sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
-            }
+            let p2 = pitch*2; let p3 = pitch*3; let p4 = pitch*4
+            let t2 = stride*2; let t3 = stride*3; let t4 = stride*4
+            let a0 = sa[..p3+16]; let b0 = sb[..t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,0),std.simd.u8x16.load(a0,0),std.simd.u8x16.load(b0,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,16),std.simd.u8x16.load(a0,pitch),std.simd.u8x16.load(b0,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,32),std.simd.u8x16.load(a0,p2),std.simd.u8x16.load(b0,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,48),std.simd.u8x16.load(a0,p3),std.simd.u8x16.load(b0,t3))
             if sum >= limit { return limit }
-            for y in 4u64..8 {
-                sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,y*16),std.simd.u8x16.load(sa,y*pitch),std.simd.u8x16.load(sb,y*stride))
-            }
+            let a1 = sa[p4..p4+p3+16]; let b1 = sb[t4..t4+t3+16]
+            sum += row_avg_psad16_u8(std.simd.u8x16.load(s0,64),std.simd.u8x16.load(a1,0),std.simd.u8x16.load(b1,0))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,80),std.simd.u8x16.load(a1,pitch),std.simd.u8x16.load(b1,stride))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,96),std.simd.u8x16.load(a1,p2),std.simd.u8x16.load(b1,t2))
+                +row_avg_psad16_u8(std.simd.u8x16.load(s0,112),std.simd.u8x16.load(a1,p3),std.simd.u8x16.load(b1,t3))
             return sum
         }
         for y in 0u64..h {

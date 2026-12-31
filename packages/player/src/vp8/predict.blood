@@ -198,13 +198,19 @@ priv fn vp_store8(mut dst: [u8], at: u64, v: simd<i16,8>, step: u64 = 4) {
 
 @inline(always)
 @overflow(wrap)
-priv fn vp_store16(mut dst: [u8], v: simd<i16,16>) {
+priv fn vp_store16_at(mut dst: [u8], at: u64, v: simd<i16,16>) {
     let clamped = i16x16_min(std.simd.i16x16.splat(255),i16x16_max(std.simd.i16x16.splat(0),v))
     let a = std.simd.i16x16.to_array(clamped)
     std.simd.u8x16.store(std.simd.u8x16.from_array([
         a[0].to_u8(),a[1].to_u8(),a[2].to_u8(),a[3].to_u8(),a[4].to_u8(),a[5].to_u8(),a[6].to_u8(),a[7].to_u8(),
         a[8].to_u8(),a[9].to_u8(),a[10].to_u8(),a[11].to_u8(),a[12].to_u8(),a[13].to_u8(),a[14].to_u8(),a[15].to_u8()
-    ]),mut dst,0)
+    ]),mut dst,at)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_store16(mut dst: [u8], v: simd<i16,16>) {
+    vp_store16_at(mut dst,0,v)
 }
 
 @inline(always)
@@ -213,41 +219,11 @@ priv fn vp_load16(src: [u8], at: u64) -> simd<i16,16> {
     std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at))
 }
 
-@inline(always)
 @overflow(wrap)
-priv fn vp_taps16(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,16> {
-    // Center at 128 so the result of the signed 6-tap convolution fits in 16 bits.
-    let samples = src[at..at+5*step+16]
-    let z = std.simd.i16x16.splat(-16320)
-        +vp_load16(samples,step)*std.simd.i16x16.splat(t[1].to_i16())
-        +vp_load16(samples,2*step)*std.simd.i16x16.splat(t[2].to_i16())
-        +vp_load16(samples,3*step)*std.simd.i16x16.splat(t[3].to_i16())
-        +vp_load16(samples,4*step)*std.simd.i16x16.splat(t[4].to_i16())
-    if t[0] != 0 {
-        z += vp_load16(samples,0)*std.simd.i16x16.splat(t[0].to_i16())
-            +vp_load16(samples,5*step)*std.simd.i16x16.splat(t[5].to_i16())
-    }
-    (z>>std.simd.i16x16.splat(7))+std.simd.i16x16.splat(128)
-}
-
-@inline(always)
-@overflow(wrap)
-priv fn vp_taps8(src: [u8], at: u64, step: u64, t: [i32;6]) -> simd<i16,8> {
-    let samples = src[at..at+5*step+8]
-    let z = std.simd.i16x8.splat(-16320)
-        +vp_load8(samples,step)*std.simd.i16x8.splat(t[1].to_i16())
-        +vp_load8(samples,2*step)*std.simd.i16x8.splat(t[2].to_i16())
-        +vp_load8(samples,3*step)*std.simd.i16x8.splat(t[3].to_i16())
-        +vp_load8(samples,4*step)*std.simd.i16x8.splat(t[4].to_i16())
-    if t[0] != 0 {
-        z += vp_load8(samples,0)*std.simd.i16x8.splat(t[0].to_i16())
-            +vp_load8(samples,5*step)*std.simd.i16x8.splat(t[5].to_i16())
-    }
-    (z>>std.simd.i16x8.splat(7))+std.simd.i16x8.splat(128)
-}
-
-@overflow(wrap)
-priv fn vp_taps_vert16(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+priv fn vp_taps_horiz16(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+    if height == 0 || height > 24 || stride > 65536 || pitch > 65536 ||
+        at+(height-1)*stride+21 > src.len() || out+(height-1)*pitch+16 > dst.len() { return }
+    let s = src[at..at+(height-1)*stride+21]
     let bias = std.simd.i16x16.splat(-16320)
     let mid = std.simd.i16x16.splat(128)
     let seven = std.simd.i16x16.splat(7)
@@ -256,36 +232,30 @@ priv fn vp_taps_vert16(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, 
     let w3 = std.simd.i16x16.splat(t[3].to_i16())
     let w4 = std.simd.i16x16.splat(t[4].to_i16())
     if t[0] == 0 {
-        let r1 = vp_load16(src,at+stride)
-        let r2 = vp_load16(src,at+2*stride)
-        let r3 = vp_load16(src,at+3*stride)
         for r in 0u64..height {
-            let r4 = vp_load16(src,at+(r+4)*stride)
-            let z = bias+r1*w1+r2*w2+r3*w3+r4*w4
-            let start = out+r*pitch
-            vp_store16(mut dst[start..start+16],(z>>seven)+mid)
-            r1 = r2; r2 = r3; r3 = r4
+            let p = r*stride
+            let row = s[p..p+21]
+            let z = bias+vp_load16(row,1)*w1+vp_load16(row,2)*w2+vp_load16(row,3)*w3+vp_load16(row,4)*w4
+            vp_store16_at(mut dst,out+r*pitch,(z>>seven)+mid)
         }
         return
     }
     let w0 = std.simd.i16x16.splat(t[0].to_i16())
     let w5 = std.simd.i16x16.splat(t[5].to_i16())
-    let r0 = vp_load16(src,at)
-    let r1 = vp_load16(src,at+stride)
-    let r2 = vp_load16(src,at+2*stride)
-    let r3 = vp_load16(src,at+3*stride)
-    let r4 = vp_load16(src,at+4*stride)
     for r in 0u64..height {
-        let r5 = vp_load16(src,at+(r+5)*stride)
-        let z = bias+r0*w0+r1*w1+r2*w2+r3*w3+r4*w4+r5*w5
-        let start = out+r*pitch
-        vp_store16(mut dst[start..start+16],(z>>seven)+mid)
-        r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+        let p = r*stride
+        let row = s[p..p+21]
+        let z = bias+vp_load16(row,0)*w0+vp_load16(row,1)*w1+vp_load16(row,2)*w2
+            +vp_load16(row,3)*w3+vp_load16(row,4)*w4+vp_load16(row,5)*w5
+        vp_store16_at(mut dst,out+r*pitch,(z>>seven)+mid)
     }
 }
 
 @overflow(wrap)
-priv fn vp_taps_vert8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+priv fn vp_taps_horiz8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+    if height == 0 || height > 24 || stride > 65536 || pitch > 65536 ||
+        at+(height-1)*stride+13 > src.len() || out+(height-1)*pitch+8 > dst.len() { return }
+    let s = src[at..at+(height-1)*stride+13]
     let bias = std.simd.i16x8.splat(-16320)
     let mid = std.simd.i16x8.splat(128)
     let seven = std.simd.i16x8.splat(7)
@@ -294,11 +264,82 @@ priv fn vp_taps_vert8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, s
     let w3 = std.simd.i16x8.splat(t[3].to_i16())
     let w4 = std.simd.i16x8.splat(t[4].to_i16())
     if t[0] == 0 {
-        let r1 = vp_load8(src,at+stride)
-        let r2 = vp_load8(src,at+2*stride)
-        let r3 = vp_load8(src,at+3*stride)
         for r in 0u64..height {
-            let r4 = vp_load8(src,at+(r+4)*stride)
+            let p = r*stride
+            let row = s[p..p+13]
+            let z = bias+vp_load8(row,1)*w1+vp_load8(row,2)*w2+vp_load8(row,3)*w3+vp_load8(row,4)*w4
+            vp_store8(mut dst,out+r*pitch,(z>>seven)+mid)
+        }
+        return
+    }
+    let w0 = std.simd.i16x8.splat(t[0].to_i16())
+    let w5 = std.simd.i16x8.splat(t[5].to_i16())
+    for r in 0u64..height {
+        let p = r*stride
+        let row = s[p..p+13]
+        let z = bias+vp_load8(row,0)*w0+vp_load8(row,1)*w1+vp_load8(row,2)*w2
+            +vp_load8(row,3)*w3+vp_load8(row,4)*w4+vp_load8(row,5)*w5
+        vp_store8(mut dst,out+r*pitch,(z>>seven)+mid)
+    }
+}
+
+@overflow(wrap)
+priv fn vp_taps_vert16(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+    if height == 0 || height > 24 || stride > 65536 || pitch > 65536 ||
+        at+(height+4)*stride+16 > src.len() || out+(height-1)*pitch+16 > dst.len() { return }
+    let s = src[at..at+(height+4)*stride+16]
+    let bias = std.simd.i16x16.splat(-16320)
+    let mid = std.simd.i16x16.splat(128)
+    let seven = std.simd.i16x16.splat(7)
+    let w1 = std.simd.i16x16.splat(t[1].to_i16())
+    let w2 = std.simd.i16x16.splat(t[2].to_i16())
+    let w3 = std.simd.i16x16.splat(t[3].to_i16())
+    let w4 = std.simd.i16x16.splat(t[4].to_i16())
+    if t[0] == 0 {
+        let r1 = vp_load16(s,stride)
+        let r2 = vp_load16(s,2*stride)
+        let r3 = vp_load16(s,3*stride)
+        for r in 0u64..height {
+            let r4 = vp_load16(s,(r+4)*stride)
+            let z = bias+r1*w1+r2*w2+r3*w3+r4*w4
+            vp_store16_at(mut dst,out+r*pitch,(z>>seven)+mid)
+            r1 = r2; r2 = r3; r3 = r4
+        }
+        return
+    }
+    let w0 = std.simd.i16x16.splat(t[0].to_i16())
+    let w5 = std.simd.i16x16.splat(t[5].to_i16())
+    let r0 = vp_load16(s,0)
+    let r1 = vp_load16(s,stride)
+    let r2 = vp_load16(s,2*stride)
+    let r3 = vp_load16(s,3*stride)
+    let r4 = vp_load16(s,4*stride)
+    for r in 0u64..height {
+        let r5 = vp_load16(s,(r+5)*stride)
+        let z = bias+r0*w0+r1*w1+r2*w2+r3*w3+r4*w4+r5*w5
+        vp_store16_at(mut dst,out+r*pitch,(z>>seven)+mid)
+        r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+    }
+}
+
+@overflow(wrap)
+priv fn vp_taps_vert8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64, height: u64, t: [i32;6]) {
+    if height == 0 || height > 24 || stride > 65536 || pitch > 65536 ||
+        at+(height+4)*stride+8 > src.len() || out+(height-1)*pitch+8 > dst.len() { return }
+    let s = src[at..at+(height+4)*stride+8]
+    let bias = std.simd.i16x8.splat(-16320)
+    let mid = std.simd.i16x8.splat(128)
+    let seven = std.simd.i16x8.splat(7)
+    let w1 = std.simd.i16x8.splat(t[1].to_i16())
+    let w2 = std.simd.i16x8.splat(t[2].to_i16())
+    let w3 = std.simd.i16x8.splat(t[3].to_i16())
+    let w4 = std.simd.i16x8.splat(t[4].to_i16())
+    if t[0] == 0 {
+        let r1 = vp_load8(s,stride)
+        let r2 = vp_load8(s,2*stride)
+        let r3 = vp_load8(s,3*stride)
+        for r in 0u64..height {
+            let r4 = vp_load8(s,(r+4)*stride)
             let z = bias+r1*w1+r2*w2+r3*w3+r4*w4
             vp_store8(mut dst,out+r*pitch,(z>>seven)+mid)
             r1 = r2; r2 = r3; r3 = r4
@@ -307,13 +348,13 @@ priv fn vp_taps_vert8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, s
     }
     let w0 = std.simd.i16x8.splat(t[0].to_i16())
     let w5 = std.simd.i16x8.splat(t[5].to_i16())
-    let r0 = vp_load8(src,at)
-    let r1 = vp_load8(src,at+stride)
-    let r2 = vp_load8(src,at+2*stride)
-    let r3 = vp_load8(src,at+3*stride)
-    let r4 = vp_load8(src,at+4*stride)
+    let r0 = vp_load8(s,0)
+    let r1 = vp_load8(s,stride)
+    let r2 = vp_load8(s,2*stride)
+    let r3 = vp_load8(s,3*stride)
+    let r4 = vp_load8(s,4*stride)
     for r in 0u64..height {
-        let r5 = vp_load8(src,at+(r+5)*stride)
+        let r5 = vp_load8(s,(r+5)*stride)
         let z = bias+r0*w0+r1*w1+r2*w2+r3*w3+r4*w4+r5*w5
         vp_store8(mut dst,out+r*pitch,(z>>seven)+mid)
         r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
@@ -322,35 +363,167 @@ priv fn vp_taps_vert8(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, s
 
 @inline
 @overflow(wrap)
-priv fn vp_taps_wide(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64,
-    height: u64, step: u64, t: [i32;6]) {
-    if step == stride {
-        vp_taps_vert16(mut dst,out,pitch,src,at,stride,height,t)
-        return
-    }
-    for r in 0u64..height {
-        let v = vp_taps16(src,at+r*stride,step,t)
-        let start = out+r*pitch
-        vp_store16(mut dst[start..start+16],v)
-    }
-}
-
-@inline
-@overflow(wrap)
 priv fn vp_taps_rows(mut dst: [u8], out: u64, pitch: u64, src: [u8], at: u64, stride: u64,
     width: u64, height: u64, step: u64, t: [i32;6]) {
     if width == 16 {
-        vp_taps_wide(mut dst,out,pitch,src,at,stride,height,step,t)
+        if step == stride { vp_taps_vert16(mut dst,out,pitch,src,at,stride,height,t) }
+        else { vp_taps_horiz16(mut dst,out,pitch,src,at,stride,height,t) }
         return
     }
-    if step == stride {
-        vp_taps_vert8(mut dst,out,pitch,src,at,stride,height,t)
+    if step == stride { vp_taps_vert8(mut dst,out,pitch,src,at,stride,height,t) }
+    else { vp_taps_horiz8(mut dst,out,pitch,src,at,stride,height,t) }
+}
+
+@cold
+@overflow(wrap)
+priv fn vp_mc_block_slow(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_offset: u64,
+    src_stride: u64, src_h: i64, sx: i64, sy: i64, fx: u64, fy: u64, bw: u64, bh: u64, linear: bool) {
+    let max_x = src_stride.to_i64()-1
+    let max_y = src_h-1
+    if linear {
+        let fxi = fx.to_i32()
+        let fyi = fy.to_i32()
+        let w0x = 8i32-fxi
+        let w0y = 8i32-fyi
+        let inside_x = sx >= 0 && sx+bw.to_i64()+(if fx != 0 { 1i64 } else { 0i64 }) <= src_stride.to_i64()
+        let inside_y = sy >= 0 && sy+bh.to_i64()+(if fy != 0 { 1i64 } else { 0i64 }) <= src_h
+        if fy == 0 {
+            for y in 0u64..bh {
+                let cy = if inside_y { (sy+y.to_i64()).to_u64() } else { std.num.clamp(sy+y.to_i64(),0,max_y).to_u64() }
+                let srow = src_offset+cy*src_stride
+                let drow = dst_at+y*dst_stride
+                if inside_x {
+                    let off = srow+sx.to_u64()
+                    for x in 0u64..bw {
+                        dst[drow+x] = ((src[off+x].to_i32()*w0x+src[off+x+1].to_i32()*fxi+4)>>3).to_u8()
+                    }
+                } else {
+                    for x in 0u64..bw {
+                        let c0 = std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()
+                        let c1 = std.num.clamp(sx+x.to_i64()+1,0,max_x).to_u64()
+                        dst[drow+x] = ((src[srow+c0].to_i32()*w0x+src[srow+c1].to_i32()*fxi+4)>>3).to_u8()
+                    }
+                }
+            }
+            return
+        }
+        let tmp = [0u8;272]
+        let rows = bh+1
+        for y in 0u64..rows {
+            let cy = if inside_y { (sy+y.to_i64()).to_u64() } else { std.num.clamp(sy+y.to_i64(),0,max_y).to_u64() }
+            let srow = src_offset+cy*src_stride
+            let trow = y*bw
+            if fx == 0 {
+                if inside_x {
+                    let off = srow+sx.to_u64()
+                    for x in 0u64..bw { tmp[trow+x] = src[off+x] }
+                } else {
+                    for x in 0u64..bw { tmp[trow+x] = src[srow+std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()] }
+                }
+            } else if inside_x {
+                let off = srow+sx.to_u64()
+                for x in 0u64..bw {
+                    tmp[trow+x] = ((src[off+x].to_i32()*w0x+src[off+x+1].to_i32()*fxi+4)>>3).to_u8()
+                }
+            } else {
+                for x in 0u64..bw {
+                    let c0 = std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()
+                    let c1 = std.num.clamp(sx+x.to_i64()+1,0,max_x).to_u64()
+                    tmp[trow+x] = ((src[srow+c0].to_i32()*w0x+src[srow+c1].to_i32()*fxi+4)>>3).to_u8()
+                }
+            }
+        }
+        for y in 0u64..bh {
+            let t0 = y*bw
+            let t1 = t0+bw
+            let drow = dst_at+y*dst_stride
+            for x in 0u64..bw {
+                dst[drow+x] = ((tmp[t0+x].to_i32()*w0y+tmp[t1+x].to_i32()*fyi+4)>>3).to_u8()
+            }
+        }
         return
     }
-    for r in 0u64..height {
-        let q = out+r*pitch
-        let p = at+r*stride
-        vp_store8(mut dst,q,vp_taps8(src,p,step,t))
+    let tx = VP8_TAPS[fx]
+    let ty = VP8_TAPS[fy]
+    let inside_x = if fx == 0 { sx >= 0 && sx+bw.to_i64() <= src_stride.to_i64() }
+        else { sx >= 2 && sx+bw.to_i64()+3 <= src_stride.to_i64() }
+    if fy == 0 {
+        let t0 = tx[0]; let t1 = tx[1]; let t2 = tx[2]; let t3 = tx[3]; let t4 = tx[4]; let t5 = tx[5]
+        for y in 0u64..bh {
+            let cy = std.num.clamp(sy+y.to_i64(),0,max_y).to_u64()
+            let srow = src_offset+cy*src_stride
+            let drow = dst_at+y*dst_stride
+            if inside_x {
+                let off = srow+(sx-2).to_u64()
+                for x in 0u64..bw {
+                    let s = 64i32+src[off+x].to_i32()*t0+src[off+x+1].to_i32()*t1+src[off+x+2].to_i32()*t2+
+                        src[off+x+3].to_i32()*t3+src[off+x+4].to_i32()*t4+src[off+x+5].to_i32()*t5
+                    dst[drow+x] = vp_clamp_u8(s>>7)
+                }
+            } else {
+                for x in 0u64..bw {
+                    let cx = sx+x.to_i64()
+                    let s = 64i32
+                    for k in 0u64..6 { s += src[srow+std.num.clamp(cx+k.to_i64()-2,0,max_x).to_u64()].to_i32()*tx[k] }
+                    dst[drow+x] = vp_clamp_u8(s>>7)
+                }
+            }
+        }
+        return
+    }
+    let tmp = [0u8;336]
+    let rows = bh+5
+    let top_y = sy-2
+    let inside_y = top_y >= 0 && top_y+rows.to_i64() <= src_h
+    if fx == 0 {
+        for y in 0u64..rows {
+            let cy = if inside_y { (top_y+y.to_i64()).to_u64() } else { std.num.clamp(top_y+y.to_i64(),0,max_y).to_u64() }
+            let srow = src_offset+cy*src_stride
+            let trow = y*bw
+            if inside_x {
+                let off = srow+sx.to_u64()
+                for x in 0u64..bw { tmp[trow+x] = src[off+x] }
+            } else {
+                for x in 0u64..bw { tmp[trow+x] = src[srow+std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()] }
+            }
+        }
+    } else {
+        let t0 = tx[0]; let t1 = tx[1]; let t2 = tx[2]; let t3 = tx[3]; let t4 = tx[4]; let t5 = tx[5]
+        for y in 0u64..rows {
+            let cy = if inside_y { (top_y+y.to_i64()).to_u64() } else { std.num.clamp(top_y+y.to_i64(),0,max_y).to_u64() }
+            let srow = src_offset+cy*src_stride
+            let trow = y*bw
+            if inside_x {
+                let off = srow+(sx-2).to_u64()
+                for x in 0u64..bw {
+                    let s = 64i32+src[off+x].to_i32()*t0+src[off+x+1].to_i32()*t1+src[off+x+2].to_i32()*t2+
+                        src[off+x+3].to_i32()*t3+src[off+x+4].to_i32()*t4+src[off+x+5].to_i32()*t5
+                    tmp[trow+x] = vp_clamp_u8(s>>7)
+                }
+            } else {
+                for x in 0u64..bw {
+                    let cx = sx+x.to_i64()
+                    let s = 64i32
+                    for k in 0u64..6 { s += src[srow+std.num.clamp(cx+k.to_i64()-2,0,max_x).to_u64()].to_i32()*tx[k] }
+                    tmp[trow+x] = vp_clamp_u8(s>>7)
+                }
+            }
+        }
+    }
+    let v0 = ty[0]; let v1 = ty[1]; let v2 = ty[2]; let v3 = ty[3]; let v4 = ty[4]; let v5 = ty[5]
+    for y in 0u64..bh {
+        let r0 = y*bw
+        let r1 = r0+bw
+        let r2 = r1+bw
+        let r3 = r2+bw
+        let r4 = r3+bw
+        let r5 = r4+bw
+        let drow = dst_at+y*dst_stride
+        for x in 0u64..bw {
+            let s = 64i32+tmp[r0+x].to_i32()*v0+tmp[r1+x].to_i32()*v1+tmp[r2+x].to_i32()*v2+
+                tmp[r3+x].to_i32()*v3+tmp[r4+x].to_i32()*v4+tmp[r5+x].to_i32()*v5
+            dst[drow+x] = vp_clamp_u8(s>>7)
+        }
     }
 }
 
@@ -437,60 +610,7 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
                 return
             }
         }
-        if fy == 0 {
-            for y in 0u64..bh {
-                let cy = if inside_y { (sy+y.to_i64()).to_u64() } else { std.num.clamp(sy+y.to_i64(),0,max_y).to_u64() }
-                let srow = src_offset+cy*src_stride
-                let drow = dst_at+y*dst_stride
-                if inside_x {
-                    let off = srow+sx.to_u64()
-                    for x in 0u64..bw {
-                        dst[drow+x] = ((src[off+x].to_i32()*w0x+src[off+x+1].to_i32()*fxi+4)>>3).to_u8()
-                    }
-                } else {
-                    for x in 0u64..bw {
-                        let c0 = std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()
-                        let c1 = std.num.clamp(sx+x.to_i64()+1,0,max_x).to_u64()
-                        dst[drow+x] = ((src[srow+c0].to_i32()*w0x+src[srow+c1].to_i32()*fxi+4)>>3).to_u8()
-                    }
-                }
-            }
-            return
-        }
-        let tmp = [0u8;272]
-        let rows = bh+1
-        for y in 0u64..rows {
-            let cy = if inside_y { (sy+y.to_i64()).to_u64() } else { std.num.clamp(sy+y.to_i64(),0,max_y).to_u64() }
-            let srow = src_offset+cy*src_stride
-            let trow = y*bw
-            if fx == 0 {
-                if inside_x {
-                    let off = srow+sx.to_u64()
-                    for x in 0u64..bw { tmp[trow+x] = src[off+x] }
-                } else {
-                    for x in 0u64..bw { tmp[trow+x] = src[srow+std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()] }
-                }
-            } else if inside_x {
-                let off = srow+sx.to_u64()
-                for x in 0u64..bw {
-                    tmp[trow+x] = ((src[off+x].to_i32()*w0x+src[off+x+1].to_i32()*fxi+4)>>3).to_u8()
-                }
-            } else {
-                for x in 0u64..bw {
-                    let c0 = std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()
-                    let c1 = std.num.clamp(sx+x.to_i64()+1,0,max_x).to_u64()
-                    tmp[trow+x] = ((src[srow+c0].to_i32()*w0x+src[srow+c1].to_i32()*fxi+4)>>3).to_u8()
-                }
-            }
-        }
-        for y in 0u64..bh {
-            let t0 = y*bw
-            let t1 = t0+bw
-            let drow = dst_at+y*dst_stride
-            for x in 0u64..bw {
-                dst[drow+x] = ((tmp[t0+x].to_i32()*w0y+tmp[t1+x].to_i32()*fyi+4)>>3).to_u8()
-            }
-        }
+        vp_mc_block_slow(mut dst,dst_at,dst_stride,src,src_offset,src_stride,src_h,sx,sy,fx,fy,bw,bh,true)
         return
     }
     // 6-tap separable bicubic filter.
@@ -511,84 +631,7 @@ priv fn vp_mc_block(mut dst: [u8], dst_at: u64, dst_stride: u64, src: [u8], src_
         }
         return
     }
-    if fy == 0 {
-        let t0 = tx[0]; let t1 = tx[1]; let t2 = tx[2]; let t3 = tx[3]; let t4 = tx[4]; let t5 = tx[5]
-        for y in 0u64..bh {
-            let cy = std.num.clamp(sy+y.to_i64(),0,max_y).to_u64()
-            let srow = src_offset+cy*src_stride
-            let drow = dst_at+y*dst_stride
-            if inside_x {
-                let off = srow+(sx-2).to_u64()
-                for x in 0u64..bw {
-                    let s = 64i32+src[off+x].to_i32()*t0+src[off+x+1].to_i32()*t1+src[off+x+2].to_i32()*t2+
-                        src[off+x+3].to_i32()*t3+src[off+x+4].to_i32()*t4+src[off+x+5].to_i32()*t5
-                    dst[drow+x] = vp_clamp_u8(s>>7)
-                }
-            } else {
-                for x in 0u64..bw {
-                    let cx = sx+x.to_i64()
-                    let s = 64i32
-                    for k in 0u64..6 { s += src[srow+std.num.clamp(cx+k.to_i64()-2,0,max_x).to_u64()].to_i32()*tx[k] }
-                    dst[drow+x] = vp_clamp_u8(s>>7)
-                }
-            }
-        }
-        return
-    }
-    let tmp = [0u8;336]
-    let rows = bh+5
-    let top_y = sy-2
-    let inside_y = top_y >= 0 && top_y+rows.to_i64() <= src_h
-    if fx == 0 {
-        for y in 0u64..rows {
-            let cy = if inside_y { (top_y+y.to_i64()).to_u64() } else { std.num.clamp(top_y+y.to_i64(),0,max_y).to_u64() }
-            let srow = src_offset+cy*src_stride
-            let trow = y*bw
-            if inside_x {
-                let off = srow+sx.to_u64()
-                for x in 0u64..bw { tmp[trow+x] = src[off+x] }
-            } else {
-                for x in 0u64..bw { tmp[trow+x] = src[srow+std.num.clamp(sx+x.to_i64(),0,max_x).to_u64()] }
-            }
-        }
-    } else {
-        let t0 = tx[0]; let t1 = tx[1]; let t2 = tx[2]; let t3 = tx[3]; let t4 = tx[4]; let t5 = tx[5]
-        for y in 0u64..rows {
-            let cy = if inside_y { (top_y+y.to_i64()).to_u64() } else { std.num.clamp(top_y+y.to_i64(),0,max_y).to_u64() }
-            let srow = src_offset+cy*src_stride
-            let trow = y*bw
-            if inside_x {
-                let off = srow+(sx-2).to_u64()
-                for x in 0u64..bw {
-                    let s = 64i32+src[off+x].to_i32()*t0+src[off+x+1].to_i32()*t1+src[off+x+2].to_i32()*t2+
-                        src[off+x+3].to_i32()*t3+src[off+x+4].to_i32()*t4+src[off+x+5].to_i32()*t5
-                    tmp[trow+x] = vp_clamp_u8(s>>7)
-                }
-            } else {
-                for x in 0u64..bw {
-                    let cx = sx+x.to_i64()
-                    let s = 64i32
-                    for k in 0u64..6 { s += src[srow+std.num.clamp(cx+k.to_i64()-2,0,max_x).to_u64()].to_i32()*tx[k] }
-                    tmp[trow+x] = vp_clamp_u8(s>>7)
-                }
-            }
-        }
-    }
-    let v0 = ty[0]; let v1 = ty[1]; let v2 = ty[2]; let v3 = ty[3]; let v4 = ty[4]; let v5 = ty[5]
-    for y in 0u64..bh {
-        let r0 = y*bw
-        let r1 = r0+bw
-        let r2 = r1+bw
-        let r3 = r2+bw
-        let r4 = r3+bw
-        let r5 = r4+bw
-        let drow = dst_at+y*dst_stride
-        for x in 0u64..bw {
-            let s = 64i32+tmp[r0+x].to_i32()*v0+tmp[r1+x].to_i32()*v1+tmp[r2+x].to_i32()*v2+
-                tmp[r3+x].to_i32()*v3+tmp[r4+x].to_i32()*v4+tmp[r5+x].to_i32()*v5
-            dst[drow+x] = vp_clamp_u8(s>>7)
-        }
-    }
+    vp_mc_block_slow(mut dst,dst_at,dst_stride,src,src_offset,src_stride,src_h,sx,sy,fx,fy,bw,bh,false)
 }
 
 @inline

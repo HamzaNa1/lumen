@@ -785,10 +785,11 @@ priv fn add_inverse4_sparse_wide_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, li
 priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], flat: bool, dc: bool, mut dst: [u8], start: u64, stride: u64) {
     if stride > 65536 || start+3*stride+4 > dst.len() { return }
     let qpu = std.num.clamp(qp,0,51).to_u64()
+    let qbase = (qpu&63)<<4
     if !dc && coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
-        let dq = if flat { c*Q4_FLAT[qpu][0].to_i64() }
-            else { (((c*Q4_FLAT[qpu][0].to_i64()*list[0].to_i64()))+8)>>4 }
+        let dq = if flat { c*Q4_FLAT[qbase].to_i64() }
+            else { (((c*Q4_FLAT[qbase].to_i64()*list[0].to_i64()))+8)>>4 }
         let v = (dq+32)>>6
         if v == 0 { return }
         let vv = std.simd.i16x8.splat(v.to_i16())
@@ -811,7 +812,7 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
             let ii = i&15
             let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
-            let dq = if dc && ii == 0 { v } else { v*Q4_FLAT[qpu][ii].to_i64() }
+            let dq = if dc && ii == 0 { v } else { v*Q4_FLAT[(qbase|ii)&1023].to_i64() }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -822,7 +823,7 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
             let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
             let dq = if dc && ii == 0 { v }
-                else { ((v*Q4_FLAT[qpu][ii].to_i64()*list[ii].to_i64())+8)>>4 }
+                else { ((v*Q4_FLAT[(qbase|ii)&1023].to_i64()*list[ii].to_i64())+8)>>4 }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -887,10 +888,11 @@ priv fn add_inverse8_sparse_wide_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], mut
 priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bool, mut dst: [u8], start: u64, stride: u64) {
     if stride > 65536 || start+7*stride+8 > dst.len() { return }
     let qpu = std.num.clamp(qp,0,51).to_u64()
+    let qbase = (qpu&63)<<6
     if coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
         let dq = if flat {
-            if qpu >= 12 { c*Q8_FLAT[qpu][0].to_i64() } else { (c*Q8_FLAT[qpu][0].to_i64()+2)>>2 }
+            if qpu >= 12 { c*Q8_FLAT[qbase].to_i64() } else { (c*Q8_FLAT[qbase].to_i64()+2)>>2 }
         } else {
             let k = (qp%6).to_u64()
             (((c*Q8_SCAN[k][0].to_i64()*list[0].to_i64())<<(qp/6))+32)>>6
@@ -914,7 +916,7 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
                 let ii = i&63
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = c*Q8_FLAT[qpu][ii].to_i64()
+                let dq = c*Q8_FLAT[(qbase|ii)&4095].to_i64()
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
@@ -924,7 +926,7 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
                 let ii = i&63
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = (c*Q8_FLAT[qpu][ii].to_i64()+2)>>2
+                let dq = (c*Q8_FLAT[(qbase|ii)&4095].to_i64()+2)>>2
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
@@ -1854,6 +1856,37 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
             }
         }
     }
+    if y == 0 && height == rows {
+        let failed = false
+        let above = Vec.filled(stride,0u8)
+        let pitch = (w+31)>>5
+        for r in 0u64..rows {
+            let base = r*n*stride
+            for j in 0u64..pitch {
+                let lo = j*32
+                let bits = avc_active(active.intra,r*w+lo,std.num.min(32u64,w-lo))
+                if bits == 0 { continue }
+                if (try avc_intra_row_u8(mut band,meta,coeffs,plane,n,stride,r*w,base,lo,bits,p,above)) is .Err(_) {
+                    failed = true
+                }
+            }
+            if r+1 < rows {
+                copy_u8(mut above,0,band,base+(n-1)*stride,stride)
+            }
+            for j in 0u64..pitch {
+                let lo = j*32
+                let bits = avc_active(active.filter,r*w+lo,std.num.min(32u64,w-lo))
+                while bits != 0 {
+                    let x = lo+bits.trailing_zeros()
+                    bits &= bits-1
+                    let addr = r*w+x
+                    avc_filter_mb_in_chunk_u8(mut band,base,addr,x,strengths[jobs[addr].edge.to_u64()],meta,p,plane,n,n,stride)
+                }
+            }
+        }
+        let _ = complete.send(AvcBandU8 { n,y:0,offset:at,pixels:[],failed })
+        return
+    }
     let top = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride*4,0u8) }
     let first = if y == 0 { Vec.with_capacity<u8>(0) } else { Vec.filled(stride,0u8) }
     let below = y+height
@@ -1960,19 +1993,21 @@ priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [A
     let complete = std.sync.Channel.new<AvcBandU8>(count+2)
     std.tasks.par_for_chunks_mut<u8>(mut pic.bytes,step,|i, mut band| {
         let from = i*step
-        let last = from+band.len()
-        while last > from {
-            let plane = if last <= y { 0u64 } else if last <= y+y/4 { 1u64 } else { 2u64 }
+        let limit = from+band.len()
+        let cur = from
+        while cur < limit {
+            let plane = if cur < y { 0u64 } else if cur < y+y/4 { 1u64 } else { 2u64 }
             let start = if plane == 0 { 0u64 } else { y+(plane-1)*(y/4) }
+            let plane_end = if plane == 0 { y } else { start+y/4 }
+            let next = std.num.min(plane_end,limit)
             let n = if plane == 0 { 16u64 } else { 8u64 }
-            let first = std.num.max(start,from)
-            let row = (first-start)/(n*n*w)
+            let row = (cur-start)/(n*n*w)
             if plane == 0 {
-                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
+                avc_wave_u8(mut band[cur-from..next-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,cur,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             } else {
-                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
+                avc_wave_u8(mut band[cur-from..next-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,cur,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             }
-            last = first
+            cur = next
         }
     })
     let failed = false
