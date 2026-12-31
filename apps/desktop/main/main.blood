@@ -799,6 +799,10 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
             if open {
                 let viewport = scene.vp()
                 if !a.player.fullscreen && viewport.w >= 1024.0 && viewport.h >= 680.0 { normal = viewport }
+                let events = std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64)
+                if rt.conn.route_check != 0 && events.any(|e| e.kind == ui.engine.EV_FOCUS) {
+                    focus_routes(mut rt.conn,std.sys.Clock.now())
+                }
                 if a.playing() {
                     let moved = false
                     for i in 0..16u64 {
@@ -831,7 +835,6 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
                 pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes,free_rgb)
                 pump_sound(mut rt.player,mut rt.audio,sounds,timing)
-                let events = std.buf.slice<ui.engine.HostEvent>(ev, 0u64, 16u64)
                 if a.scrollbar.target is .Some(_) || a.scrollbar.most > 0.0 { let _ = app.sync_scrollbar(mut a, mut scene) }
                 feedback.tick(mut a, mut scene, win, events)
                 let kind = scene.step_host_with(a, mut win, app.draw)

@@ -49,12 +49,20 @@ priv fn connect_route(account: client.Account, origin: str, token: str, until: u
     })
 }
 
+priv const ROUTE_INTERVAL: u64 = 60000000000
+
 // A laptop can leave its LAN or come home while the public route is still healthy.
 priv fn schedule_routes(mut conn: ActiveConnection, now: u64) {
     conn.route_check = 0
     if conn.token.is_empty() || conn.offline || !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
     let url = wire.parse_origin(conn.origin) ?? { return }
-    if wire.host_scope(url.host) != "local" { conn.route_check = now+60000000000 }
+    if wire.host_scope(url.host) != "local" { conn.route_check = now+ROUTE_INTERVAL }
+}
+
+priv fn focus_routes(mut conn: ActiveConnection, now: u64) {
+    if conn.route_check > now && conn.route_check-now <= ROUTE_INTERVAL-5000000000 {
+        conn.route_check = now
+    }
 }
 
 priv fn on_link_routes(origins: [str], interfaces: [net.Interface]) -> Vec<str> {
@@ -143,8 +151,13 @@ test "a promoted LAN connection stays eligible for failover until going offline"
     let c = ActiveConnection { origin: "https://10.1.7.9:3211", token: "session",
         identity: r#"{"capabilities":{"serverRoutes":true}}"# }
     schedule_routes(mut c,1000)
-    assert c.route_check > 1000
+    let due = c.route_check
+    focus_routes(mut c,1000000000)
+    assert c.route_check == due
+    focus_routes(mut c,30000000000)
+    assert c.route_check == 30000000000 && c.route_check < due
     c.offline = true
-    schedule_routes(mut c,2000)
+    schedule_routes(mut c,40000000000)
+    focus_routes(mut c,50000000000)
     assert c.route_check == 0
 }
