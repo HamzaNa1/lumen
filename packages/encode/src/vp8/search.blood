@@ -54,6 +54,7 @@ priv fn vp_bilerp_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>, y: sim
     i16x16_max(diff,zero-diff)
 }
 
+@overflow(wrap)
 priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], original: [i16], fx: u64, fy: u64, limit: u64 = std.u64.MAX) -> u64 {
     if stride > 65536 || at+16*stride+17 > src.len() || original_u8.len() < 256 || original.len() < 256 { return limit }
     let sb = src[at..at+16*stride+17]
@@ -133,6 +134,7 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
     sad_reduce16(sum)
 }
 
+@overflow(wrap)
 priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
     id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
     if mv.x.abs() > 256 || mv.y.abs() > 256 { return }
@@ -166,6 +168,7 @@ priv fn vp_whole(mv: player.VpMotion) -> player.VpMotion {
     player.VpMotion { x:(mv.x+4)&(-8i32),y:(mv.y+4)&(-8i32) }
 }
 
+@overflow(wrap)
 priv fn vp_match(original_u8: [u8], original: [i16], last: [u8], golden: [u8], pos: player.VpPos, lambda: u64,
     seed: player.VpMotion, nearby: [player.VpMotion;3]) -> VpMatch {
     let best = VpMatch {}

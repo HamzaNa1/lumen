@@ -116,7 +116,13 @@ priv fn row_psad16_u8(x: simd<u8,16>, y: simd<u8,16>) -> u64 {
     let z = std.simd.i16x16.splat(0)
     let d = std.simd.i16x16.widen_u8(x)-std.simd.i16x16.widen_u8(y)
     let ad = std.simd.i16x16.select(d < z,z-d,d)
-    (std.simd.i16x16.reduce_add(ad).to_i64()&65535).to_u64()
+    let a = std.simd.i16x16.to_array(ad)
+    let v32 = std.simd.i32x16.from_array([
+        a[0].to_i32(),a[1].to_i32(),a[2].to_i32(),a[3].to_i32(),
+        a[4].to_i32(),a[5].to_i32(),a[6].to_i32(),a[7].to_i32(),
+        a[8].to_i32(),a[9].to_i32(),a[10].to_i32(),a[11].to_i32(),
+        a[12].to_i32(),a[13].to_i32(),a[14].to_i32(),a[15].to_i32()])
+    std.simd.i32x16.reduce_add(v32).to_u64()
 }
 
 @inline(always)
@@ -138,6 +144,7 @@ priv fn sad_reduce16(sum: simd<i16,16>) -> u64 {
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64, limit: u64 = std.u64.MAX) -> u64 {
     if height == 0 || height > 16 || pitch > 65536 || stride > 65536 ||
         (height-1)*pitch+16 > a.len() || start+(height-1)*stride+16 > b.len() { return limit }
@@ -163,6 +170,7 @@ priv fn sad16_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: 
 
 // 8-row decimated 16x16 SAD (even rows, scaled 2x) for coarse integer-pel motion search.
 @inline(always)
+@overflow(wrap)
 priv fn sad16_u8_coarse(a: [u8], b: [u8], start: u64, stride: u64, limit: u64 = std.u64.MAX) -> u64 {
     if stride > 65536 || a.len() < 256 || start+14*stride+16 > b.len() { return limit }
     let sa = a[..256]
@@ -185,6 +193,7 @@ priv fn widen8_u8_enc(src: [u8], at: u64) -> simd<i16,8> {
 }
 
 @inline
+@overflow(wrap)
 priv fn sad8_u8(a: [u8], pitch: u64, b: [u8], start: u64, stride: u64, height: u64) -> u64 {
     if height > 0 && height <= 16 && pitch <= 65536 && stride <= 65536 &&
         (height-1)*pitch+16 <= a.len() && start+(height-1)*stride+16 <= b.len() {
@@ -618,6 +627,7 @@ priv fn compensate(ref: Reference, x: u64, y: u64, mb: Coded, mut prediction: [i
     compensate_plane(ref,x,y,mb,0,3,mut prediction)
 }
 
+@overflow(wrap)
 priv fn averaged_sad_u8(src: [u8], a: [u8], at: u64, pitch: u64, b: [u8], start: u64, stride: u64, w: u64, h: u64, limit: u64) -> u64 {
     if h == 0 || h > 16 || pitch > 65536 || stride > 65536 ||
         (h-1)*16+w > src.len() || at+(h-1)*pitch+w > a.len() || start+(h-1)*stride+w > b.len() { return limit }

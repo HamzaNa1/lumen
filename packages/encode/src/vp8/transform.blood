@@ -108,37 +108,53 @@ priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_o
         std.simd.i16x8.max(std.simd.i16x8.max(rows[2],zero-rows[2]),std.simd.i16x8.max(rows[3],zero-rows[3]))))
     let thr = std.simd.i16x8.splat((step.zero_ac-1).to_i16())
     let has_ac = std.simd.boolx8.bitmask(peak > thr) != 0
-    let q_rows = [zero;4]
-    if has_ac {
-        let f = step.reciprocal.to_i16()
-        let bias = std.simd.i16x8.splat((step.ac*3/8).to_i16())
-        let scale16 = std.simd.i16x8.splat(step.ac.to_i16())
-        let scale_minus1 = std.simd.i16x8.splat((step.ac-1).to_i16())
-        let fvec_lo = std.simd.i16x8.from_array([f,0,f,0,f,0,f,0])
-        let fvec_hi = std.simd.i16x8.from_array([0,f,0,f,0,f,0,f])
-        let sh16 = std.simd.i32x4.splat(16)
-        let sign_bit = std.simd.i16x8.splat(15)
-        let src_rows = [ac0,rows[1],rows[2],rows[3]]
-        for i in 0u64..4 {
-            let v = src_rows[i]
-            let sign = v>>sign_bit
-            let abs = std.simd.i16x8.max(v,zero-v)
-            let num = abs+bias
-            let lo = std.simd.i32x4.to_array(std.simd.i16x8.madd(num,fvec_lo)>>sh16)
-            let hi = std.simd.i32x4.to_array(std.simd.i16x8.madd(num,fvec_hi)>>sh16)
-            let low = std.simd.i16x8.from_array([
-                lo[0].to_i16(),hi[0].to_i16(),lo[1].to_i16(),hi[1].to_i16(),
-                lo[2].to_i16(),hi[2].to_i16(),lo[3].to_i16(),hi[3].to_i16()])
-            let adjust = (scale_minus1-(num-low*scale16))>>sign_bit
-            let mag = (low-adjust)&((thr-abs)>>sign_bit)
-            q_rows[i] = (mag^sign)-sign
+    let nblocks = if two_blocks { 2u64 } else { 1u64 }
+    if !has_ac {
+        for b in 0u64..nblocks {
+            let dc = if b == 0 { dc0 } else { dc1 }
+            let level = 0i32
+            let size = if dc < 0 { -dc } else { dc }
+            if !separate && size >= step.zero_dc {
+                level = std.num.min(2047i32,(size+step.dc/2)/step.dc)
+                if dc < 0 { level = -level }
+            }
+            let last = set(level != 0).to_u8()
+            let blk = block+b
+            tokens.values[blk][0] = level.to_i16()
+            coeffs[b][0] = level*step.dc
+            tokens.end[blk] = last
+            if last != 0 { tokens.mask |= 1u32<<blk.to_u32() }
         }
+        return
+    }
+    let q_rows = [zero;4]
+    let f = step.reciprocal.to_i16()
+    let bias = std.simd.i16x8.splat((step.ac*3/8).to_i16())
+    let scale16 = std.simd.i16x8.splat(step.ac.to_i16())
+    let scale_minus1 = std.simd.i16x8.splat((step.ac-1).to_i16())
+    let fvec_lo = std.simd.i16x8.from_array([f,0,f,0,f,0,f,0])
+    let fvec_hi = std.simd.i16x8.from_array([0,f,0,f,0,f,0,f])
+    let sh16 = std.simd.i32x4.splat(16)
+    let sign_bit = std.simd.i16x8.splat(15)
+    let src_rows = [ac0,rows[1],rows[2],rows[3]]
+    for i in 0u64..4 {
+        let v = src_rows[i]
+        let sign = v>>sign_bit
+        let abs = std.simd.i16x8.max(v,zero-v)
+        let num = abs+bias
+        let lo = std.simd.i32x4.to_array(std.simd.i16x8.madd(num,fvec_lo)>>sh16)
+        let hi = std.simd.i32x4.to_array(std.simd.i16x8.madd(num,fvec_hi)>>sh16)
+        let low = std.simd.i16x8.from_array([
+            lo[0].to_i16(),hi[0].to_i16(),lo[1].to_i16(),hi[1].to_i16(),
+            lo[2].to_i16(),hi[2].to_i16(),lo[3].to_i16(),hi[3].to_i16()])
+        let adjust = (scale_minus1-(num-low*scale16))>>sign_bit
+        let mag = (low-adjust)&((thr-abs)>>sign_bit)
+        q_rows[i] = (mag^sign)-sign
     }
     let qa0 = std.simd.i16x8.to_array(q_rows[0])
     let qa1 = std.simd.i16x8.to_array(q_rows[1])
     let qa2 = std.simd.i16x8.to_array(q_rows[2])
     let qa3 = std.simd.i16x8.to_array(q_rows[3])
-    let nblocks = if two_blocks { 2u64 } else { 1u64 }
     for b in 0u64..nblocks {
         let dc = if b == 0 { dc0 } else { dc1 }
         let level = 0i32

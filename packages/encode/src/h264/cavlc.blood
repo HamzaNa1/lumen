@@ -151,11 +151,13 @@ priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16;16], count: u64, nc: u64,
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn vlc_context(mb: Coded, left: Coded, top: Coded, i: u64) -> u64 {
     let (a,t,has_a,has_t) = neighbors(mb,left,top,i)
     if has_a && has_t { ((a+t+1)>>1).to_u64() } else if has_a { a.to_u64() } else if has_t { t.to_u64() } else { 0u64 }
 }
 
+@overflow(wrap)
 priv fn vlc_residual(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded, r: Residual) {
     let codes = c.codes.view_of()
     let reg = WriterReg { word:b.word,used:b.used }
