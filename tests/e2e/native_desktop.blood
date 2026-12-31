@@ -464,8 +464,8 @@ priv fn buffered_video(mut app: pw.NativeApp, seconds: f64, paused: bool) needs 
 
 priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
     let token = register(mut d, lab)?
-    // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
-    let movies = quality_movie(mut d, lab, token, true, 10)?
+    // Include a full minute after resume without raising the frame rate of repeated conversions.
+    let movies = quality_movie(mut d, lab, token, true, 10, 80)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let movie_id = id_of(items[0])?
     watch(mut d, lab, token, movie_id, 12, false)?
@@ -496,7 +496,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(memory.for_title(movie_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
     let at = client.real(original, "positionSeconds")
     check(at >= 11.9, "Did not resume at the saved position: $at")?
-    buffered_video(mut app,16.0,true)?
+    buffered_video(mut app,60.0,true)?
     check(!requests_since(snapshot(edge)?,MEDIA_PREFIX).is_empty(),"Playback bypassed the test proxy.")?
     hold(edge,MEDIA_PREFIX)?
     app.action("player-play-pause","")?
@@ -505,6 +505,10 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         pending(until,"cached playback to cross a cluster boundary without new media responses")?
     }
     app.action("player-play-pause","")?
+    let near_end = at+55.0
+    let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$near_end}")?
+    let cached = native_video(mut app,"original")?
+    check((client.real(cached,"positionSeconds")-near_end).abs() < 0.25,"A seek inside the buffered minute needed the stalled network.")?
     set_rules(edge,[])?
     let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$at}")?
     let _ = native_video(mut app,"original")?

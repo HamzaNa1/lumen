@@ -243,7 +243,7 @@ pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     let fetched = if pl.transfer != 0 && pl.sent == pl.generation && pl.last_error.is_empty() {
         std.hot.try_with_box<f64,f64>(pl.transfer,|end| end) ?? 0.0
     } else { 0.0 }
-    let end = std.num.max(pl.decoded_end,std.num.min(pl.duration,fetched))
+    let end = std.num.min(pl.position+BUFFER_SECONDS,std.num.max(pl.decoded_end,std.num.min(pl.duration,fetched)))
     if end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end }) }
     """
     {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},

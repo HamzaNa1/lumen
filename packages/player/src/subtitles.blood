@@ -26,6 +26,9 @@ priv fn subtitle_start(t: Track, seconds: f64) -> u64 {
     // A PGS display can be split across several blocks with the same timestamp.
     let index = t.frame_at(seconds-10.0)
     while index > 0 && t.samples[index-1].pts == t.samples[index].pts { index -= 1 }
+    if !bitmap_codec(t.codec) {
+        while index < t.samples.len() && t.samples[index].pts+t.samples[index].duration <= seconds { index += 1 }
+    }
     index
 }
 

@@ -15,7 +15,7 @@ priv fn missing_at(s: Sample, end: f64) -> ReadAhead {
 priv struct ReadCursor {
     packet: [u64;3]
     picture: u64
-    remaining: u64 = 8192
+    remaining: u64 = 32768
 }
 
 // Visit all selected tracks in presentation order. A B-frame also needs
@@ -89,4 +89,18 @@ pub fn Playback.read_ahead(mut p: Playback, seconds: f64, cached: (u64,u64) -> b
             if steps >= 8192 { return ahead }
         }
     }
+}
+
+test "a minute of high frame rate video and short audio packets fits the planning budget" {
+    let movie = Movie.new(10200)
+    for (kind,rate) in [(Kind.Video,120u64),(Kind.Audio,50u64)] {
+        let t = Track { kind, id: rate, codec: "" }
+        for i in 0u64..60*rate {
+            t.samples.push(Sample { offset: i, size: 1, pts: i.to_f64()/rate.to_f64(), duration: 1.0/rate.to_f64(), key: true })
+        }
+        movie.tracks.push(move t)
+    }
+    let p = Playback { movie: move movie, video: 0, audio: 1, duration: 60.0 }
+    let ahead = p.read_ahead(60.0,|_,_| true,|_,_| [])?
+    assert ahead.end == 60.0
 }

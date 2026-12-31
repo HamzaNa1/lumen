@@ -5,7 +5,7 @@ priv const QUALITY_CHOICE:str = ".media-player-quality-row"
 priv const ORIGINAL_QUALITY:str = "internal:role=menuitemradio[name=/^Original/]"
 priv const ADAPTIVE_DURATION:u64 = 40
 
-priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u64 = 24) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u64 = 24, duration:u64 = ADAPTIVE_DURATION) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let movies = new_library(lab,"movies")?
     let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=$fps","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
     if original {
@@ -16,7 +16,7 @@ priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u6
         for v in ["-c:v","mpeg4","-q:v","4"] { args.push(v.clone()) }
     }
     if original && lab.config.project == "webkit" { for v in ["-c:s","mov_text"] { args.push(v.clone()) } }
-    for v in ["-t","$ADAPTIVE_DURATION","-c:a","aac"] { args.push(v.clone()) }
+    for v in ["-t","$duration","-c:a","aac"] { args.push(v.clone()) }
     let extension = if original && lab.config.project == "webkit" { "mp4" } else { "mkv" }
     ffmpeg(args,std.path.join(movies.path,"Film.$extension"))?
     create_library(mut d,lab,token,movies,"movies")?
