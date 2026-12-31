@@ -31,11 +31,22 @@ priv fn cavlc_tables() -> Cavlc {
 priv struct WriterReg {
     word: u64
     used: u64
+    pos: u64 = 0
 }
 
 @cold
 @overflow(wrap)
-priv fn reg_flush_bytes(mut data: std.bytes.Bytes, mut r: WriterReg) {
+priv fn reg_flush_buf(mut data: std.bytes.Bytes, buf: [u8], mut r: WriterReg) {
+    if r.pos != 0 {
+        data.push_bytes(buf[..r.pos])
+        r.pos = 0
+    }
+}
+
+@cold
+@overflow(wrap)
+priv fn reg_flush_bytes(mut data: std.bytes.Bytes, buf: [u8], mut r: WriterReg) {
+    reg_flush_buf(mut data,buf,mut r)
     while r.used >= 8 {
         r.used -= 8
         data.push_byte(((r.word>>r.used)&255).to_u8())
@@ -44,63 +55,71 @@ priv fn reg_flush_bytes(mut data: std.bytes.Bytes, mut r: WriterReg) {
 
 @inline(always)
 @overflow(wrap)
-priv fn reg_put(mut data: std.bytes.Bytes, mut r: WriterReg, count: u64, value: u64) {
-    if r.used+count >= 64 { reg_flush_bytes(mut data,mut r) }
+priv fn reg_emit_u32(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, word: u32) {
+    if r.pos+4 > buf.len() { reg_flush_buf(mut data,buf,mut r) }
+    std.bytes.store_u32_be_slice(mut buf,r.pos,word)
+    r.pos += 4
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn reg_put(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, count: u64, value: u64) {
+    if r.used+count >= 64 { reg_flush_bytes(mut data,buf,mut r) }
     r.word = (r.word<<count) | (value&((1u64<<count)-1))
     r.used += count
     if r.used >= 32 {
         r.used -= 32
-        data.push_u32_be(((r.word>>r.used)&0xffffffff).to_u32())
+        reg_emit_u32(mut data,mut buf,mut r,((r.word>>r.used)&0xffffffff).to_u32())
     }
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn reg_put_fast(mut data: std.bytes.Bytes, mut r: WriterReg, count: u64, value: u64) {
+priv fn reg_put_fast(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, count: u64, value: u64) {
     r.word = (r.word<<count) | value
     r.used += count
     if r.used >= 32 {
         r.used -= 32
-        data.push_u32_be((r.word>>r.used).to_u32())
+        reg_emit_u32(mut data,mut buf,mut r,(r.word>>r.used).to_u32())
     }
 }
 
 @cold
 @overflow(wrap)
-priv fn reg_level_escape(mut data: std.bytes.Bytes, mut r: WriterReg, code: u64, suffix: u64) {
+priv fn reg_level_escape(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, code: u64, suffix: u64) {
     if suffix == 0 && code < 30 {
-        reg_put_fast(mut data,mut r,19,16+code-14)
+        reg_put_fast(mut data,mut buf,mut r,19,16+code-14)
         return
     }
     let rem = code-(if suffix == 0 { 30u64 } else { 15u64<<suffix })
     let prefix = 15u64
     while rem >= 1u64<<(prefix-3) { rem -= 1u64<<(prefix-3); prefix += 1 }
-    reg_put(mut data,mut r,2*prefix-2,(1u64<<(prefix-3))|rem)
+    reg_put(mut data,mut buf,mut r,2*prefix-2,(1u64<<(prefix-3))|rem)
 }
 
 @inline(always)
 @overflow(wrap)
-priv fn reg_level_code(mut data: std.bytes.Bytes, mut r: WriterReg, v: i16, suffix: u64, first: bool) {
+priv fn reg_level_code(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, v: i16, suffix: u64, first: bool) {
     let mag = v.to_i64().unsigned_abs()
     let code = (mag-1)*2+if v < 0 { 1u64 } else { 0u64 }
     if first { code -= 2 }
     let prefix = code>>suffix
     if prefix < 14 || (suffix > 0 && prefix == 14) {
-        reg_put_fast(mut data,mut r,prefix+1+suffix,(1u64<<suffix)|(code&((1u64<<suffix)-1)))
+        reg_put_fast(mut data,mut buf,mut r,prefix+1+suffix,(1u64<<suffix)|(code&((1u64<<suffix)-1)))
     } else {
-        reg_level_escape(mut data,mut r,code,suffix)
+        reg_level_escape(mut data,mut buf,mut r,code,suffix)
     }
 }
 
 @overflow(wrap)
-priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [CavlcCode], coeff: [i16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
+priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, codes: [CavlcCode], coeff: [i16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
     let fixed = !chroma_dc && nc >= 8
     let table = if chroma_dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
     if count == 0 {
-        if fixed { reg_put_fast(mut data,mut r,6,3) }
+        if fixed { reg_put_fast(mut data,mut buf,mut r,6,3) }
         else {
             let code = codes[player.TOKEN[table]]
-            reg_put_fast(mut data,mut r,code.len.to_u64(),code.bits.to_u64())
+            reg_put_fast(mut data,mut buf,mut r,code.len.to_u64(),code.bits.to_u64())
         }
         return
     }
@@ -118,14 +137,14 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [Cavlc
     }
     let token = 4*count+trailer
     let code = if fixed { CavlcCode { len:6,bits:(token-4).to_u16() } } else { codes[player.TOKEN[table]+token] }
-    reg_put_fast(mut data,mut r,code.len.to_u64()+trailer,(code.bits.to_u64()<<trailer)|signs)
+    reg_put_fast(mut data,mut buf,mut r,code.len.to_u64()+trailer,(code.bits.to_u64()<<trailer)|signs)
     let suffix = if count > 10 && trailer < 3 { 1u64 } else { 0u64 }
     let adjust = trailer < 3
     while positions != 0 {
         let i = 63-positions.leading_zeros()
         let v = coeff[first+i]
         positions ^= 1u64<<i
-        reg_level_code(mut data,mut r,v,suffix,adjust)
+        reg_level_code(mut data,mut buf,mut r,v,suffix,adjust)
         adjust = false
         if suffix == 0 { suffix = 1 }
         if suffix < 6 && v.to_i64().unsigned_abs() > 3u64<<(suffix-1) { suffix += 1 }
@@ -149,14 +168,16 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut r: WriterReg, codes: [Cavlc
             zeros -= run
             prev = i
         }
-        reg_put_fast(mut data,mut r,run_len,run_bits)
+        reg_put_fast(mut data,mut buf,mut r,run_len,run_bits)
     }
 }
 
 priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16;16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
+    let buf = [0u8;128]
     let reg = WriterReg { word:b.word,used:b.used }
-    if reg.used >= 32 { reg_flush_bytes(mut b.data,mut reg) }
-    vlc_block_reg(mut b.data,mut reg,c.codes.view_of(),coeff[..],count,nc,first,chroma_dc)
+    if reg.used >= 32 { reg_flush_bytes(mut b.data,buf,mut reg) }
+    vlc_block_reg(mut b.data,mut buf,mut reg,c.codes.view_of(),coeff[..],count,nc,first,chroma_dc)
+    if reg.pos != 0 { b.data.push_bytes(buf[..reg.pos]) }
     b.word = reg.word
     b.used = reg.used
 }
@@ -171,26 +192,27 @@ priv fn vlc_context(mb: Coded, left: Coded, top: Coded, i: u64) -> u64 {
 @overflow(wrap)
 priv fn vlc_residual(mut b: Writer, c: Cavlc, mb: Coded, left: Coded, top: Coded, r: Residual) {
     let codes = c.codes.view_of()
-    b.data.reserve(192)
+    let buf = [0u8;512]
     let reg = WriterReg { word:b.word,used:b.used }
-    if reg.used >= 32 { reg_flush_bytes(mut b.data,mut reg) }
+    if reg.used >= 32 { reg_flush_bytes(mut b.data,buf,mut reg) }
     let first = if mb.kind == INTRA16 { 1u64 } else { 0u64 }
-    if first != 0 { vlc_block_reg(mut b.data,mut reg,codes,r.dc[0][..],mb.dc[0].to_u64(),vlc_context(mb,left,top,0)) }
+    if first != 0 { vlc_block_reg(mut b.data,mut buf,mut reg,codes,r.dc[0][..],mb.dc[0].to_u64(),vlc_context(mb,left,top,0)) }
     for g in 0u64..4 {
         if (mb.pattern>>g.to_u8())&1 == 0 { continue }
         for j in g*4..g*4+4 {
             let i = player.BLOCK_ORDER[j].to_u64()
-            vlc_block_reg(mut b.data,mut reg,codes,r.ac[i][..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),first)
+            vlc_block_reg(mut b.data,mut buf,mut reg,codes,r.ac[i][..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),first)
         }
     }
     if mb.pattern >= 16 {
-        for k in 1u64..3 { vlc_block_reg(mut b.data,mut reg,codes,r.dc[k][..],mb.dc[k].to_u64(),0,0,true) }
+        for k in 1u64..3 { vlc_block_reg(mut b.data,mut buf,mut reg,codes,r.dc[k][..],mb.dc[k].to_u64(),0,0,true) }
     }
     if mb.pattern >= 32 {
         for i in 16u64..24 {
-            vlc_block_reg(mut b.data,mut reg,codes,r.ac[i][..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),1)
+            vlc_block_reg(mut b.data,mut buf,mut reg,codes,r.ac[i][..],mb.counts[i].to_u64(),vlc_context(mb,left,top,i),1)
         }
     }
+    if reg.pos != 0 { b.data.push_bytes(buf[..reg.pos]) }
     b.word = reg.word
     b.used = reg.used
 }
