@@ -241,18 +241,39 @@ priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step:
 @overflow(wrap)
 priv fn vp_store_pair(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
     c0: [i32], c1: [i32], l0: u8, l1: u8) {
+    let zero = std.simd.i16x8.splat(0)
+    let hi = std.simd.i16x8.splat(255)
+    if l0 <= 1 && l1 <= 1 {
+        let d0 = ((c0[0]+4)>>3).to_i16()
+        let d1 = ((c1[0]+4)>>3).to_i16()
+        let rv = std.simd.i16x8.from_array([d0,d0,d0,d0,d1,d1,d1,d1])
+        for y in 0u64..4 {
+            let pv = std.simd.i16x8.load_slice(pred,offset+y*pitch)
+            let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rv)))
+            let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+                c[0].to_u8(),c[1].to_u8(),c[2].to_u8(),c[3].to_u8(),
+                c[4].to_u8(),c[5].to_u8(),c[6].to_u8(),c[7].to_u8(),
+                0,0,0,0,0,0,0,0]))
+            std.bytes.store_u64_le_slice(mut recon,at+y*stride,std.bytes.load_u64_le(p,0))
+        }
+        return
+    }
     let r0 = [0i16;16]
     let r1 = [0i16;16]
     if l0 > 1 { player.vp_idct4_into(c0,mut r0,0) } else { r0 = [((c0[0]+4)>>3).to_i16();16] }
     if l1 > 1 { player.vp_idct4_into(c1,mut r1,0) } else { r1 = [((c1[0]+4)>>3).to_i16();16] }
-    let zero = std.simd.i16x8.splat(0)
-    let hi = std.simd.i16x8.splat(255)
+    let a01 = std.simd.i16x8.load_slice(r0,0)
+    let b01 = std.simd.i16x8.load_slice(r1,0)
+    let a23 = std.simd.i16x8.load_slice(r0,8)
+    let b23 = std.simd.i16x8.load_slice(r1,8)
+    let rows = [
+        player.combine_lo64_i16(a01,b01),
+        player.combine_hi64_i16(a01,b01),
+        player.combine_lo64_i16(a23,b23),
+        player.combine_hi64_i16(a23,b23)]
     for y in 0u64..4 {
         let pv = std.simd.i16x8.load_slice(pred,offset+y*pitch)
-        let rv = std.simd.i16x8.from_array([
-            r0[y*4],r0[y*4+1],r0[y*4+2],r0[y*4+3],
-            r1[y*4],r1[y*4+1],r1[y*4+2],r1[y*4+3]])
-        let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rv)))
+        let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rows[y])))
         let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
             c[0].to_u8(),c[1].to_u8(),c[2].to_u8(),c[3].to_u8(),
             c[4].to_u8(),c[5].to_u8(),c[6].to_u8(),c[7].to_u8(),

@@ -113,14 +113,16 @@ priv fn reg_level_code(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterRe
 
 @overflow(wrap)
 priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg, codes: [CavlcCode], coeff: [i16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {
+    let reg = r
     let fixed = !chroma_dc && nc >= 8
     let table = if chroma_dc { 3u64 } else if nc < 2 { 0u64 } else if nc < 4 { 1u64 } else { 2u64 }
     if count == 0 {
-        if fixed { reg_put_fast(mut data,mut buf,mut r,6,3) }
+        if fixed { reg_put_fast(mut data,mut buf,mut reg,6,3) }
         else {
             let code = codes[player.TOKEN[table]]
-            reg_put_fast(mut data,mut buf,mut r,code.len.to_u64(),code.bits.to_u64())
+            reg_put_fast(mut data,mut buf,mut reg,code.len.to_u64(),code.bits.to_u64())
         }
+        r = reg
         return
     }
     let mask = std.simd.boolx16.bitmask(std.simd.i16x16.load_slice(coeff,0) != std.simd.i16x16.splat(0)).to_u64()>>first
@@ -137,14 +139,14 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg
     }
     let token = 4*count+trailer
     let code = if fixed { CavlcCode { len:6,bits:(token-4).to_u16() } } else { codes[player.TOKEN[table]+token] }
-    reg_put_fast(mut data,mut buf,mut r,code.len.to_u64()+trailer,(code.bits.to_u64()<<trailer)|signs)
+    reg_put_fast(mut data,mut buf,mut reg,code.len.to_u64()+trailer,(code.bits.to_u64()<<trailer)|signs)
     let suffix = if count > 10 && trailer < 3 { 1u64 } else { 0u64 }
     let adjust = trailer < 3
     while positions != 0 {
         let i = 63-positions.leading_zeros()
         let v = coeff[first+i]
         positions ^= 1u64<<i
-        reg_level_code(mut data,mut buf,mut r,v,suffix,adjust)
+        reg_level_code(mut data,mut buf,mut reg,v,suffix,adjust)
         adjust = false
         if suffix == 0 { suffix = 1 }
         if suffix < 6 && v.to_i64().unsigned_abs() > 3u64<<(suffix-1) { suffix += 1 }
@@ -168,8 +170,9 @@ priv fn vlc_block_reg(mut data: std.bytes.Bytes, mut buf: [u8], mut r: WriterReg
             zeros -= run
             prev = i
         }
-        reg_put_fast(mut data,mut buf,mut r,run_len,run_bits)
+        reg_put_fast(mut data,mut buf,mut reg,run_len,run_bits)
     }
+    r = reg
 }
 
 priv fn vlc_block(mut b: Writer, c: Cavlc, coeff: [i16;16], count: u64, nc: u64, first: u64 = 0, chroma_dc: bool = false) {

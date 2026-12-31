@@ -352,6 +352,11 @@ pub fn combine_lo64_i16(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
 }
 
 @inline(always)
+pub fn combine_hi64_i16(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
+    combine_hi64_i16x8(i16x8_to_i32x4(a),i16x8_to_i32x4(b))
+}
+
+@inline(always)
 pub fn combine_lo64_i32(a: simd<i32,4>, b: simd<i32,4>) -> simd<i32,4> {
     i16x8_to_i32x4(combine_lo64_i16x8(a,b))
 }

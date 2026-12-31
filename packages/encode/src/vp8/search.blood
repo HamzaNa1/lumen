@@ -164,7 +164,7 @@ priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], origi
 @overflow(wrap)
 priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
     id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
-    if mv.x.abs() > 256 || mv.y.abs() > 256 { return }
+    if mv.x < -256 || mv.x > 256 || mv.y < -256 || mv.y > 256 { return }
     let bits = if mv == (player.VpMotion {}) || mv == seed { 0u64 } else {
         motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
     }
@@ -194,7 +194,7 @@ priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: playe
 @overflow(wrap)
 priv fn vp_consider_coarse(original_u8: [u8], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
     id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
-    if mv.x.abs() > 256 || mv.y.abs() > 256 { return }
+    if mv.x < -256 || mv.x > 256 || mv.y < -256 || mv.y > 256 { return }
     let bits = if mv == (player.VpMotion {}) || mv == seed { 0u64 } else {
         motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
     }

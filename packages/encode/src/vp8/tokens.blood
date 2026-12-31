@@ -40,29 +40,33 @@ priv fn vp_category(mut bytes: Vec<u8>, mut r: VpReg, prob: [u8], mut stats: [Vp
 @inline
 @overflow(wrap)
 priv fn vp_coefficients(mut bytes: Vec<u8>, mut r: VpReg, kind: u64, ctx: u8, model: VpModel, mut counts: [VpBin], values: [i16], last: u8) {
+    if counts.len() < 1056 || values.len() < 16 { return }
+    let reg = r
     let first = set(kind == 0)
     let prev = ctx.to_u64()
     if last.to_u64() <= first {
         let base = ((kind*8+player.VP8_BAND[first])*3+prev)*11
-        vp_reg_observe(mut bytes,mut r,model.tokens[base],mut counts[base],false)
+        vp_reg_observe(mut bytes,mut reg,model.tokens[base],mut counts[base],false)
+        r = reg
         return
     }
     for i in first..16 {
         let base = ((kind*8+player.VP8_BAND[i])*3+prev)*11
         let p = model.tokens[base..]
         if i == first || prev != 0 {
-            vp_reg_observe(mut bytes,mut r,p[0],mut counts[base],i < last.to_u64())
+            vp_reg_observe(mut bytes,mut reg,p[0],mut counts[base],i < last.to_u64())
             if i >= last.to_u64() { break }
         }
         let v = values[i]
-        vp_reg_observe(mut bytes,mut r,p[1],mut counts[base+1],v != 0)
+        vp_reg_observe(mut bytes,mut reg,p[1],mut counts[base+1],v != 0)
         if v == 0 { prev = 0; continue }
         let mag = v.to_i64().unsigned_abs()
-        vp_reg_observe(mut bytes,mut r,p[2],mut counts[base+2],mag != 1)
-        if mag > 1 { vp_category(mut bytes,mut r,p,mut counts[base..],mag) }
-        vp_reg_bit(mut bytes,mut r,128,v < 0)
+        vp_reg_observe(mut bytes,mut reg,p[2],mut counts[base+2],mag != 1)
+        if mag > 1 { vp_category(mut bytes,mut reg,p,mut counts[base..],mag) }
+        vp_reg_bit(mut bytes,mut reg,128,v < 0)
         prev = if mag == 1 { 1 } else { 2 }
     }
+    r = reg
 }
 
 @overflow(wrap)
