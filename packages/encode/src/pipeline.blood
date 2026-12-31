@@ -83,7 +83,7 @@ priv fn pipeline_threads(height: u64, threads: u64, progressive: bool = false) -
         let enc = std.num.max(1u64,w-dec)
         return (dec,enc)
     }
-    let enc = if progressive { std.num.max(2u64,w/2) } else { std.num.clamp(w*3/8,2u64,4u64) }
+    let enc = if progressive { std.num.clamp(w*5/8,2u64,6u64) } else { std.num.clamp(w/2,2u64,5u64) }
     let dec = std.num.max(2u64,w-enc)
     (dec,enc)
 }

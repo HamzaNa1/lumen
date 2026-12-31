@@ -840,8 +840,8 @@ priv fn h264_pipe_lanes(e: H264) -> u64 {
     if e.workers < 2 || e.rows < 20 || e.cols < 8 { return 0 }
     let w = e.cols*16
     let h = e.rows*16
-    let mem_lanes = std.num.max(2u64,67108864u64/std.num.max(1u64,w*h*6))
-    std.num.min(e.workers,std.num.min(4u64,mem_lanes))
+    let mem_lanes = std.num.max(2u64,83886080u64/std.num.max(1u64,w*h*6))
+    std.num.min(e.workers,std.num.min(6u64,mem_lanes))
 }
 
 priv fn h264_pipe_worker(v: Video, headers: Headers, tables: Cavlc, cols: u64, rows: u64, crf: Option<i64>, avcc: bool,
