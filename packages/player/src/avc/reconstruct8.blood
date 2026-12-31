@@ -460,20 +460,38 @@ priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at:
         let right = std.simd.i16x8.splat(b.fx.to_i16())
         let four = std.simd.i16x8.splat(4)
         let three = std.simd.i16x8.splat(3)
+        if b.w == 8 && (b.h == 8 || b.h == 4) {
+            let s2 = s*2; let s3 = s*3; let s4 = s*4
+            let d2 = out_stride*2; let d3 = out_stride*3
+            let c0 = src[..s3+9]
+            store8_raw_u8((widen8_u8(c0,0)*left+widen8_u8(c0,1)*right+four)>>three,mut out,out_at)
+            store8_raw_u8((widen8_u8(c0,s)*left+widen8_u8(c0,s+1)*right+four)>>three,mut out,out_at+out_stride)
+            store8_raw_u8((widen8_u8(c0,s2)*left+widen8_u8(c0,s2+1)*right+four)>>three,mut out,out_at+d2)
+            store8_raw_u8((widen8_u8(c0,s3)*left+widen8_u8(c0,s3+1)*right+four)>>three,mut out,out_at+d3)
+            if b.h == 8 {
+                let c1 = src[s4..s4+s3+9]
+                let o4 = out_at+out_stride*4
+                store8_raw_u8((widen8_u8(c1,0)*left+widen8_u8(c1,1)*right+four)>>three,mut out,o4)
+                store8_raw_u8((widen8_u8(c1,s)*left+widen8_u8(c1,s+1)*right+four)>>three,mut out,o4+out_stride)
+                store8_raw_u8((widen8_u8(c1,s2)*left+widen8_u8(c1,s2+1)*right+four)>>three,mut out,o4+d2)
+                store8_raw_u8((widen8_u8(c1,s3)*left+widen8_u8(c1,s3+1)*right+four)>>three,mut out,o4+d3)
+            }
+            return
+        }
         if b.w == 8 {
             for y in 0u64..b.h {
-                let value = (widen8_u8(src,y*s)*left+widen8_u8(src,y*s+1)*right+four)>>three
-                store8_raw_u8(value,mut out,out_at+y*out_stride)
+                let r = src[y*s..y*s+9]
+                store8_raw_u8((widen8_u8(r,0)*left+widen8_u8(r,1)*right+four)>>three,mut out,out_at+y*out_stride)
             }
         } else if b.w == 4 {
             for y in 0u64..b.h {
-                let value = (widen8_u8(src,y*s)*left+widen8_u8(src,y*s+1)*right+four)>>three
-                store4_raw_u8(value,mut out,out_at+y*out_stride)
+                let r = src[y*s..y*s+9]
+                store4_raw_u8((widen8_u8(r,0)*left+widen8_u8(r,1)*right+four)>>three,mut out,out_at+y*out_stride)
             }
         } else {
             for y in 0u64..b.h {
-                let value = (widen8_u8(src,y*s)*left+widen8_u8(src,y*s+1)*right+four)>>three
-                store_n_u8(value,mut out,out_at+y*out_stride,b.w)
+                let r = src[y*s..y*s+9]
+                store_n_u8((widen8_u8(r,0)*left+widen8_u8(r,1)*right+four)>>three,mut out,out_at+y*out_stride,b.w)
             }
         }
         return
@@ -486,6 +504,24 @@ priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at:
         let four = std.simd.i16x8.splat(4)
         let three = std.simd.i16x8.splat(3)
         let first = widen8_u8(src,0)
+        if b.w == 8 && (b.h == 8 || b.h == 4) {
+            let s2 = s*2; let s3 = s*3; let s4 = s*4
+            let d2 = out_stride*2; let d3 = out_stride*3
+            let c0 = src[..s4+8]
+            let r1 = widen8_u8(c0,s); store8_raw_u8((first*top+r1*bottom+four)>>three,mut out,out_at)
+            let r2 = widen8_u8(c0,s2); store8_raw_u8((r1*top+r2*bottom+four)>>three,mut out,out_at+out_stride)
+            let r3 = widen8_u8(c0,s3); store8_raw_u8((r2*top+r3*bottom+four)>>three,mut out,out_at+d2)
+            let r4 = widen8_u8(c0,s4); store8_raw_u8((r3*top+r4*bottom+four)>>three,mut out,out_at+d3)
+            if b.h == 8 {
+                let c1 = src[s4..s4*2+8]
+                let o4 = out_at+out_stride*4
+                let r5 = widen8_u8(c1,s); store8_raw_u8((r4*top+r5*bottom+four)>>three,mut out,o4)
+                let r6 = widen8_u8(c1,s2); store8_raw_u8((r5*top+r6*bottom+four)>>three,mut out,o4+out_stride)
+                let r7 = widen8_u8(c1,s3); store8_raw_u8((r6*top+r7*bottom+four)>>three,mut out,o4+d2)
+                let r8 = widen8_u8(c1,s4); store8_raw_u8((r7*top+r8*bottom+four)>>three,mut out,o4+d3)
+            }
+            return
+        }
         if b.w == 8 {
             for y in 0u64..b.h {
                 let second = widen8_u8(src,(y+1)*s)
@@ -514,24 +550,50 @@ priv fn avc_chroma_u8(data: [u8], base: u64, b: AvcBlock, mut out: [u8], out_at:
     let round = std.simd.i16x8.splat(32)
     let six = std.simd.i16x8.splat(6)
     let first = widen8_u8(src,0)*left+widen8_u8(src,1)*right
+    if b.w == 8 && (b.h == 8 || b.h == 4) {
+        let s2 = s*2; let s3 = s*3; let s4 = s*4
+        let d2 = out_stride*2; let d3 = out_stride*3
+        let c0 = src[..s4+9]
+        let r1 = widen8_u8(c0,s)*left+widen8_u8(c0,s+1)*right
+        store8_raw_u8((first*top+r1*bottom+round)>>six,mut out,out_at)
+        let r2 = widen8_u8(c0,s2)*left+widen8_u8(c0,s2+1)*right
+        store8_raw_u8((r1*top+r2*bottom+round)>>six,mut out,out_at+out_stride)
+        let r3 = widen8_u8(c0,s3)*left+widen8_u8(c0,s3+1)*right
+        store8_raw_u8((r2*top+r3*bottom+round)>>six,mut out,out_at+d2)
+        let r4 = widen8_u8(c0,s4)*left+widen8_u8(c0,s4+1)*right
+        store8_raw_u8((r3*top+r4*bottom+round)>>six,mut out,out_at+d3)
+        if b.h == 8 {
+            let c1 = src[s4..s4*2+9]
+            let o4 = out_at+out_stride*4
+            let r5 = widen8_u8(c1,s)*left+widen8_u8(c1,s+1)*right
+            store8_raw_u8((r4*top+r5*bottom+round)>>six,mut out,o4)
+            let r6 = widen8_u8(c1,s2)*left+widen8_u8(c1,s2+1)*right
+            store8_raw_u8((r5*top+r6*bottom+round)>>six,mut out,o4+out_stride)
+            let r7 = widen8_u8(c1,s3)*left+widen8_u8(c1,s3+1)*right
+            store8_raw_u8((r6*top+r7*bottom+round)>>six,mut out,o4+d2)
+            let r8 = widen8_u8(c1,s4)*left+widen8_u8(c1,s4+1)*right
+            store8_raw_u8((r7*top+r8*bottom+round)>>six,mut out,o4+d3)
+        }
+        return
+    }
     if b.w == 8 {
         for y in 0u64..b.h {
-            let r = (y+1)*s
-            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            let row = src[(y+1)*s..(y+1)*s+9]
+            let second = widen8_u8(row,0)*left+widen8_u8(row,1)*right
             store8_raw_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride)
             first = second
         }
     } else if b.w == 4 {
         for y in 0u64..b.h {
-            let r = (y+1)*s
-            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            let row = src[(y+1)*s..(y+1)*s+9]
+            let second = widen8_u8(row,0)*left+widen8_u8(row,1)*right
             store4_raw_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride)
             first = second
         }
     } else {
         for y in 0u64..b.h {
-            let r = (y+1)*s
-            let second = widen8_u8(src,r)*left+widen8_u8(src,r+1)*right
+            let row = src[(y+1)*s..(y+1)*s+9]
+            let second = widen8_u8(row,0)*left+widen8_u8(row,1)*right
             store_n_u8((first*top+second*bottom+round)>>six,mut out,out_at+y*out_stride,b.w)
             first = second
         }
@@ -1362,7 +1424,8 @@ priv fn avc_filter16_h_u8(mut pix: [u8], at: u64, d: u64, limit: AvcLimit, bs: [
     true
 }
 
-@inline(always)
+@inline(never)
+@overflow(wrap)
 priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst_row: u64) {
     if across > 65536 || base+15*across+8 > pix.len() || (dst_row+8)*16 > dst.len() { return }
     let s = pix[base..base+15*across+8]
@@ -1379,7 +1442,8 @@ priv fn avc_load_strip8_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst
     }
 }
 
-@inline(always)
+@inline(never)
+@overflow(wrap)
 priv fn avc_store_strip8_u8(mut pix: [u8], base: u64, across: u64, src: [u8], src_row: u64) {
     if across > 65536 || base+15*across+8 > pix.len() || (src_row+8)*16 > src.len() { return }
     let s = src[src_row*16..(src_row+8)*16]
@@ -1396,6 +1460,42 @@ priv fn avc_store_strip8_u8(mut pix: [u8], base: u64, across: u64, src: [u8], sr
     for i in 0u64..8 { store8_raw_u8(b[i],mut pix,base+(8+i)*across) }
 }
 
+@inline(never)
+@overflow(wrap)
+priv fn avc_load_strip4_u8(pix: [u8], base: u64, across: u64, mut dst: [u8], dst_row: u64) {
+    if across > 65536 || base+15*across+4 > pix.len() || (dst_row+4)*16 > dst.len() { return }
+    let s = pix[base..base+15*across+4]
+    let t = [std.simd.i16x8.splat(0);8]
+    let b = [std.simd.i16x8.splat(0);8]
+    for i in 0u64..8 { t[i] = widen4_u8(s,i*across) }
+    transpose_samples(mut t)
+    for i in 0u64..8 { b[i] = widen4_u8(s,(8+i)*across) }
+    transpose_samples(mut b)
+    for k in 0u64..4 {
+        let off = (dst_row+k)*16
+        store8_raw_u8(t[k],mut dst,off)
+        store8_raw_u8(b[k],mut dst,off+8)
+    }
+}
+
+@inline(never)
+@overflow(wrap)
+priv fn avc_store_strip4_u8(mut pix: [u8], base: u64, across: u64, src: [u8], src_row: u64) {
+    if across > 65536 || base+15*across+4 > pix.len() || (src_row+4)*16 > src.len() { return }
+    let s = src[src_row*16..(src_row+4)*16]
+    let t = [std.simd.i16x8.splat(0);8]
+    let b = [std.simd.i16x8.splat(0);8]
+    for k in 0u64..4 {
+        let off = k*16
+        t[k] = widen8_u8(s,off)
+        b[k] = widen8_u8(s,off+8)
+    }
+    transpose_samples(mut t)
+    transpose_samples(mut b)
+    for i in 0u64..8 { store4_raw_u8(t[i],mut pix,base+i*across) }
+    for i in 0u64..8 { store4_raw_u8(b[i],mut pix,base+(8+i)*across) }
+}
+
 @overflow(wrap)
 priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, active: u64,
     lim0: AvcLimit, internal: AvcLimit, strengths: [u8]) {
@@ -1403,10 +1503,16 @@ priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, 
     let has_e0 = active&1 != 0
     if has_e0 && x0 < 4 { return }
     let buf = [0u8;320]
+    let loaded_mid = false
     if has_e0 {
         avc_load_strip8_u8(chunk,row_off+x0-4,stride,mut buf,0)
-        if active&6 != 0 { avc_load_strip8_u8(chunk,row_off+x0+4,stride,mut buf,8) }
-        if active&8 != 0 { avc_load_strip8_u8(chunk,row_off+x0+8,stride,mut buf,12) }
+        if active&6 != 0 {
+            avc_load_strip8_u8(chunk,row_off+x0+4,stride,mut buf,8)
+            loaded_mid = true
+            if active&8 != 0 { avc_load_strip4_u8(chunk,row_off+x0+12,stride,mut buf,16) }
+        } else if active&8 != 0 {
+            avc_load_strip8_u8(chunk,row_off+x0+8,stride,mut buf,12)
+        }
     } else {
         if active&6 != 0 { avc_load_strip8_u8(chunk,row_off+x0,stride,mut buf,4) }
         if active&12 != 0 { avc_load_strip8_u8(chunk,row_off+x0+8,stride,mut buf,12) }
@@ -1422,8 +1528,12 @@ priv fn avc_filter_v_mb_u8(mut chunk: [u8], row_off: u64, x0: u64, stride: u64, 
     if changed == 0 { return }
     if has_e0 {
         if changed&3 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0-4,stride,buf,0) }
-        if changed&6 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+4,stride,buf,8) }
-        if changed&8 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
+        if loaded_mid {
+            if changed&14 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+4,stride,buf,8) }
+            if changed&8 != 0 { avc_store_strip4_u8(mut chunk,row_off+x0+12,stride,buf,16) }
+        } else if changed&8 != 0 {
+            avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12)
+        }
     } else {
         if changed&6 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0,stride,buf,4) }
         if changed&12 != 0 { avc_store_strip8_u8(mut chunk,row_off+x0+8,stride,buf,12) }
