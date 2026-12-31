@@ -287,6 +287,7 @@ priv fn decode_audio(mut a: AudioDecoder, sample: Sample, data: [u8], final: boo
 priv const NO_TRACK: u64 = MAX_TRACKS
 priv const MORE_INDEX: u64 = MAX_TRACKS+1
 priv const READ_FONTS: u64 = MAX_TRACKS+2
+priv const INDEX_LEAD: f64 = 0.75
 
 pub struct Playback {
     priv movie: Movie
@@ -721,7 +722,7 @@ pub fn Playback.advance(mut p: Playback) -> Step needs { std.tasks.Tasks } fails
 pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step needs { std.tasks.Tasks } fails { Error } {
     if p.waiting != NO_TRACK { fail .Malformed }
     if p.output.start >= p.duration { return .End }
-    if p.extending || (p.movie.more && p.output.start+0.75 >= p.movie.buffered) {
+    if p.extending || (p.movie.more && p.output.start+INDEX_LEAD >= p.movie.buffered) {
         p.extending = true
         p.movie.target = p.output.start
         p.waiting = MORE_INDEX
@@ -1030,6 +1031,11 @@ pub fn Playback.supply_file(mut p: Playback, sample: Sample, file: [u8]) needs {
     supply_input(mut p,file[sample.offset..sample.offset+n],[],.Some(sample.offset))?
 }
 
+priv fn supply_index(mut p: Playback, data: [u8]) fails { Error } {
+    p.extending = !p.movie.feed(data)?
+    if !p.extending { p.duration = p.movie.duration }
+}
+
 priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>) needs { std.tasks.Tasks } fails { Error } {
     let data = if owned.is_empty() { input } else { owned.view_of() }
     let track = p.waiting
@@ -1042,11 +1048,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         p.fonts = .None
         return
     }
-    if track == MORE_INDEX {
-        p.extending = !p.movie.feed(data)?
-        if !p.extending { p.duration = p.movie.duration }
-        return
-    }
+    if track == MORE_INDEX { return supply_index(mut p,data)? }
     let t = p.movie.tracks[track]
     if track == p.video {
         let index = p.next_v+p.packets.len()

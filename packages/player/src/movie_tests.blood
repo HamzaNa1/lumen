@@ -67,6 +67,23 @@ test "MP4 indexes edit lists, interleaved chunks and B frames without fetching m
     }
 }
 
+test "read ahead ends at the first unavailable presentation dependency across tracks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let m = index(data)?
+        let reference = m.tracks[0].samples[1]
+        let first_b = m.tracks[0].samples[m.tracks[0].decode_index(1)]
+        let sound = m.tracks[1].samples[20]
+        let p = Playback.open_deferred(move m,Selection {})?
+        let video = p.read_ahead(16.0,|at,_| at != reference.offset,|_,_| [])?
+        assert reference.pts > first_b.pts && video.end == first_b.pts && video.offset == reference.offset
+        let audio = p.read_ahead(16.0,|at,_| at != sound.offset,|_,_| [])?
+        assert audio.end == sound.pts && audio.offset == sound.offset
+        assert p.read_ahead(16.0,|_,_| true,|_,_| [])?.end == 16.0
+        assert p.read_ahead(30.0,|_,_| true,|_,_| [])?.end == p.duration
+    }
+}
+
 test "QuickTime media handlers use signed composition offsets even in version zero" {
     provide { std.sys.Host } {
         let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
