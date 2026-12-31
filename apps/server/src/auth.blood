@@ -94,12 +94,7 @@ priv fn session_row(conn: db.Connection, session_id: str, now: i64) -> db.Row ne
 }
 
 priv fn authenticate(conn: db.Connection, token: str, now: i64) -> Session needs { db.Native } fails { wire.Error } {
-    if token.len() != 80 || token.byte(36) != '.' || !token.is_char_boundary(36) { fail wire.unauthorized() }
-    let session = token[0..36].clone()
-    if !wire.uuid(session) { fail wire.unauthorized() }
-    let encoded = token[37..80]
-    let secret = std.enc.base64_decode_vec(encoded, .UrlNoPad) ?? { fail wire.unauthorized() }
-    if secret.len() != 32 || std.enc.base64_str(secret, .UrlNoPad) != encoded { fail wire.unauthorized() }
+    let (session,secret) = wire.session_secret(token) ?? { fail wire.unauthorized() }
     let row = session_row(conn, session, now)?
     if !db.equal(db.digest(secret)?, row.get("session_token_hash")) { fail wire.unauthorized() }
     let device = row.get("device_id")

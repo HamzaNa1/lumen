@@ -215,6 +215,7 @@ priv fn environment(name:str) -> Vec<str> {
         "scan-stats" => ["LUMEN_LOG_LEVEL=debug"],
         "routes" => ["LUMEN_LAN_DISCOVERY=auto","LUMEN_E2E_DISCOVERY_PORT=0","LUMEN_TLS_PORT=0",
             "LUMEN_LAN_ORIGINS=http://192.168.1.50:3210,https://lumen.home.arpa,https://box.tail1234.ts.net:3211"],
+        "saved-servers" => ["LUMEN_LAN_DISCOVERY=auto","LUMEN_E2E_DISCOVERY_PORT=0","LUMEN_TLS_PORT=0"],
         "pinned" => ["LUMEN_TLS_PORT=0"],
         "discovery" => ["LUMEN_LAN_DISCOVERY=auto","LUMEN_E2E_DISCOVERY_PORT=0"],
         "keep-alive" => ["LUMEN_E2E_BRIEF_HTTP=1"],

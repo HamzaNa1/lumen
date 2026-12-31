@@ -43,9 +43,10 @@ priv struct Runtime {
 priv enum BgJob {
     Download(DownloadJob)
     Connect { id: u32, job: ConnectionJob }
+    Routes { check: u64, account: client.Account, conn: ActiveConnection }
     Watch { generation: u64, origin: str, pin: str }
     Http { id: u32, origin: str, method: str, path: str, body: str, token: str, pin: str }
-    LanDiscover { id: u32, custom_origins: str }
+    LanDiscover { id: u32, options: DiscoveryOptions }
     Image { id: u32, origin: str, token: str, pin: str, url: str, soften: bool, download_art: str }
     PlayerSession { gen: u64, origin: str, token: str, pin: str, item_id: str, start_sec: f64, paused: bool }
     Finish(PlaybackFinish)
@@ -57,6 +58,7 @@ priv enum BgResult {
     Finished { connection: str }
     Download(DownloadResult)
     Connect { id: u32, result: ConnectionResult }
+    Routes { check: u64, account: client.Account, conn: ActiveConnection }
     Watch { generation: u64, socket: net.WebSocket }
     Http { id: u32, status: i32, body: str }
     Local { id: u32, status: i32, body: str }
@@ -77,35 +79,11 @@ priv fn upload_artwork(mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: 
     })
 }
 
-priv fn bg_discover_lan(custom: str) -> str needs { net.Http } {
-    if custom == "off" { return "[]" }
-    let origins: Vec<str> = ["http://127.0.0.1:3210"]
-    if !custom.is_empty() {
-        origins.clear()
-        for part in custom.split(",") {
-            let t = part.trim()
-            if !t.is_empty() { origins.push(t) }
-        }
-    }
-    let found: Vec<str> = []
-    for orig in origins {
-        let r = api_fetch_pinned(orig.clone(), "GET", "/server", "", "", "", 1000u64)
-        if r.status == 200 {
-            let name = wire.text(r.body, "displayName")
-            let sid = wire.text(r.body, "serverId")
-            if !sid.is_empty() {
-                found.push("{\"origin\":${wire.quote(orig)},\"serverId\":${wire.quote(sid)},\"displayName\":${wire.quote(name)},\"scope\":\"local\"}")
-            }
-        }
-    }
-    "[${std.text.join(found,",")}]"
-}
-
 priv shareable extern service WinWake {
     fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
 }
 
-priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, std.sys.Clock, WinWake, std.sys.Fs, std.Unsafe } {
+priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgResult>, win_handle: u64) needs { net.Http, db.Native, std.sys.Net, std.sys.Clock, WinWake, std.sys.Fs, std.Unsafe } {
     loop {
         let job = match try req_ch.recv() {
             .Ok(j) => j
@@ -114,13 +92,17 @@ priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgRe
         let reply: Option<BgResult> = match move job {
             .Download(work) => .Some(.Download(download_work(move work)))
             .Connect { id, job } => .Some(.Connect { id, result: connect_server(move job) })
+            .Routes { check, account, conn } => {
+                refresh_routes(mut account,mut conn)
+                .Some(.Routes { check, account, conn })
+            }
             .Watch { generation, origin, pin } => .Some(.Watch { generation, socket: watch_socket(origin, pin) })
             .Http { id, origin, method, path, body, token, pin } => {
                 let r = api_fetch_pinned(origin, method, path, body, token, pin, 15000u64)
                 .Some(.Http { id, status: r.status, body: r.body })
             }
-            .LanDiscover { id, custom_origins } => {
-                let body = bg_discover_lan(custom_origins)
+            .LanDiscover { id, options } => {
+                let body = discover_lan_servers(options)
                 .Some(.Local { id, status: 200, body })
             }
             .Image { id, origin, token, pin, url, soften, download_art } => {
@@ -161,6 +143,7 @@ priv fn dispatch_local(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app
 priv fn local_result(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, id: u32, changed: bool, move r: LocalReply)
     needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net } {
     if changed && r.status >= 200 && r.status < 300 {
+        schedule_routes(mut rt.conn)
         let saved = handle_local_request(mut rt.profile, mut rt.conn, "GET", "/local/accounts", "")
         deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved.body })
     }
@@ -209,7 +192,7 @@ priv fn pump_commands_async(
                 }
                 "local" => {
                     if cmd.method == "GET" && cmd.path == "/local/discover-lan" {
-                        let _ = req_ch.try_send(.LanDiscover { id: cmd.id, custom_origins: host.env("LUMEN_E2E_LOCAL_ORIGINS") })
+                        let _ = req_ch.try_send(.LanDiscover { id: cmd.id, options: discovery_options() })
                     } else if connection_job(rt.profile, rt.conn, cmd.method, cmd.path, cmd.body) is .Some(job) {
                         let _ = req_ch.try_send(.Connect { id: cmd.id, job })
                     } else {
@@ -370,6 +353,18 @@ priv fn drain_bg_results(
                     local_result(mut rt, mut scene, mut a, id, true, move r)
                 }
             }
+            .Routes { check, account, conn } => {
+                if rt.conn.route_check != check || rt.conn.id != conn.id || rt.conn.token != conn.token || a.playing() { continue }
+                let old = rt.profile.registry.lookup(conn.id) ?? { continue }
+                if std.json.encode(old) == std.json.encode(account) { continue }
+                let saved = rt.profile.registry.clone()
+                saved.put(account)
+                if rt.profile.save_accounts(saved) {
+                    rt.conn = move conn
+                    schedule_routes(mut rt.conn)
+                    deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: rt.profile.registry.summary(false) })
+                }
+            }
             .Watch { generation, socket } => attach_watch(mut rt, mut scene, mut a, generation, move socket)
             .Http { id, status, body } => {
                 deliver(mut scene, mut a, app.HostEvent { kind: "http", id, status, body })
@@ -406,6 +401,12 @@ priv fn pump_timers_async(
 ) needs { std.sys.Clock, db.Native, net.Http } {
     let now = std.sys.Clock.now()
     a.now_ms = (now / 1000000u64).to_i64()
+    if rt.conn.route_check != 0 && now >= rt.conn.route_check && !a.playing() {
+        schedule_routes(mut rt.conn)
+        if rt.profile.registry.lookup(rt.conn.id) is .Some(account) {
+            let _ = req_ch.try_send(.Routes { check: rt.conn.route_check, account, conn: rt.conn.clone() })
+        }
+    }
     let wall = std.sys.Clock.wall()
     a.wall_ms = wall.ns / 1000000
     a.tz_offset_s = std.sys.Clock.zone_offset(wall) ?? 0

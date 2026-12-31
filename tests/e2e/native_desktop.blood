@@ -66,6 +66,10 @@ priv fn released_electron(mut d: pw.Driver, mut lab: Lab, name: str)
 priv fn native_sign_in(mut app: pw.NativeApp, origin: str, username: str) needs { std.sys.Clock } fails { wire.Error } {
     app.field("server_address", origin)?
     let _ = app.submit("server")?
+    native_login(mut app, username)?
+}
+
+priv fn native_login(mut app: pw.NativeApp, username: str) needs { std.sys.Clock } fails { wire.Error } {
     let st = app.state()?
     check(wire.text(st, "phase") == "login", "Desktop did not transition to login phase: $st")?
     app.field("username", username)?
@@ -105,16 +109,76 @@ priv fn native_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(wire.integer(rect, "width") == 1200 && wire.integer(rect, "height") == 760, "Restored bounds mismatch: $b")?
 }
 
-priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
-    let _ = register(mut d, lab)?
+priv fn saved_route_fallback(lab: Lab, secure: str)
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = pw.launch_native(native_options(lab,"fallback")?)?
+    defer app.quit()
+    let origin = wire.parse_origin(edge.origin)?.text()
+    native_sign_in(mut app,origin,ADMIN)?
+    let saved = only(wire.field(wire.field(app.local("GET","/local/accounts","")?,"body"),"accounts"))?
+    check(wire.text(saved,"origin") == origin,"A manually entered loopback proxy was bypassed.")?
+    let cid = wire.text(saved,"connectionId")
+    let alternate = "{\"connectionId\":\"$cid\",\"origin\":${wire.quote(secure)}}"
+    let selection = "{\"connectionId\":\"$cid\"}"
+    check(wire.flag(app.local("POST","/local/routes",alternate)?,"ok"),"Cannot save an encrypted alternative.")?
+    network(edge,r#"{"reset":true}"#)?
+    let active = app.local("POST","/local/activate",selection)?
+    check(wire.text(wire.field(active,"body"),"origin") == secure,"The last-used address beat a preferred, reachable address.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok") && requests_since(snapshot(edge)?,"/api/").is_empty(),
+        "The desktop still sent API requests through the proxy after switching.")?
+
+    // Even an endpoint with the right public server ID must prove it holds this session.
+    set_rules(edge,[fixture_rule("/api/v1/server/verify",200,r#"{"proof":"wrong"}"#)])?
+    let rejected = app.local("DELETE","/local/routes",alternate)?
+    let recorded = snapshot(edge)?
+    check(!wire.flag(rejected,"ok") && !requests_since(recorded,"/api/v1/server/verify").is_empty(),
+        "Removing the active address switched to an unverified server.")?
+    check(!requests_since(recorded,"/api/").any(|r| wire.flag(r,"authorized")),"The desktop leaked its bearer before route verification.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok"),"A failed route switch took the working connection offline.")?
+    set_rules(edge,[])?
+    let removed = app.local("DELETE","/local/routes",alternate)?
+    let updated = only(wire.field(wire.field(removed,"body"),"accounts"))?
+    check(wire.flag(removed,"ok") && wire.text(updated,"origin") == origin && wire.elements(wire.field(updated,"routes")).len() == 1,
+        "Removing an active address did not fall back to the verified server.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok") && !requests_since(snapshot(edge)?,"/api/v1/libraries").is_empty(),
+        "The desktop did not send requests through the fallback address.")?
+}
+
+priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d, lab)?
     let opts = native_options(lab, "routes")?
+    let origin = wire.parse_origin(lab.origin)?.text()
+    let routes = get(mut d,lab,token,"/server/routes")?
+    let secure = wire.text(at(wire.field(wire.field(routes,"tls"),"routes"),"0"),"origin")
+    check(secure.starts_with("https://"),"The test server did not advertise an encrypted route.")?
+    if lab.config.released_server {
+        // The released launcher does not report its ephemeral UDP port.
+        opts.env.push("LUMEN_E2E_LOCAL_ORIGINS=$origin")
+    } else {
+        check(lab.discovery > 0,"The test server did not open a discovery socket.")?
+        opts.env.push("LUMEN_E2E_DISCOVERY_PORT=${lab.discovery}")
+    }
+    {
+        let nearby = pw.launch_native(opts)?
+        defer nearby.quit()
+        let found = wire.field(nearby.local("GET","/local/discover-lan","")?,"body")
+        check(wire.text(only(found)?,"origin") == origin,"Desktop did not discover the local server.")?
+        nearby.action("nearby",origin)?
+        native_login(mut nearby,ADMIN)?
+        let saved = only(wire.field(wire.field(nearby.local("GET","/local/accounts","")?,"body"),"accounts"))?
+        check(wire.text(saved,"origin") == secure,"Desktop did not select the advertised, pinned route at sign-in.")?
+        check(wire.flag(nearby.api("GET","/libraries","")?,"ok"),"An API request failed on the discovered route.")?
+    }
     let app = pw.launch_native(opts)?
     defer app.quit()
-    native_sign_in(mut app, lab.origin, ADMIN)?
+    check(wire.text(app.state()?,"phase") == "ready","The saved account did not reconnect.")?
     let accts = wire.field(app.local("GET", "/local/accounts", "")?, "body")
     let cid = wire.text(accts, "activeConnectionId")
     check(!cid.is_empty(), "Missing activeConnectionId.")?
     let account = at(wire.field(accts, "accounts"), "0")
+    check(wire.text(account,"origin") == secure,"Reopening the desktop lost the preferred route.")?
     let route = at(wire.field(account, "routes"), "0")
     check(wire.text(route, "scope") == "local", "Loopback server was not identified as a local route.")?
     let added = app.local("POST", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
@@ -123,6 +187,7 @@ priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.R
     check(wire.flag(removed, "ok"), "Removing route failed: $removed")?
     let out = app.local("POST", "/local/logout", "{}")?
     check(wire.flag(out, "ok"), "Logout failed.")?
+    saved_route_fallback(lab,secure)?
 }
 
 priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {

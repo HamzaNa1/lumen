@@ -96,3 +96,13 @@ pub fn platform_device(body:str) -> str fails { Error } {
     if text_length(id) > 500 || id.contains("\u{0}") { fail bad("Invalid platform device") }
     id
 }
+
+pub fn session_secret(token: str) -> Option<(str,Vec<u8>)> {
+    if token.len() != 80 || token.byte(36) != '.' || !token.is_char_boundary(36) { return .None }
+    let session = token[0..36].clone()
+    if !uuid(session) { return .None }
+    let encoded = token[37..80]
+    let secret = std.enc.base64_decode_vec(encoded, .UrlNoPad) ?? { return .None }
+    if secret.len() != 32 || std.enc.base64_str(secret, .UrlNoPad) != encoded { return .None }
+    .Some((session,secret))
+}

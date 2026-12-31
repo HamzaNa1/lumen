@@ -1,0 +1,85 @@
+namespace desktop
+
+priv struct DiscoveryOptions {
+    local: str
+    port: str
+}
+
+priv fn discovery_options() -> DiscoveryOptions needs { std.sys.Env } {
+    DiscoveryOptions { local: host.env("LUMEN_E2E_LOCAL_ORIGINS"), port: host.env("LUMEN_E2E_DISCOVERY_PORT") }
+}
+
+priv struct Nearby {
+    origin: str
+    server: str = ""
+}
+
+// The datagram may name a port, never a different host to contact.
+priv fn discovery_reply(peer: std.sys.SocketAddr, body: str) -> Option<Nearby> {
+    if !wire.valid_json(body) || wire.text(body,"type") != "lumen.server" || wire.field(body,"version") != "1" { return .None }
+    let port = wire.integer(body,"port")
+    let server = wire.text(body,"serverId")
+    let host = peer.ip().text()
+    if !wire.uuid(server) || port < 1 || port > 65535 || wire.host_scope(host) == "remote" { return .None }
+    .Some(Nearby { origin: wire.Origin { secure: false, host, port }.text(), server })
+}
+
+priv fn discover_udp(opts: DiscoveryOptions, mut candidates: Vec<Nearby>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let custom = !opts.port.is_empty()
+    if !custom && !opts.local.is_empty() { return }
+    let port = if custom { std.num.parse_i64(opts.port) ?? { return } } else { wire.DISCOVERY_PORT }
+    if port < 1 || port > 65535 { return }
+    let fd = std.sys.bind_udp(if custom { std.sys.SocketAddr.localhost(0) } else { std.sys.SocketAddr.unspecified(0) }) ?? { return }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd,true) ?? { return }
+    let poller = std.sys.Poll.open() ?? { return }
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register_fd(mut poller,fd.borrow(),std.sys.Token { raw: 1 },std.sys.Interest.of(.Readable)) ?? { return }
+    let target = if custom { std.sys.SocketAddr.localhost(port.to_u16()) }
+        else { std.sys.SocketAddr.parse_ip(wire.MULTICAST,port.to_u16()) ?? { return } }
+    let _ = std.sys.Net.send_to(fd,target,wire.DISCOVERY) ?? { return }
+    let events: Vec<std.sys.PollEvent> = []
+    let until = std.sys.Clock.now()+450000000
+    for _ in 0..64 {
+        let now = std.sys.Clock.now()
+        if now >= until || candidates.len() >= 16 { break }
+        let count = std.sys.Poll.wait(mut poller,mut events,.Some(until-now)) ?? { break }
+        if count == 0 { break }
+        let bytes = std.bytes.Bytes.new()
+        let info = std.sys.Net.recv_from(fd,mut bytes,513) ?? { continue }
+        if info.len > 512 || info.addr.port() != target.port() { continue }
+        let next = discovery_reply(info.addr,bytes.into_str() ?? { continue }) ?? { continue }
+        if !candidates.any(|c| c.origin == next.origin) { candidates.push(next) }
+        if custom { break }
+    }
+}
+
+priv fn discover_lan_servers(opts: DiscoveryOptions) -> str needs { net.Http, std.sys.Net, std.sys.Clock } {
+    let candidates: Vec<Nearby> = []
+    if opts.local.is_empty() {
+        candidates.push(Nearby { origin: "http://127.0.0.1:3210" })
+    } else if opts.local != "off" {
+        for part in opts.local.split(",") {
+            let origin = wire.parse_origin(part.trim()) ?? { continue }
+            candidates.push(Nearby { origin: origin.text() })
+        }
+    }
+    provide { std.sys.Poll.Live } { discover_udp(opts,mut candidates) }
+    let found: Vec<str> = []
+    let seen: Vec<str> = []
+    let until = std.sys.Clock.now()+1800000000
+    for c in candidates {
+        let now = std.sys.Clock.now()
+        if now >= until { break }
+        let limit = std.num.clamp((until-now)/1000000,1u64,700u64)
+        let r = api_fetch_pinned(c.origin,"GET","/server","","","",limit)
+        if r.status != 200 { continue }
+        let sid = wire.text(r.body,"serverId")
+        if !wire.uuid(sid) || seen.contains(sid) || (!c.server.is_empty() && c.server != sid) { continue }
+        let name = wire.text(r.body,"displayName")
+        let scope = wire.host_scope((wire.parse_origin(c.origin) ?? { continue }).host)
+        seen.push(sid.clone())
+        found.push("{\"origin\":${wire.quote(c.origin)},\"serverId\":${wire.quote(sid)},\"displayName\":${wire.quote(name)},\"scope\":\"$scope\"}")
+    }
+    wire.array(found)
+}

@@ -486,6 +486,8 @@ priv fn handle_host_event(mut a: App, move ev: HostEvent, mut cmds: ui.Cmds<Msg>
         }
         "accounts" => {
             a.saved = ev.body
+            let current = wire.text(saved_account(a,a.session),"origin")
+            if !current.is_empty() && a.phase == "ready" { a.server = current }
         }
         "downloads" => sync_download_draft(mut a, ev.body),
         "updates" => {

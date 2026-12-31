@@ -69,11 +69,35 @@ pub fn Account.reconcile_routes(mut a:Account, set:RouteList) {
         if set.tunnels.contains(r.origin) { r.scope = "vpn" }
     }
     let current = a.origin.clone()
+    let enrolled = a.credentialOrigin.clone()
     a.routes.retain(|r| {
-        if r.source == "manual" || r.origin == current { return true }
+        if r.source == "manual" || r.origin == current || r.origin == enrolled { return true }
         if local && r.scope == "local" { return false }
         if !set.complete || set.answers.contains(r.origin) { return true }
         // Seeing a VPN or localhost says nothing about reachability on the home network.
         set.advertised.contains(r.origin) && (!home || r.scope == "vpn")
     })
+}
+
+pub fn Account.certificate_for(a:Account, origin:str) -> str {
+    if a.tls is .Some(tls) && tls.origins.contains(origin) { return tls.certificate.clone() }
+    ""
+}
+
+// Rank new addresses with the saved ones, but only persist them after verification.
+pub fn Account.route_choices(a:Account, set:RouteList) -> Vec<SavedRoute> {
+    let choices = a.clone()
+    for origin in set.advertised { let _ = choices.offer(origin,false) }
+    choices.reconcile_routes(set)
+    choices.sorted(true)
+}
+
+pub fn Account.dismiss(mut a:Account, origin:str) -> bool {
+    if origin == a.origin || !a.routes.any(|r| r.origin == origin) { return false }
+    if !a.dismissedRoutes.contains(origin) {
+        if a.dismissedRoutes.len() >= 64 { let _ = a.dismissedRoutes.remove(0) ?? { return false } }
+        a.dismissedRoutes.push(origin.clone())
+    }
+    a.routes.retain(|r| r.origin != origin)
+    true
 }
