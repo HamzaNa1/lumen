@@ -49,12 +49,12 @@ priv fn connect_route(account: client.Account, origin: str, token: str, until: u
     })
 }
 
-// A laptop may come home while a session through the public address is still healthy.
-priv fn schedule_routes(mut conn: ActiveConnection) needs { std.sys.Clock } {
+// A laptop can leave its LAN or come home while the public route is still healthy.
+priv fn schedule_routes(mut conn: ActiveConnection, now: u64) {
     conn.route_check = 0
     if conn.token.is_empty() || conn.offline || !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
     let url = wire.parse_origin(conn.origin) ?? { return }
-    if wire.one_of(wire.host_scope(url.host),["remote","vpn"]) { conn.route_check = std.sys.Clock.now()+60000000000 }
+    if wire.host_scope(url.host) != "local" { conn.route_check = now+60000000000 }
 }
 
 priv fn on_link_routes(origins: [str], interfaces: [net.Interface]) -> Vec<str> {
@@ -67,10 +67,14 @@ priv fn on_link_routes(origins: [str], interfaces: [net.Interface]) -> Vec<str> 
     matches
 }
 
-priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection)
+priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection, allow_failover: bool = false)
     needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
     if !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
     let list = api_fetch_pinned(conn.origin,"GET","/server/routes","",conn.token,pin_for(conn.certificate),1600,262144)
+    if allow_failover && list.status == 0 {
+        if reconnect(mut account,conn.token,conn.origin) is .Ok(other) { conn = move other }
+        return
+    }
     let set = client.route_list(account,if list.status == 200 { list.body } else { "" })
     if set.complete {
         if !set.certificate.is_empty() && pin_for(set.certificate).is_empty() { return }
@@ -93,21 +97,26 @@ priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection)
     account.reconcile_routes(set)
 }
 
-priv fn reconnect(mut account: client.Account, token: str) -> Result<ActiveConnection,LocalReply>
+priv fn reconnect(mut account: client.Account, token: str, skip: str = "") -> Result<ActiveConnection,LocalReply>
     needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
     let failure = route_error()
     let direct = on_link_routes(account.routes.map(|r| r.origin.clone()),net.interfaces())
-    let until = std.sys.Clock.now()+1800000000
+    let remaining = 1800000000u64
     for route in account.sorted(true,direct) {
+        if route.origin == skip { continue }
         let enrolled = route.origin == account.credentialOrigin
+        if !enrolled && remaining == 0 { continue }
         let now = std.sys.Clock.now()
-        let deadline = if enrolled { now+8000000000 } else { std.num.min(until,now+1200000000) }
+        let deadline = now+if enrolled { 8000000000u64 } else { std.num.min(remaining,1200000000u64) }
         match connect_route(account,route.origin,token,deadline) {
             .Ok(active) => {
                 account.origin = route.origin.clone()
                 return .Ok(move active)
             }
-            .Err(e) => { if enrolled { failure = e } }
+            .Err(e) => {
+                if enrolled { failure = e }
+                else { remaining -= std.num.min(remaining,std.sys.Clock.now()-now) }
+            }
         }
     }
     .Err(failure)
@@ -128,4 +137,14 @@ test "unrelated server interfaces cannot exhaust the LAN probe budget before an 
     assert choices[0].origin == local
     assert choices[1].origin == on_link
     assert choices[5].origin == remote
+}
+
+test "a promoted LAN connection stays eligible for failover until going offline" {
+    let c = ActiveConnection { origin: "https://10.1.7.9:3211", token: "session",
+        identity: r#"{"capabilities":{"serverRoutes":true}}"# }
+    schedule_routes(mut c,1000)
+    assert c.route_check > 1000
+    c.offline = true
+    schedule_routes(mut c,2000)
+    assert c.route_check == 0
 }

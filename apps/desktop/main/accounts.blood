@@ -3,6 +3,7 @@ namespace desktop
 pub struct ActiveConnection {
     priv login_server: Option<LoginServer> = .None
     priv route_check: u64 = 0
+    priv disconnected: bool = false
     id: str = ""
     origin: str = ""
     token: str = ""

@@ -60,7 +60,7 @@ priv enum BgResult {
     Connect { id: u32, result: ConnectionResult }
     Routes { check: u64, account: client.Account, conn: ActiveConnection }
     Watch { generation: u64, socket: net.WebSocket }
-    Http { id: u32, status: i32, body: str }
+    Http { id: u32, origin: str, status: i32, body: str }
     Local { id: u32, status: i32, body: str }
     Image { id: u32, art: Option<DecodedArt> }
     PlayerSession { gen: u64, item_id: str, start_sec: f64, paused: bool, status: i32, body: str }
@@ -93,13 +93,13 @@ priv fn bg_worker(req_ch: std.sync.Channel<BgJob>, res_ch: std.sync.Channel<BgRe
             .Download(work) => .Some(.Download(download_work(move work)))
             .Connect { id, job } => .Some(.Connect { id, result: connect_server(move job) })
             .Routes { check, account, conn } => {
-                refresh_routes(mut account,mut conn)
+                refresh_routes(mut account,mut conn,true)
                 .Some(.Routes { check, account, conn })
             }
             .Watch { generation, origin, pin } => .Some(.Watch { generation, socket: watch_socket(origin, pin) })
             .Http { id, origin, method, path, body, token, pin } => {
                 let r = api_fetch_pinned(origin, method, path, body, token, pin, 15000u64)
-                .Some(.Http { id, status: r.status, body: r.body })
+                .Some(.Http { id, origin, status: r.status, body: r.body })
             }
             .LanDiscover { id, options } => {
                 let body = discover_lan_servers(options)
@@ -143,7 +143,7 @@ priv fn dispatch_local(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app
 priv fn local_result(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.App, id: u32, changed: bool, move r: LocalReply)
     needs { std.sys.Clock } {
     if changed && r.status >= 200 && r.status < 300 {
-        schedule_routes(mut rt.conn)
+        schedule_routes(mut rt.conn,std.sys.Clock.now())
         deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved_accounts(rt.profile) })
     }
     deliver(mut scene, mut a, app.HostEvent { kind: "local", id, status: r.status, body: r.body })
@@ -330,7 +330,7 @@ priv fn drain_bg_results(
     mut scene: ui.Scene<app.Msg>,
     mut a: app.App,
     res_ch: std.sync.Channel<BgResult>,
-) -> bool needs { net.Http, db.Native, ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Env } {
+) -> bool needs { net.Http, db.Native, ui.WindowHost, std.sys.Clock, std.sys.Fs } {
     let uploads = 0u64
     let processed = 0u64
     while processed < 64u64 {
@@ -353,19 +353,26 @@ priv fn drain_bg_results(
                 }
             }
             .Routes { check, account, conn } => {
-                if rt.conn.route_check != check || rt.conn.id != conn.id || rt.conn.token != conn.token || a.playing() { continue }
+                if rt.conn.route_check != check || rt.conn.id != conn.id || rt.conn.token != conn.token ||
+                    a.phase != "ready" || a.playing() { continue }
                 let old = rt.profile.registry.lookup(conn.id) ?? { continue }
                 if std.json.encode(old) == std.json.encode(account) { continue }
                 let saved = rt.profile.registry.clone()
                 saved.put(account)
                 if rt.profile.save_accounts(saved) {
+                    let reload = rt.conn.disconnected && rt.conn.origin != conn.origin
                     rt.conn = move conn
-                    schedule_routes(mut rt.conn)
+                    schedule_routes(mut rt.conn,std.sys.Clock.now())
                     deliver(mut scene, mut a, app.HostEvent { kind: "accounts", body: saved_accounts(rt.profile) })
+                    if reload { app.fetch_route_data(mut a) }
                 }
             }
             .Watch { generation, socket } => attach_watch(mut rt, mut scene, mut a, generation, move socket)
-            .Http { id, status, body } => {
+            .Http { id, origin, status, body } => {
+                if rt.conn.origin == origin && rt.conn.route_check != 0 && a.pending.any(|r| r.id == id && r.group == "load") {
+                    if status == 0 && !rt.conn.disconnected { rt.conn.route_check = std.sys.Clock.now() }
+                    rt.conn.disconnected = status == 0
+                }
                 deliver(mut scene, mut a, app.HostEvent { kind: "http", id, status, body })
             }
             .Local { id, status, body } => {
@@ -400,8 +407,8 @@ priv fn pump_timers_async(
 ) needs { std.sys.Clock, db.Native, net.Http } {
     let now = std.sys.Clock.now()
     a.now_ms = (now / 1000000u64).to_i64()
-    if rt.conn.route_check != 0 && now >= rt.conn.route_check && !a.playing() {
-        schedule_routes(mut rt.conn)
+    if rt.conn.route_check != 0 && now >= rt.conn.route_check && a.phase == "ready" && !a.playing() {
+        schedule_routes(mut rt.conn,now)
         if rt.profile.registry.lookup(rt.conn.id) is .Some(account) {
             let _ = req_ch.try_send(.Routes { check: rt.conn.route_check, account, conn: rt.conn.clone() })
         }
