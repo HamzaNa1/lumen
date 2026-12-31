@@ -21,21 +21,30 @@ priv fn picture_order(avc: Avc, sh: Slice) -> i64 {
 }
 
 @inline(always)
-priv fn avc_ref_yuv(avc: Avc, extra: [Picture], idx: u64) -> [i16] from { avc, extra } {
-    if idx < avc.refs.len() { avc.refs[idx].yuv.view_of() } else { extra[idx-avc.refs.len()].yuv.view_of() }
+priv fn avc_ref_yuv(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> [i16] from { avc, extra, extra2 } {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].yuv.view_of() }
+    else if idx < n0+extra.len() { extra[idx-n0].yuv.view_of() }
+    else { extra2[idx-n0-extra.len()].yuv.view_of() }
 }
 
 @inline(always)
-priv fn avc_ref_poc(avc: Avc, extra: [Picture], idx: u64) -> i64 {
-    if idx < avc.refs.len() { avc.refs[idx].poc } else { extra[idx-avc.refs.len()].poc }
+priv fn avc_ref_poc(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> i64 {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].poc }
+    else if idx < n0+extra.len() { extra[idx-n0].poc }
+    else { extra2[idx-n0-extra.len()].poc }
 }
 
 @inline(always)
-priv fn avc_ref_frame(avc: Avc, extra: [Picture], idx: u64) -> i64 {
-    if idx < avc.refs.len() { avc.refs[idx].frame } else { extra[idx-avc.refs.len()].frame }
+priv fn avc_ref_frame(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> i64 {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].frame }
+    else if idx < n0+extra.len() { extra[idx-n0].frame }
+    else { extra2[idx-n0-extra.len()].frame }
 }
 
-priv fn reference_lists_active(avc: Avc, extra: [Picture], active: [u64], sh: Slice, poc: i64) -> RefLists fails { Error } {
+priv fn reference_lists_active(avc: Avc, extra: [Picture], active: [u64], sh: Slice, poc: i64, extra2: [Picture] = []) -> RefLists fails { Error } {
     let lists = RefLists {}
     if sh.kind == 2 { return lists }
     if active.is_empty() { fail .Video }
@@ -44,10 +53,10 @@ priv fn reference_lists_active(avc: Avc, extra: [Picture], active: [u64], sh: Sl
     for idx in active { order.push(idx) }
     for list in 0u64..=sh.kind.to_u64() {
         order.sort_by(|x,y| {
-            let af = avc_ref_frame(avc,extra,x)
-            let bf = avc_ref_frame(avc,extra,y)
-            let ap = avc_ref_poc(avc,extra,x)
-            let bp = avc_ref_poc(avc,extra,y)
+            let af = avc_ref_frame(avc,extra,x,extra2)
+            let bf = avc_ref_frame(avc,extra,y,extra2)
+            let ap = avc_ref_poc(avc,extra,x,extra2)
+            let bp = avc_ref_poc(avc,extra,y,extra2)
             if sh.kind == 0 {
                 ((sh.frame+wrap-af-1)%wrap).cmp((sh.frame+wrap-bf-1)%wrap)
             } else if (ap < poc) != (bp < poc) {
@@ -55,20 +64,20 @@ priv fn reference_lists_active(avc: Avc, extra: [Picture], active: [u64], sh: Sl
             } else if ap < poc { bp.cmp(ap) }
             else { ap.cmp(bp) }
         })
-        if list == 1 && order.len() > 1 && (avc_ref_poc(avc,extra,order[0]) < poc) == (avc_ref_poc(avc,extra,order[order.len()-1]) < poc) {
+        if list == 1 && order.len() > 1 && (avc_ref_poc(avc,extra,order[0],extra2) < poc) == (avc_ref_poc(avc,extra,order[order.len()-1],extra2) < poc) {
             let tmp = order[0]
             order[0] = order[1]
             order[1] = tmp
         }
         let count = 0u64
         for num in sh.reorder[list] {
-            let .Some(pos) = active.find_index(|idx| avc_ref_frame(avc,extra,idx) == num) else { fail .Video }
+            let .Some(pos) = active.find_index(|idx| avc_ref_frame(avc,extra,idx,extra2) == num) else { fail .Video }
             lists.frames[list][count] = active[pos]
             count += 1
         }
         for idx in order {
             if count == 32 { break }
-            if !sh.reorder[list].contains(avc_ref_frame(avc,extra,idx)) {
+            if !sh.reorder[list].contains(avc_ref_frame(avc,extra,idx,extra2)) {
                 lists.frames[list][count] = idx
                 count += 1
             }

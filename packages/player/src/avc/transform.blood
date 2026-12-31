@@ -269,8 +269,37 @@ priv fn q8_scan_table() -> [[i32;64];6] {
     t
 }
 
+priv fn q4_flat_table() -> [[i32;16];52] {
+    let t = [[0i32;16];52]
+    for qp in 0u64..52 {
+        let k = qp%6
+        let s = (qp/6).to_i32()
+        for i in 0u64..16 {
+            let p = SCAN4[i].to_u64()
+            t[qp][i] = Q4[k][(p&1)+((p>>2)&1)].to_i32()<<s
+        }
+    }
+    t
+}
+
+priv fn q8_flat_table() -> [[i32;64];52] {
+    let t = [[0i32;64];52]
+    for qp in 0u64..52 {
+        let k = qp%6
+        let s = qp/6
+        for i in 0u64..64 {
+            let p = SCAN8[i].to_u64()
+            let base = Q8[k][Q8_SCALE[(p&3)+(((p>>3)&3)<<2)]].to_i32()
+            t[qp][i] = if s >= 2 { base<<(s-2).to_i32() } else { base<<s.to_i32() }
+        }
+    }
+    t
+}
+
 priv const Q4_SCAN: [[i32;16];6] = q4_scan_table()
 priv const Q8_SCAN: [[i32;64];6] = q8_scan_table()
+priv const Q4_FLAT: [[i32;16];52] = q4_flat_table()
+priv const Q8_FLAT: [[i32;64];52] = q8_flat_table()
 
 @cold
 @overflow(wrap)

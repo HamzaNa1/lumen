@@ -8,8 +8,11 @@ priv fn avc_use_bytes(s: Sps, count: u64) -> bool {
 }
 
 @inline(always)
-priv fn avc_ref_bytes(avc: Avc, extra: [Picture], idx: u64) -> [u8] from { avc, extra } {
-    if idx < avc.refs.len() { avc.refs[idx].bytes.view_of() } else { extra[idx-avc.refs.len()].bytes.view_of() }
+priv fn avc_ref_bytes(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> [u8] from { avc, extra, extra2 } {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].bytes.view_of() }
+    else if idx < n0+extra.len() { extra[idx-n0].bytes.view_of() }
+    else { extra2[idx-n0-extra.len()].bytes.view_of() }
 }
 
 @inline(always)
@@ -578,7 +581,7 @@ priv fn avc_sample_block_u8(src: [u8], mv: Motion, block: AvcBlock, chroma: bool
 
 @overflow(wrap)
 priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, current: i64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists,
-    part: Part, motion: [Motion;2], mut left: [u8], mut right: [u8], extra: [Picture] = []) {
+    part: Part, motion: [Motion;2], mut left: [u8], mut right: [u8], extra: [Picture] = [], extra2: [Picture] = []) {
     let n = area.w/4
     let m = area.h/4
     let sx = plane != 0
@@ -594,7 +597,7 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
         let mv = motion[single]
         let w0 = sh.weights[single][mv.index.to_u64()]
         if w0.gain[plane] == (1i64<<sh.denom[plane]) && w0.add[plane] == 0 {
-            let src_pic = avc_ref_bytes(avc,extra,lists.frames[single][mv.index.to_u64()])
+            let src_pic = avc_ref_bytes(avc,extra,lists.frames[single][mv.index.to_u64()],extra2)
             let l = avc_sample_block_u8(src_pic,mv,block,sx,mut pixels,dbase,block.stride)
             if l != 0 {
                 let s0 = l-1
@@ -605,8 +608,8 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
     }
     let ref0 = if motion[0].index < 0 { 0u64 } else { lists.frames[0][motion[0].index.to_u64()] }
     let ref1 = if motion[1].index < 0 { 0u64 } else { lists.frames[1][motion[1].index.to_u64()] }
-    let a = avc_ref_bytes(avc,extra,ref0)
-    let b = avc_ref_bytes(avc,extra,ref1)
+    let a = avc_ref_bytes(avc,extra,ref0,extra2)
+    let b = avc_ref_bytes(avc,extra,ref1,extra2)
     let l = avc_sample_block_u8(a,motion[0],block,sx,mut left,0,block.w)
     let z = avc_sample_block_u8(b,motion[1],block,sx,mut right,0,block.w)
     let blend = prediction_weights(motion,sh,plane,current,avc.config.pps.bipred)
@@ -615,20 +618,27 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
     let src_v = if z == 0 { right[..] } else { b[z-1..] }
     let pitch_v = if z == 0 { block.w } else { block.stride }
     if blend.w0 == blend.w1 && blend.offset == 0 && blend.w0+blend.w1 == 1i64<<blend.shift {
-        if block.w == 16 {
-            let one16 = std.simd.i16x16.splat(1)
+        if block.w == 16 && block.h > 0 && block.h <= 16 && block.stride <= 65536 && pitch_u <= 65536 && pitch_v <= 65536 &&
+            (block.h-1)*pitch_u+16 <= src_u.len() && (block.h-1)*pitch_v+16 <= src_v.len() &&
+            dbase+(block.h-1)*block.stride+16 <= pixels.len() {
+            let su = src_u[..(block.h-1)*pitch_u+16]
+            let sv = src_v[..(block.h-1)*pitch_v+16]
             for y in 0u64..block.h {
-                let u16 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src_u,y*pitch_u))
-                let v16 = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src_v,y*pitch_v))
-                std.simd.u8x16.store(narrow16_u8((u16+v16+one16)>>one16),mut pixels,dbase+y*block.stride)
+                let a16 = std.simd.u8x16.load(su,y*pitch_u)
+                let b16 = std.simd.u8x16.load(sv,y*pitch_v)
+                std.simd.u8x16.store(avg_u8x16_dec(a16,b16),mut pixels,dbase+y*block.stride)
             }
             return
         }
-        if block.w == 8 {
+        if block.w == 8 && block.h > 0 && block.h <= 16 && block.stride <= 65536 && pitch_u <= 65536 && pitch_v <= 65536 &&
+            (block.h-1)*pitch_u+8 <= src_u.len() && (block.h-1)*pitch_v+8 <= src_v.len() &&
+            dbase+(block.h-1)*block.stride+8 <= pixels.len() {
+            let su = src_u[..(block.h-1)*pitch_u+8]
+            let sv = src_v[..(block.h-1)*pitch_v+8]
             let one8 = std.simd.i16x8.splat(1)
             for y in 0u64..block.h {
-                let pred = (widen8_u8(src_u,y*pitch_u)+widen8_u8(src_v,y*pitch_v)+one8)>>one8
-                store8_u8(pred,mut pixels,dbase+y*block.stride)
+                let pred = (widen8_u8(su,y*pitch_u)+widen8_u8(sv,y*pitch_v)+one8)>>one8
+                store8_raw_u8(pred,mut pixels,dbase+y*block.stride)
             }
             return
         }
@@ -663,9 +673,9 @@ priv fn avc_partition_plane_u8(mut pixels: [u8], origin: u64, plane: u64, curren
 
 @inline(always)
 priv fn inter_picture_plane_u8(mut pixels: [u8], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64,
-    area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, whole: bool, mut left: [u8], mut right: [u8], extra: [Picture] = []) {
+    area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, whole: bool, mut left: [u8], mut right: [u8], extra: [Picture] = [], extra2: [Picture] = []) {
     avc_regions(field,addr,whole,|part,mv| {
-        avc_partition_plane_u8(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,mut left,mut right,extra)
+        avc_partition_plane_u8(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,mut left,mut right,extra,extra2)
     })
 }
 
@@ -694,13 +704,11 @@ priv fn add_inverse4_sparse_wide_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, li
 @inline(always)
 priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [u8], flat: bool, dc: bool, mut dst: [u8], start: u64, stride: u64) {
     if stride > 65536 || start+3*stride+4 > dst.len() { return }
-    let k = (qp%6).to_u64()
-    let shift = qp/6
-    let q4 = Q4_SCAN[k]
+    let qpu = std.num.clamp(qp,0,51).to_u64()
     if !dc && coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
-        let dq = if flat { (c*q4[0].to_i64())<<shift }
-            else { (((c*q4[0].to_i64()*list[0].to_i64())<<shift)+8)>>4 }
+        let dq = if flat { c*Q4_FLAT[qpu][0].to_i64() }
+            else { (((c*Q4_FLAT[qpu][0].to_i64()*list[0].to_i64()))+8)>>4 }
         let v = (dq+32)>>6
         if v == 0 { return }
         let vv = std.simd.i16x8.splat(v.to_i16())
@@ -723,7 +731,7 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
             let ii = i&15
             let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
-            let dq = if dc && ii == 0 { v } else { (v*q4[ii].to_i64())<<shift }
+            let dq = if dc && ii == 0 { v } else { v*Q4_FLAT[qpu][ii].to_i64() }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -734,7 +742,7 @@ priv fn add_inverse4_sparse_u8(coeffs: [AvcCoeff], dc_val: i64, qp: i64, list: [
             let p = SCAN4[ii].to_u64()&15
             if p != 0 { any_ac = true }
             let dq = if dc && ii == 0 { v }
-                else { (((v*q4[ii].to_i64()*list[ii].to_i64())<<shift)+8)>>4 }
+                else { ((v*Q4_FLAT[qpu][ii].to_i64()*list[ii].to_i64())+8)>>4 }
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -798,13 +806,15 @@ priv fn add_inverse8_sparse_wide_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], mut
 @inline(always)
 priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bool, mut dst: [u8], start: u64, stride: u64) {
     if stride > 65536 || start+7*stride+8 > dst.len() { return }
-    let k = (qp%6).to_u64()
-    let shift = qp/6
-    let q8 = Q8_SCAN[k]
+    let qpu = std.num.clamp(qp,0,51).to_u64()
     if coeffs.len() == 1 && (coeffs[0].packed&255) == 0 {
         let c = (coeffs[0].packed>>8).to_i64()
-        let dq = if flat { (((c*q8[0].to_i64())<<shift)+2)>>2 }
-            else { (((c*q8[0].to_i64()*list[0].to_i64())<<shift)+32)>>6 }
+        let dq = if flat {
+            if qpu >= 12 { c*Q8_FLAT[qpu][0].to_i64() } else { (c*Q8_FLAT[qpu][0].to_i64()+2)>>2 }
+        } else {
+            let k = (qp%6).to_u64()
+            (((c*Q8_SCAN[k][0].to_i64()*list[0].to_i64())<<(qp/6))+32)>>6
+        }
         let add = (dq+32)>>6
         if add == 0 { return }
         let vv = std.simd.i16x8.splat(add.to_i16())
@@ -818,14 +828,13 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
     let any_ac = false
     let sum_abs = 0i64
     if flat {
-        if shift >= 2 {
-            let s2 = shift-2
+        if qpu >= 12 {
             for entry in coeffs {
                 let (i,c) = avc_unpack(entry)
                 let ii = i&63
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = (c*q8[ii].to_i64())<<s2
+                let dq = c*Q8_FLAT[qpu][ii].to_i64()
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
@@ -835,18 +844,20 @@ priv fn add_inverse8_sparse_u8(coeffs: [AvcCoeff], qp: i64, list: [u8], flat: bo
                 let ii = i&63
                 let p = SCAN8[ii].to_u64()&63
                 if p != 0 { any_ac = true }
-                let dq = (((c*q8[ii].to_i64())<<shift)+2)>>2
+                let dq = (c*Q8_FLAT[qpu][ii].to_i64()+2)>>2
                 sum_abs += if dq < 0 { -dq } else { dq }
                 m[p] = dq.to_i16()
             }
         }
     } else {
+        let k = (qp%6).to_u64()
+        let shift = qp/6
         for entry in coeffs {
             let (i,c) = avc_unpack(entry)
             let ii = i&63
             let p = SCAN8[ii].to_u64()&63
             if p != 0 { any_ac = true }
-            let dq = (((c*q8[ii].to_i64()*list[ii].to_i64())<<shift)+32)>>6
+            let dq = (((c*Q8_SCAN[k][ii].to_i64()*list[ii].to_i64())<<shift)+32)>>6
             sum_abs += if dq < 0 { -dq } else { dq }
             m[p] = dq.to_i16()
         }
@@ -980,8 +991,7 @@ priv fn avc_repeat_top_u8(mut pixels: [u8], at: u64, stride: u64, n: u64, has_to
 }
 
 @overflow(wrap)
-priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u64, h: u64, mode: u8, chroma: bool, large: bool,
-    narrow: [i16], from: u64, pitch: u64) fails { Error } {
+priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u64, h: u64, mode: u8, chroma: bool, large: bool) fails { Error } {
     if !intra_available(e,mode,large) { fail .Video }
     if mode <= 2 {
         let dc = [0i64;8]
@@ -1001,7 +1011,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
                         let b = dc[y/2+1].to_i16()
                         v = std.simd.i16x8.from_array([a,a,a,a,b,b,b,b])
                     }
-                    store8_u8(v+std.simd.i16x8.load_slice(narrow,from+y*pitch+x),mut pixels,at+y*stride+x)
+                    store8_raw_u8(v,mut pixels,at+y*stride+x)
                 }
                 x += 8
             }
@@ -1010,24 +1020,12 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
         if n == 4 && h == 4 && !chroma {
             if mode == 0 {
                 let v = std.simd.i16x8.load_slice(e.top,1)
-                for y in 0u64..4 {
-                    let o = from+y*pitch
-                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
-                    store4_u8(v+r,mut pixels,at+y*stride)
-                }
+                for y in 0u64..4 { store4_u8(v,mut pixels,at+y*stride) }
             } else if mode == 1 {
-                for y in 0u64..4 {
-                    let o = from+y*pitch
-                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
-                    store4_u8(std.simd.i16x8.splat(e.left[y+1])+r,mut pixels,at+y*stride)
-                }
+                for y in 0u64..4 { store4_u8(std.simd.i16x8.splat(e.left[y+1]),mut pixels,at+y*stride) }
             } else {
                 let v = std.simd.i16x8.splat(dc[0].to_i16())
-                for y in 0u64..4 {
-                    let o = from+y*pitch
-                    let r = std.simd.i16x8.from_array([narrow[o],narrow[o+1],narrow[o+2],narrow[o+3],0,0,0,0])
-                    store4_u8(v+r,mut pixels,at+y*stride)
-                }
+                for y in 0u64..4 { store4_u8(v,mut pixels,at+y*stride) }
             }
             return
         }
@@ -1040,7 +1038,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
                     1 => e.left[y+1].to_i64()
                     _ => dc[block+if chroma { x/4 } else { 0u64 }]
                 }
-                pixels[row+x] = clip8(v+narrow[from+y*pitch+x].to_i64())
+                pixels[row+x] = v.to_u8()
             }
         }
         return
@@ -1051,8 +1049,6 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
     let c = if plane { gradient(e.left,h) } else { 0i64 }
     let mid = n.to_i64()/2 - 1
     if plane {
-        let zero = std.simd.i16x8.splat(0)
-        let peak = std.simd.i16x8.splat(255)
         let dx = std.simd.i16x8.from_array([0i16,1,2,3,4,5,6,7])*std.simd.i16x8.splat(b.to_i16())
         let dy = std.simd.i16x8.splat(c.to_i16())
         for col in 0u64..n/8 {
@@ -1060,8 +1056,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
             let start = a+b*(x.to_i64()-mid)+c*(1-h.to_i64()/2)+16
             let row = std.simd.i16x8.splat(start.to_i16())+dx
             for y in 0u64..h {
-                let pred = i16x8_max(zero,i16x8_min(peak,row>>std.simd.i16x8.splat(5)))
-                store8_u8(std.simd.i16x8.sat_add(pred,std.simd.i16x8.load_slice(narrow,from+y*pitch+x)),mut pixels,at+y*stride+x)
+                store8_u8(row>>std.simd.i16x8.splat(5),mut pixels,at+y*stride+x)
                 row += dy
             }
         }
@@ -1075,8 +1070,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
                 let t0 = std.simd.i16x8.load_slice(e.top,y+1)
                 let t1 = std.simd.i16x8.load_slice(e.top,y+2)
                 let t2 = std.simd.i16x8.load_slice(e.top,y+3)
-                let pred = (t0+t1+t1+t2+two)>>two
-                store8_u8(pred+std.simd.i16x8.load_slice(narrow,from+y*pitch),mut pixels,at+y*stride)
+                store8_raw_u8((t0+t1+t1+t2+two)>>two,mut pixels,at+y*stride)
             }
         } else {
             for y in 0u64..8 {
@@ -1085,7 +1079,7 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
                 let t1 = std.simd.i16x8.load_slice(e.top,off+1)
                 let pred = if y&1 == 0 { (t0+t1+one)>>one }
                     else { (t0+t1+t1+std.simd.i16x8.load_slice(e.top,off+2)+two)>>two }
-                store8_u8(pred+std.simd.i16x8.load_slice(narrow,from+y*pitch),mut pixels,at+y*stride)
+                store8_raw_u8(pred,mut pixels,at+y*stride)
             }
         }
         return
@@ -1094,72 +1088,98 @@ priv fn predict_intra_u8(mut pixels: [u8], at: u64, stride: u64, e: Edges, n: u6
         3 => {
             for y in 0u64..h {
                 for x in 0u64..n {
-                    let pred = tap(e.top[x+y+1].to_i64(),e.top[x+y+2].to_i64(),e.top[x+y+3].to_i64())
-                    pixels[at+y*stride+x] = clip8(pred+narrow[from+y*pitch+x].to_i64())
+                    pixels[at+y*stride+x] = tap(e.top[x+y+1].to_i64(),e.top[x+y+2].to_i64(),e.top[x+y+3].to_i64()).to_u8()
                 }
             }
         }
         4 => {
             for y in 0u64..h {
-                for x in 0u64..n {
-                    pixels[at+y*stride+x] = clip8(diagonal(e,x,y)+narrow[from+y*pitch+x].to_i64())
-                }
+                for x in 0u64..n { pixels[at+y*stride+x] = diagonal(e,x,y).to_u8() }
             }
         }
         5 => {
             for y in 0u64..h {
-                for x in 0u64..n {
-                    pixels[at+y*stride+x] = clip8(angled(e.top,e.left,x,y,false)+narrow[from+y*pitch+x].to_i64())
-                }
+                for x in 0u64..n { pixels[at+y*stride+x] = angled(e.top,e.left,x,y,false).to_u8() }
             }
         }
         6 => {
             for y in 0u64..h {
-                for x in 0u64..n {
-                    pixels[at+y*stride+x] = clip8(angled(e.left,e.top,y,x,false)+narrow[from+y*pitch+x].to_i64())
-                }
+                for x in 0u64..n { pixels[at+y*stride+x] = angled(e.left,e.top,y,x,false).to_u8() }
             }
         }
         7 => {
             for y in 0u64..h {
-                for x in 0u64..n {
-                    pixels[at+y*stride+x] = clip8(angled(e.top,e.left,x,y,true)+narrow[from+y*pitch+x].to_i64())
-                }
+                for x in 0u64..n { pixels[at+y*stride+x] = angled(e.top,e.left,x,y,true).to_u8() }
             }
         }
         8 => {
             for y in 0u64..h {
-                for x in 0u64..n {
-                    pixels[at+y*stride+x] = clip8(angled(e.left,e.top,y,x,true)+narrow[from+y*pitch+x].to_i64())
-                }
+                for x in 0u64..n { pixels[at+y*stride+x] = angled(e.left,e.top,y,x,true).to_u8() }
             }
         }
         _ => fail .Video
     }
 }
 
-priv fn intra_plane_u8(mut pixels: [u8], base: u64, stride: u64, mb: Mb, mode16: u8, neighbors: [bool;4],
-    above: [u8], narrow: [i16]) fails { Error } {
-    let n = if mb.large { 16u64 } else if mb.transform8 { 8u64 } else { 4u64 }
-    let left = neighbors[0]
-    let top = neighbors[1]
-    let corner = neighbors[2]
-    let step = n*n/16
-    for j in 0u64..16/step {
-        let i = BLOCK_ORDER[j*step].to_u64()
-        let x = i%4*4
-        let y = i/4*4
+priv fn intra_plane_u8(mut pixels: [u8], base: u64, stride: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff],
+    above: [u8]) fails { Error } {
+    let left = mb.neighbors[0]
+    let top = mb.neighbors[1]
+    let corner = mb.neighbors[2]
+    if mb.large {
+        let e = edges_u8(pixels,base,stride,16,16,left,top,corner,false,false,above)
+        predict_intra_u8(mut pixels,base,stride,e,16,16,mb.mode,false,true)?
+        avc_add_plane_tx_u8(0,mb,p,coeffs,mut pixels,base,stride)
+        return
+    }
+    let qp = mb.qp.to_i64()
+    let flat = !p.scaling.present
+    let at_c = mb.coeff_start.to_u64()
+    let has_luma = mb.luma_count != 0
+    if mb.transform8 {
+        let scales = p.scaling.lists[6]
+        for g in 0u64..4 {
+            let i = BLOCK_ORDER[g*4].to_u64()
+            let x = (i&3)*4
+            let y = (i>>2)*4
+            let has_corner = if x == 0 && y == 0 { corner } else if x == 0 { left } else if y == 0 { top } else { true }
+            let right = if y == 0 { if x+8 == 16 { mb.neighbors[3] } else { top } }
+                else { x+8 < 16 && BLOCK_ORDER[i-2].to_u64() < g*4 }
+            let at = base+y*stride+x
+            let e = edges_u8(pixels,at,stride,8,8,left || x != 0,top || y != 0,has_corner,right,true,above)
+            predict_intra_u8(mut pixels,at,stride,e,8,8,mb.modes[i],false,false)?
+            if has_luma {
+                let n = mb.nz[i].to_u64()
+                if !p.cabac { for j in 1u64..4 { n += mb.nz[BLOCK_ORDER[g*4+j].to_u64()].to_u64() } }
+                if n != 0 {
+                    add_inverse8_sparse_u8(coeffs[at_c..at_c+n],qp,scales,flat,mut pixels,at,stride)
+                    at_c += n
+                }
+            }
+        }
+        return
+    }
+    let scales = p.scaling.lists[0]
+    for j in 0u64..16 {
+        let i = BLOCK_ORDER[j].to_u64()
+        let x = (i&3)*4
+        let y = (i>>2)*4
         let has_corner = if x == 0 && y == 0 { corner } else if x == 0 { left } else if y == 0 { top } else { true }
-        let right = if y == 0 { if x+n == 16 { neighbors[3] } else { top } }
-            else { x+n < 16 && BLOCK_ORDER[i-4+n/4].to_u64() < j*step }
+        let right = if y == 0 { if x+4 == 16 { mb.neighbors[3] } else { top } }
+            else { x+4 < 16 && BLOCK_ORDER[i-3].to_u64() < j }
         let at = base+y*stride+x
-        let mode = if mb.large { mode16 } else { mb.modes[i] }
-        if n == 4 && mb.nz[i] == 0 && mode == 0 {
+        let mode = mb.modes[i]
+        let n = if has_luma { mb.nz[i].to_u64() } else { 0u64 }
+        if n == 0 && mode == 0 {
             avc_repeat_top_u8(mut pixels,at,stride,4,top || y != 0,above)?
             continue
         }
-        let e = edges_u8(pixels,at,stride,n,n,left || x != 0,top || y != 0,has_corner,right,mb.transform8,above)
-        predict_intra_u8(mut pixels,at,stride,e,n,n,mode,false,mb.large,narrow,x+y*16,16)?
+        let e = edges_u8(pixels,at,stride,4,4,left || x != 0,top || y != 0,has_corner,right,false,above)
+        predict_intra_u8(mut pixels,at,stride,e,4,4,mode,false,false)?
+        if n != 0 {
+            add_inverse4_sparse_u8(coeffs[at_c..at_c+n],0,qp,scales,flat,false,mut pixels,at,stride)
+            at_c += n
+        }
     }
 }
 
@@ -1167,23 +1187,21 @@ priv fn intra_plane_u8(mut pixels: [u8], base: u64, stride: u64, mb: Mb, mode16:
 @overflow(wrap)
 priv fn avc_reconstruct_intra_mb_u8(mut pix: [u8], y_row_off: u64, u_row_off: u64, v_row_off: u64, mx: u64,
     stride_y: u64, stride_uv: u64, mb: Mb, p: Pps, coeffs: [AvcCoeff], above_y: [u8], above_u: [u8], above_v: [u8]) fails { Error } {
-    let r_buf = [0i16;256]
     let uv_modes: [u8;4] = [2,1,0,3]
     let at_y = mx*16
     if mb.large && mb.mode == 0 && mb.luma_count == 0 {
         avc_repeat_top_u8(mut pix[y_row_off..y_row_off+16*stride_y],at_y,stride_y,16,mb.neighbors[1],above_y)?
     } else {
-        let res = if avc_eval_plane_tx(0,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
-        intra_plane_u8(mut pix[y_row_off..y_row_off+16*stride_y],at_y,stride_y,mb,mb.mode,mb.neighbors,above_y,res)?
+        intra_plane_u8(mut pix[y_row_off..y_row_off+16*stride_y],at_y,stride_y,mb,p,coeffs,above_y)?
     }
     let a = mb.neighbors
     let at_uv = mx*8
-    let res_u = if avc_eval_plane_tx(1,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
     let eu = edges_u8(pix[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv,8,8,a[0],a[1],a[2],false,false,above_u)
-    predict_intra_u8(mut pix[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv,eu,8,8,uv_modes[mb.chroma],true,true,res_u,0,8)?
-    let res_v = if avc_eval_plane_tx(2,mb,p,coeffs,mut r_buf) { r_buf[..] } else { AVC_EMPTY_RES[..] }
+    predict_intra_u8(mut pix[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv,eu,8,8,uv_modes[mb.chroma],true,true)?
+    avc_add_plane_tx_u8(1,mb,p,coeffs,mut pix[u_row_off..u_row_off+8*stride_uv],at_uv,stride_uv)
     let ev = edges_u8(pix[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv,8,8,a[0],a[1],a[2],false,false,above_v)
-    predict_intra_u8(mut pix[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv,ev,8,8,uv_modes[mb.chroma],true,true,res_v,0,8)?
+    predict_intra_u8(mut pix[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv,ev,8,8,uv_modes[mb.chroma],true,true)?
+    avc_add_plane_tx_u8(2,mb,p,coeffs,mut pix[v_row_off..v_row_off+8*stride_uv],at_uv,stride_uv)
 }
 
 // --- 8-bit Deblocking Filter ---
@@ -1607,7 +1625,7 @@ priv fn avc_filter_mb_row_item_u8(mut chunk: [u8], mut top: [u8], addr: u64, mx:
 
 @overflow(wrap)
 priv fn avc_reconstruct_frame_u8(mut pic: Picture, meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, extra: [Picture] = []) fails { Error } {
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, extra: [Picture] = [], extra2: [Picture] = []) fails { Error } {
     let y_size = w*rows*256
     let uv_size = y_size/4
     let stride_y = w*16
@@ -1630,7 +1648,7 @@ priv fn avc_reconstruct_frame_u8(mut pic: Picture, meta: AvcMetadata, jobs: [Avc
             let job = jobs[addr]
             if job.reuse { continue }
             if job.copy {
-                let a = avc_ref_bytes(avc,extra,lists.frames[0][0])
+                let a = avc_ref_bytes(avc,extra,lists.frames[0][0],extra2)
                 for r in 0u64..16 {
                     let pos = y_row_off+r*stride_y+mx*16
                     copy_u8(mut pic.bytes,pos,a,pos,16)
@@ -1649,13 +1667,13 @@ priv fn avc_reconstruct_frame_u8(mut pic: Picture, meta: AvcMetadata, jobs: [Avc
                 continue
             }
             let area_y = AvcArea { x: mx*16, y: my*16, offset: 0, w: 16, h: 16, stride: stride_y, height: rows*16, base: y_row_off+mx*16 }
-            inter_picture_plane_u8(mut pic.bytes,0,0,mv,current,addr,area_y,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane_u8(mut pic.bytes,0,0,mv,current,addr,area_y,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp&15 != 0 { avc_add_plane_tx_u8(0,mb,p,coeffs,mut pic.bytes,y_row_off+mx*16,stride_y) }
             let area_u = AvcArea { x: mx*8, y: my*8, offset: y_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: u_row_off+mx*8 }
-            inter_picture_plane_u8(mut pic.bytes,0,1,mv,current,addr,area_u,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane_u8(mut pic.bytes,0,1,mv,current,addr,area_u,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp >= 16 { avc_add_plane_tx_u8(1,mb,p,coeffs,mut pic.bytes,u_row_off+mx*8,stride_uv) }
             let area_v = AvcArea { x: mx*8, y: my*8, offset: y_size+uv_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: v_row_off+mx*8 }
-            inter_picture_plane_u8(mut pic.bytes,0,2,mv,current,addr,area_v,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane_u8(mut pic.bytes,0,2,mv,current,addr,area_v,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp >= 16 { avc_add_plane_tx_u8(2,mb,p,coeffs,mut pic.bytes,v_row_off+mx*8,stride_uv) }
         }
         if my+1 < rows {
@@ -1694,7 +1712,6 @@ priv struct AvcBandU8 {
 @inline(always)
 priv fn avc_intra_row_u8(mut pix: [u8], meta: AvcMetadata, coeffs: [AvcCoeff],
     plane: u64, n: u64, stride: u64, start: u64, base: u64, lo: u64, mask: u64, p: Pps, above: [u8]) fails { Error } {
-    let buf = [0i16;256]
     let bits = mask
     while bits != 0 {
         let x = lo+bits.trailing_zeros()
@@ -1706,14 +1723,14 @@ priv fn avc_intra_row_u8(mut pix: [u8], meta: AvcMetadata, coeffs: [AvcCoeff],
             avc_repeat_top_u8(mut pix,at,stride,16,mb.neighbors[1],above)?
             continue
         }
-        let residual = if avc_eval_plane_tx(plane,mb,p,coeffs,mut buf) { buf[..] } else { AVC_EMPTY_RES[..] }
         if plane == 0 {
-            intra_plane_u8(mut pix,at,stride,mb,mb.mode,mb.neighbors,above,residual)?
+            intra_plane_u8(mut pix,at,stride,mb,p,coeffs,above)?
         } else {
             let uv_modes: [u8;4] = [2,1,0,3]
             let a = mb.neighbors
             let e = edges_u8(pix,at,stride,8,8,a[0],a[1],a[2],false,false,above)
-            predict_intra_u8(mut pix,at,stride,e,8,8,uv_modes[mb.chroma],true,true,residual,0,8)?
+            predict_intra_u8(mut pix,at,stride,e,8,8,uv_modes[mb.chroma],true,true)?
+            avc_add_plane_tx_u8(plane,mb,p,coeffs,mut pix,at,stride)
         }
     }
 }
@@ -1722,7 +1739,7 @@ priv fn avc_intra_row_u8(mut pix: [u8], meta: AvcMetadata, coeffs: [AvcCoeff],
 @inline(always)
 priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff], w: u64, rows: u64,
     plane: u64, n: u64, y: u64, at: u64, i: u64, seams: [std.sync.Channel<AvcBoundaryU8>], complete: std.sync.Channel<AvcBandU8>, p: Pps,
-    avc: Avc, sh: Slice, lists: RefLists, mv: AvcMotionField, current: i64, plane_start: u64, extra: [Picture] = []) {
+    avc: Avc, sh: Slice, lists: RefLists, mv: AvcMotionField, current: i64, plane_start: u64, extra: [Picture] = [], extra2: [Picture] = []) {
     let stride = w*n
     let height = band.len()/(n*stride)
     let mc_left = [0u8;256]
@@ -1739,7 +1756,7 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
                 let x = mx
                 mx += 1
                 while mx < w && jobs[my*w+mx].copy && !jobs[my*w+mx].reuse { mx += 1 }
-                let a = avc_ref_bytes(avc,extra,lists.frames[0][0])
+                let a = avc_ref_bytes(avc,extra,lists.frames[0][0],extra2)
                 for row_y in 0u64..n {
                     let pos = base+row_y*stride+x*n
                     copy_u8(mut band,pos,a,at+pos,(mx-x)*n)
@@ -1751,7 +1768,7 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
             if mb.intra { continue }
             let area = AvcArea { x: (mx-1)*n, y: my*n, offset: plane_start, w: n, h: n,
                 stride, height: rows*n, base: at+base+(mx-1)*n }
-            inter_picture_plane_u8(mut band,at,plane,mv,current,addr,area,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane_u8(mut band,at,plane,mv,current,addr,area,avc,sh,lists,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if (plane == 0 && mb.cbp&15 != 0) || (plane != 0 && mb.cbp >= 16) {
                 avc_add_plane_tx_u8(plane,mb,p,coeffs,mut band,base+(mx-1)*n,stride)
             }
@@ -1849,7 +1866,7 @@ priv fn avc_wave_u8(mut band: [u8], active: AvcActivity, strengths: [AvcEdges], 
 }
 
 priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, workers: u64 = 8, extra: [Picture] = []) needs { std.tasks.Tasks } fails { Error } {
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, workers: u64 = 8, extra: [Picture] = [], extra2: [Picture] = []) needs { std.tasks.Tasks } fails { Error } {
     let current = avc_poc(pic,false,false)
     let mv = pic.mv
     let y = w*rows*256
@@ -1871,9 +1888,9 @@ priv fn avc_wave_picture_u8(mut pic: Picture, active: AvcActivity, strengths: [A
             let first = std.num.max(start,from)
             let row = (first-start)/(n*n*w)
             if plane == 0 {
-                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra)
+                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             } else {
-                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra)
+                avc_wave_u8(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             }
             last = first
         }

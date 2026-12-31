@@ -1006,7 +1006,7 @@ priv fn avc_needs_seam(active: AvcActivity, y: u64, g: u64, w: u64) -> bool {
 @inline(always)
 priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff], w: u64, rows: u64,
     plane: u64, n: u64, y: u64, at: u64, i: u64, seams: [std.sync.Channel<AvcBoundary>], complete: std.sync.Channel<AvcBand>, p: Pps,
-    avc: Avc, sh: Slice, lists: RefLists, mv: AvcMotionField, current: i64, plane_start: u64, extra: [Picture] = []) {
+    avc: Avc, sh: Slice, lists: RefLists, mv: AvcMotionField, current: i64, plane_start: u64, extra: [Picture] = [], extra2: [Picture] = []) {
     let stride = w*n
     let height = band.len()/(n*stride)
     // Reconstruct inter blocks directly into this band while its rows stay warm in L2 cache.
@@ -1025,7 +1025,7 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
                 let x = mx
                 mx += 1
                 while mx < w && jobs[my*w+mx].copy && !jobs[my*w+mx].reuse { mx += 1 }
-                let a = avc_ref_yuv(avc,extra,lists.frames[0][0])
+                let a = avc_ref_yuv(avc,extra,lists.frames[0][0],extra2)
                 for row_y in 0u64..n {
                     let pos = base+row_y*stride+x*n
                     copy_samples(mut band,pos,a,at+pos,(mx-x)*n)
@@ -1037,7 +1037,7 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
             if mb.intra { continue }
             let area = AvcArea { x: (mx-1)*n, y: my*n, offset: plane_start, w: n, h: n,
                 stride, height: rows*n, base: at+base+(mx-1)*n }
-            inter_picture_plane(mut band,at,plane,mv,current,addr,area,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane(mut band,at,plane,mv,current,addr,area,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if (plane == 0 && mb.cbp&15 != 0) || (plane != 0 && mb.cbp >= 16) {
                 avc_add_plane_tx(plane,mb,p,coeffs,mut band,base+(mx-1)*n,stride)
             }
@@ -1140,7 +1140,7 @@ priv fn avc_wave(mut band: [i16], active: AvcActivity, strengths: [AvcEdges], me
 }
 
 priv fn avc_wave_picture(mut pic: Picture, active: AvcActivity, strengths: [AvcEdges], meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, workers: u64 = 8, extra: [Picture] = []) needs { std.tasks.Tasks } fails { Error } {
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, workers: u64 = 8, extra: [Picture] = [], extra2: [Picture] = []) needs { std.tasks.Tasks } fails { Error } {
     let current = avc_poc(pic,false,false)
     let mv = pic.mv
     let y = w*rows*256
@@ -1163,9 +1163,9 @@ priv fn avc_wave_picture(mut pic: Picture, active: AvcActivity, strengths: [AvcE
             let row = (first-start)/(n*n*w)
             // Keep the luma and chroma widths constant through reconstruction and filtering.
             if plane == 0 {
-                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra)
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,0,16,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             } else {
-                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra)
+                avc_wave(mut band[first-from..last-from],active,strengths,meta,jobs,coeffs,w,rows,plane,8,row,first,i,seams,complete,p,avc,sh,lists,mv,current,start,extra,extra2)
             }
             last = first
         }
@@ -1218,7 +1218,7 @@ priv fn avc_reconstruct_intra_mb(mut yuv: [i16], y_row_off: u64, u_row_off: u64,
 // Reconstruct and deblock one full 4:2:0 frame row-by-row on a single worker without seam channels or an edge table.
 @overflow(wrap)
 priv fn avc_reconstruct_frame(mut pic: Picture, meta: AvcMetadata, jobs: [AvcJob], coeffs: [AvcCoeff],
-    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, extra: [Picture] = []) fails { Error } {
+    w: u64, rows: u64, p: Pps, avc: Avc, sh: Slice, lists: RefLists, extra: [Picture] = [], extra2: [Picture] = []) fails { Error } {
     let y_size = w*rows*256
     let uv_size = y_size/4
     let stride_y = w*16
@@ -1242,7 +1242,7 @@ priv fn avc_reconstruct_frame(mut pic: Picture, meta: AvcMetadata, jobs: [AvcJob
             let job = jobs[addr]
             if job.reuse { continue }
             if job.copy {
-                let a = avc_ref_yuv(avc,extra,lists.frames[0][0])
+                let a = avc_ref_yuv(avc,extra,lists.frames[0][0],extra2)
                 for r in 0u64..16 {
                     let pos = y_row_off+r*stride_y+mx*16
                     copy_samples(mut pic.yuv,pos,a,pos,16)
@@ -1261,13 +1261,13 @@ priv fn avc_reconstruct_frame(mut pic: Picture, meta: AvcMetadata, jobs: [AvcJob
                 continue
             }
             let area_y = AvcArea { x: mx*16, y: my*16, offset: 0, w: 16, h: 16, stride: stride_y, height: rows*16, base: y_row_off+mx*16 }
-            inter_picture_plane(mut pic.yuv,0,0,mv,current,addr,area_y,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane(mut pic.yuv,0,0,mv,current,addr,area_y,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp&15 != 0 { avc_add_plane_tx(0,mb,p,coeffs,mut pic.yuv,y_row_off+mx*16,stride_y) }
             let area_u = AvcArea { x: mx*8, y: my*8, offset: y_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: u_row_off+mx*8 }
-            inter_picture_plane(mut pic.yuv,0,1,mv,current,addr,area_u,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane(mut pic.yuv,0,1,mv,current,addr,area_u,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp >= 16 { avc_add_plane_tx(1,mb,p,coeffs,mut pic.yuv,u_row_off+mx*8,stride_uv) }
             let area_v = AvcArea { x: mx*8, y: my*8, offset: y_size+uv_size, w: 8, h: 8, stride: stride_uv, height: rows*8, base: v_row_off+mx*8 }
-            inter_picture_plane(mut pic.yuv,0,2,mv,current,addr,area_v,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra)
+            inter_picture_plane(mut pic.yuv,0,2,mv,current,addr,area_v,avc,sh,lists,empty_res,true,mb.uniform,mut mc_left,mut mc_right,extra,extra2)
             if mb.cbp >= 16 { avc_add_plane_tx(2,mb,p,coeffs,mut pic.yuv,v_row_off+mx*8,stride_uv) }
         }
         if my+1 < rows {
