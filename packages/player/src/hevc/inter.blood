@@ -46,8 +46,6 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
     let y_in = first >= 0 && first+(h+extra).to_i64() <= height
     let margin = if chroma { 1i64 } else { 3i64 }
     let off_v = std.simd.i32x4.splat(blend.offset)
-    let sh_v = std.simd.i32x4.splat(blend.shift)
-    let sh_h = std.simd.i32x4.splat(shift)
     let x = 0u64
     if fy == 0 {
         let up = (14-depth).to_i32()
@@ -70,13 +68,13 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
                     let lo = if fx == 0 {
                         std.simd.i32x4.from_array([data[at].to_i32(),data[at+1].to_i32(),data[at+2].to_i32(),data[at+3].to_i32()])<<up_v
                     } else {
-                        fir_row4(data,at,kx,chroma)>>sh_h
+                        fir_row4(data,at,kx,chroma)>>std.simd.i32x4.splat(shift)
                     }
                     let slot = y*8+col_idx
                     if blend.first { prediction[slot].lo = lo }
                     else {
                         if blend.combine { lo += prediction[slot].lo }
-                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>std.simd.i32x4.splat(blend.shift),peak,rem)
                     }
                 }
             } else if !narrow4 && x_ok && y_in && blend.weight == 1 {
@@ -89,13 +87,13 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
                         Sum8 { lo: v.lo<<up_v, hi: v.hi<<up_v }
                     } else {
                         let v = fir_row(data,at,kx,chroma)
-                        Sum8 { lo: v.lo>>sh_h, hi: v.hi>>sh_h }
+                        fir_shift(v,0,shift)
                     }
                     let slot = y*8+col_idx
                     if blend.first { prediction[slot] = sums }
                     else {
                         if blend.combine { sums = fir_sum(sums,prediction[slot]) }
-                        let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                        let v = fir_shift(sums,blend.offset,blend.shift)
                         fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
                     }
                 }
@@ -138,23 +136,23 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
             let base_at = base_y+pos.to_u64()
             if narrow4 {
                 for y in 0u64..h {
-                    let lo = fir_column4_direct(data,base_at+y*pitch,pitch,ky,chroma)>>sh_h
+                    let lo = fir_column4_direct(data,base_at+y*pitch,pitch,ky,chroma)>>std.simd.i32x4.splat(shift)
                     let slot = y*8+col_idx
                     if blend.first { prediction[slot].lo = lo }
                     else {
                         if blend.combine { lo += prediction[slot].lo }
-                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                        fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>std.simd.i32x4.splat(blend.shift),peak,rem)
                     }
                 }
             } else {
                 for y in 0u64..h {
                     let raw = fir_column_direct(data,base_at+y*pitch,pitch,ky,chroma)
-                    let sums = Sum8 { lo: raw.lo>>sh_h, hi: raw.hi>>sh_h }
+                    let sums = fir_shift(raw,0,shift)
                     let slot = y*8+col_idx
                     if blend.first { prediction[slot] = sums }
                     else {
                         if blend.combine { sums = fir_sum(sums,prediction[slot]) }
-                        let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                        let v = fir_shift(sums,blend.offset,blend.shift)
                         fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
                     }
                 }
@@ -184,12 +182,12 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
                 }
             } else if narrow4 {
                 for j in 0u64..h+extra {
-                    line[j] = fir_narrow4(fir_row4(data,base_at+j*pitch,kx,chroma)>>sh_h)
+                    line[j] = fir_narrow4(fir_row4(data,base_at+j*pitch,kx,chroma)>>std.simd.i32x4.splat(shift))
                 }
             } else {
                 for j in 0u64..h+extra {
                     let v = fir_row(data,base_at+j*pitch,kx,chroma)
-                    line[j] = fir_narrow(Sum8 { lo: v.lo>>sh_h, hi: v.hi>>sh_h })
+                    line[j] = fir_narrow(fir_shift(v,0,shift))
                 }
             }
         } else {
@@ -212,7 +210,7 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
                 if blend.first { prediction[slot].lo = lo }
                 else {
                     if blend.combine { lo += prediction[slot].lo }
-                    fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>sh_v,peak,rem)
+                    fir_store4(mut output,dest+y*dst_pitch+x,(lo+off_v)>>std.simd.i32x4.splat(blend.shift),peak,rem)
                 }
             }
         } else if !narrow4 && blend.weight == 1 {
@@ -223,7 +221,7 @@ priv fn h_interpolate(mut output: [i16], mut prediction: [Sum8], s: HSequence, d
                 if blend.first { prediction[slot] = sums }
                 else {
                     if blend.combine { sums = fir_sum(sums,prediction[slot]) }
-                    let v = Sum8 { lo: (sums.lo+off_v)>>sh_v, hi: (sums.hi+off_v)>>sh_v }
+                    let v = fir_shift(sums,blend.offset,blend.shift)
                     fir_store(mut output,dest+y*dst_pitch+x,v,peak,rem)
                 }
             }
