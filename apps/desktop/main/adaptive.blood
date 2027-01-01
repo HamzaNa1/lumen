@@ -35,24 +35,25 @@ priv fn manifest(r: DecodeRequest, name: str, limit: u64) -> str needs { net.Htt
     bytes.to_str() ?? { fail wire.bad("Invalid adaptive playback manifest.") }
 }
 
-priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client.Variants, i: i64, height: i64)
+priv fn read_piece(mut cache: FragmentCache, r: DecodeRequest, schedule: client.Schedule, variants: client.Variants,
+    i: i64, height: i64, mut received: u64)
     -> AdaptivePiece needs { net.Http, PlayerTransfer } fails { wire.Error } {
     let duration = wire.piece_duration(schedule.duration,i)
     let start = (i*wire.PIECE_MS).to_f64()/1000.0
     let piece = AdaptivePiece { start, level: "${height}p", duration: schedule.duration.to_f64()/1000.0 }
     let rendition = variants.levels.find_index(|v| v.height == height) ?? { fail wire.bad("Unavailable quality.") }
-    let video = adaptive_fetch(r,"${height}p/$i.ts",16777216)?
-    if !video.is_empty() || !schedule.audio_tail(i) {
-        let data = stream.fragment(video.view_of(),stream.Segment {
-            index: i, duration, audio: false, height, width: variants.levels[rendition].width
-        })?
-        piece.movie = player.index(data.view_of()) catch { e => fail playback_error(e) }
-        piece.bytes = std.bytes.Bytes.into_vec(move data)
+    let video = adaptive_fragment(mut cache,r,stream.Segment {
+        index: i, duration, audio: false, height, width: variants.levels[rendition].width
+    },schedule.audio_tail(i),mut received)?
+    if !video.is_empty() {
+        piece.movie = player.index(video) catch { e => fail playback_error(e) }
+        piece.bytes = move video
     }
     if variants.audio {
-        let audio = adaptive_fetch(r,"audio/$i.ts",16777216)?
-        let data = stream.fragment(audio.view_of(),stream.Segment { index: i, duration, audio: true, include_preroll: true })?
-        let movie = player.index(data.view_of()) catch { e => fail playback_error(e) }
+        let data = adaptive_fragment(mut cache,r,stream.Segment {
+            index: i, duration, audio: true, include_preroll: true
+        },false,mut received)?
+        let movie = player.index(data) catch { e => fail playback_error(e) }
         let track = movie.tracks.pop() ?? { fail wire.bad("Empty audio piece.") }
         if track.kind != .Audio || track.samples.is_empty() { fail wire.bad("Missing audio in converted video.") }
         // Each piece restarts the encoder. Synthesize the priming block but present only samples inside the piece.
@@ -64,7 +65,7 @@ priv fn read_piece(r: DecodeRequest, schedule: client.Schedule, variants: client
             sample.pts -= offset
         }
         piece.movie.tracks.push(move track)
-        piece.bytes.append_move(std.bytes.Bytes.into_vec(move data))
+        piece.bytes.append_move(move data)
     }
     piece.movie.size = piece.bytes.len()
     piece.bitrate = (piece.bytes.len()*8000).to_i64()/duration
@@ -91,6 +92,7 @@ priv fn piece_capacity() -> u64 {
 }
 
 priv const PIECE_BUFFER_BYTES: u64 = 128*1048576
+priv const ADAPTIVE_BYTES: u64 = PIECE_BUFFER_BYTES+24*1048576
 
 priv struct PieceWindow {
     count: u64 = 0
@@ -123,6 +125,7 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
     }
     let schedule = cache.lanes[lane].schedule
     let i = schedule.index(client.media_clock(r.select.seconds))
+    cache.fragments.current = i
     let steps = std.num.clamp(r.select.step,-1000,1000)
     let direction = 0i64
     let first = true
@@ -132,11 +135,12 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
     while i < schedule.count {
         if !wait_for_room(mut window,consumed,0) || pieces.is_closed() { return }
         let before = std.sys.Clock.now()
-        let (part,cached) = adaptive_piece(mut cache,r,lane,i,height)?
+        let received = 0u64
+        let part = read_piece(mut cache.fragments,r,schedule,variants,i,height,mut received)?
         let now = std.sys.Clock.now()
         let ms = (now/1000000).to_i64()
         let seconds = wire.piece_duration(schedule.duration,i).to_f64()/1000.0
-        if !cached { throughput.sample(part.bytes.len().to_i64(),(now-before).to_f64()/1000000.0,seconds,ms) }
+        if received != 0 { throughput.sample(received.to_i64(),(now-before).to_f64()/1000000.0,seconds,ms) }
         part.network = (throughput.kbps()*1000.0).round().to_i64()
         if first {
             if r.select.step != 0 {
@@ -158,12 +162,14 @@ priv fn fetch_pieces(r: DecodeRequest, mut cache: PlaybackCache, pieces: std.syn
         let size = part.bytes.len()
         if size > PIECE_BUFFER_BYTES { fail wire.bad("Adaptive segment exceeds the playback buffer.") }
         if !wait_for_room(mut window,consumed,size) { return }
+        // Large subtitle attachments take precedence over keeping previously fetched fragments.
+        trim_fragments(mut cache.fragments,ADAPTIVE_BYTES-window.bytes-size)?
         let end = part.movie.duration
         if (pieces.send(.Ready { piece: move part })) is .Err(_) { return }
         window.bytes += size
         window.count += 1
         report_buffer(r.transfer,end)
-        if !cached && selected == "auto" {
+        if received != 0 && selected == "auto" {
             let ahead = pieces.len().to_i64()*wire.PIECE_MS
             height = client.adaptive_decision(levels,height,throughput,ahead,ms).height
         }

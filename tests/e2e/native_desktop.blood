@@ -549,6 +549,12 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         check((position - at).abs() < 0.25, "Switching to $quality moved the playhead from $at to $position")?
         buffered_video(mut app,3.5,true)?
     }
+    let current = client.media_clock(at)/wire.PIECE_MS
+    let received = 0u64
+    for request in requests_since(snapshot(edge)?,MEDIA_PREFIX) {
+        if wire.text(request,"path").contains("/audio/$current.ts?") { received += 1 }
+    }
+    check(received == 1,"Quality switches fetched the same audio segment $received times.")?
     for (key, target) in [("left", at - 10.0), ("right", at)] {
         let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
         let sought = native_video(mut app, "720p")?
@@ -607,6 +613,11 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     let paused = native_video(mut app,"360p")?
     check((client.real(paused,"positionSeconds")-7.0).abs() < 0.25,"Adaptive playback did not resume inside a segment.")?
     buffered_video(mut app,60.0,true)?
+    hold(edge,MEDIA_PREFIX)?
+    let _ = app.call(r#"{"cmd":"seek","seconds":5.0}"#)?
+    let back = native_video(mut app,"360p")?
+    check((client.real(back,"positionSeconds")-5.0).abs() < 0.25,"Buffering a minute evicted the paused segment.")?
+    set_rules(edge,[])?
     app.action("player-back","")?
     verify_hevc_playback(mut app,item_id(mut d,lab,token,movies,"Ten bit")?)?
     let tracks = item_id(mut d,lab,token,movies,"Tracks")?

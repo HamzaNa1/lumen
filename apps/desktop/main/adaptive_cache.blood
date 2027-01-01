@@ -6,19 +6,26 @@ priv struct AdaptiveLane {
     schedule: client.Schedule = client.Schedule {}
 }
 
-priv struct StoredPiece {
+priv struct StoredFragment {
     audio: u64
     index: i64
     height: i64
-    piece: AdaptivePiece
+    bytes: Vec<u8>
+}
+
+priv const FRAGMENT_CACHE_BYTES: u64 = 72*1048576
+
+priv struct FragmentCache {
+    current: i64 = 0
+    entries: Vec<StoredFragment> = []
+    bytes: u64 = 0
 }
 
 priv struct PlaybackCache {
     input: MediaInput = MediaInput { url: "", pin: "", transfer: 0 }
     index: player.Movie = player.Movie.new(0)
     lanes: Vec<AdaptiveLane> = []
-    pieces: Vec<StoredPiece> = []
-    bytes: u64 = 0
+    fragments: FragmentCache = FragmentCache {}
 }
 
 priv fn adaptive_lane(mut cache: PlaybackCache, r: DecodeRequest) -> u64 needs { net.Http, PlayerTransfer } fails { wire.Error } {
@@ -29,22 +36,35 @@ priv fn adaptive_lane(mut cache: PlaybackCache, r: DecodeRequest) -> u64 needs {
     cache.lanes.len()-1
 }
 
-priv fn adaptive_piece(mut cache: PlaybackCache, r: DecodeRequest, lane: u64, index: i64, height: i64)
-    -> (AdaptivePiece,bool) needs { net.Http, PlayerTransfer } fails { wire.Error } {
-    for entry in cache.pieces {
-        if entry.height == height && entry.index == index && entry.audio == r.select.audio { return (entry.piece.clone(),true) }
+// Retain the shared audio and multiple video qualities across overlapping seeks.
+priv fn trim_fragments(mut cache: FragmentCache, limit: u64) fails { wire.Error } {
+    while cache.entries.len() > 4*piece_capacity() || cache.bytes > limit {
+        // Keep the first presentation block when a large speculative tail exceeds the byte budget.
+        let current = cache.current
+        let i = cache.entries.find_index(|e| e.index != current) ?? 0
+        let removed = cache.entries.remove(i) ?? { fail wire.internal("Invalid playback cache.") }
+        cache.bytes -= removed.bytes.len()
     }
-    let part = read_piece(r,cache.lanes[lane].schedule,cache.lanes[lane].variants,index,height)?
-    // Keep untrimmed pieces so that track changes and paused frame steps can reuse the same bytes.
-    let size = part.bytes.len()
-    let limit = 25165824u64
-    if size <= limit {
-        while cache.pieces.len() >= 12 || cache.bytes+size > limit {
-            let removed = cache.pieces.remove(0) ?? { fail wire.internal("Invalid playback cache.") }
-            cache.bytes -= removed.piece.bytes.len()
-        }
-        cache.pieces.push(StoredPiece { audio: r.select.audio, index, height, piece: part.clone() })
-        cache.bytes += size
+}
+
+priv fn adaptive_fragment(mut cache: FragmentCache, r: DecodeRequest, request: stream.Segment, tail: bool, mut received: u64)
+    -> Vec<u8> needs { net.Http, PlayerTransfer } fails { wire.Error } {
+    let audio = std.num.max(1u64,r.select.audio)-1
+    let index = request.index
+    let height = request.height
+    if cache.entries.find_index(|e| e.audio == audio && e.index == index && e.height == height) is .Some(i) {
+        let hit = cache.entries.remove(i) ?? { fail wire.internal("Invalid playback cache.") }
+        let bytes = hit.bytes.clone()
+        cache.entries.push(move hit)
+        return move bytes
     }
-    (move part,false)
+    let level = if request.audio { "audio" } else { "${height}p" }
+    let input = adaptive_fetch(r,"$level/$index.ts",16777216)?
+    received += input.len()
+    if input.is_empty() && tail { return [] }
+    let bytes = std.bytes.Bytes.into_vec(stream.fragment(input.view_of(),request)?)
+    cache.bytes += bytes.len()
+    cache.entries.push(StoredFragment { audio, index, height, bytes: bytes.clone() })
+    trim_fragments(mut cache,FRAGMENT_CACHE_BYTES)?
+    move bytes
 }
