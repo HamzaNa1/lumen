@@ -1,0 +1,88 @@
+namespace stream
+
+pub fn avc_picture(data: [u8], key: bool) -> (std.bytes.Bytes,Vec<u8>) fails { wire.Error } {
+    if data.len() > 16777216 { fail invalid() }
+    let t = Track { audio:false }
+    picture(mut t,data,0,0,key)?
+    if t.units[0].key != key { fail invalid() }
+    let config = if key { avc_config(t.sps.view_of(),t.pps.view_of())? } else { [] }
+    (move t.payload,move config)
+}
+
+@derive(Copy)
+pub struct TimedSample {
+    pts: u64
+    dts: u64
+    duration: u64
+    key: bool
+    offset: u64
+    size: u64
+}
+
+pub struct SampleRun {
+    samples: Vec<TimedSample> = []
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn SampleRun.push(mut run: SampleRun, packet: [u8], pts: u64, dts: u64, duration: u64, key: bool)
+    fails { wire.Error } {
+    let n = run.samples.len()
+    if packet.is_empty() || packet.len() > 16777216 || run.data.len()+packet.len() > 33554432 || n >= 4096 ||
+        pts > 0x7fffffffffff || dts > 0x7fffffffffff || duration == 0 || duration > 0xffffffff ||
+        (pts.to_i64()-dts.to_i64()).abs() > 0x7fffffff { fail invalid() }
+    run.end_at(dts)?
+    run.samples.push(TimedSample { pts,dts,duration,key,offset:run.data.len(),size:packet.len() })
+    run.data.push_bytes(packet)
+}
+
+pub fn SampleRun.end_at(mut run: SampleRun, dts: u64) fails { wire.Error } {
+    let n = run.samples.len()
+    if n == 0 { return }
+    let start = run.samples[n-1].dts
+    if dts <= start || dts-start > 0xffffffff { fail invalid() }
+    run.samples[n-1].duration = dts-start
+}
+
+pub fn SampleRun.clear(mut run: SampleRun) {
+    run.samples.clear()
+    run.data.clear()
+}
+
+priv fn emit_run(mut bytes: std.bytes.Bytes, id: u32, track: SampleRun, audio: bool) -> u64 {
+    let (traf,run) = begin_run(mut bytes,id,track.samples[0].dts,audio)
+    for unit in track.samples {
+        bytes.push_u32_be(unit.duration.to_u32())
+        bytes.push_u32_be(unit.size.to_u32())
+        if !audio {
+            bytes.push_u32_be(if unit.key { 0x02000000 } else { 0x01010000 })
+            let offset = unit.pts.to_i64()-unit.dts.to_i64()
+            bytes.push_u32_be((offset&0xffffffff).to_u32())
+        }
+    }
+    bytes.put_u32_be(run+12,track.samples.len().to_u32())
+    end(mut bytes,run)
+    end(mut bytes,traf)
+    run+16
+}
+
+// Both truns address the same mdat relative to the beginning of moof.
+pub fn mp4_piece(sequence: u32, has_video: bool, video: SampleRun, audio: SampleRun) -> std.bytes.Bytes fails { wire.Error } {
+    if sequence == 0 || (!has_video && !video.samples.is_empty()) ||
+        (video.samples.is_empty() && audio.samples.is_empty()) { fail invalid() }
+    let bytes = std.bytes.Bytes.with_capacity(video.data.len()+audio.data.len()+256+video.samples.len()*16+audio.samples.len()*8)
+    let moof = begin_fragment(mut bytes,sequence)
+    let v = if video.samples.is_empty() { 0u64 } else { emit_run(mut bytes,1,video,false) }
+    let a = if audio.samples.is_empty() { 0u64 } else { emit_run(mut bytes,if has_video {2} else {1},audio,true) }
+    end(mut bytes,moof)
+    let data = atom(mut bytes,"mdat")
+    if v > 0 {
+        bytes.put_u32_be(v,bytes.len().to_u32())
+        bytes.push_bytes(video.data.view_of())
+    }
+    if a > 0 {
+        bytes.put_u32_be(a,bytes.len().to_u32())
+        bytes.push_bytes(audio.data.view_of())
+    }
+    end(mut bytes,data)
+    move bytes
+}

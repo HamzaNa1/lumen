@@ -8,6 +8,9 @@ on:
       runner:
         required: true
         type: string
+      windows-artifact:
+        description: Windows test bundle already built by the calling workflow.
+        type: string
       product:
         description: Product under test ('source', 'server', or 'desktop').
         default: source
@@ -20,7 +23,7 @@ permissions:
   contents: read
 jobs:
   windows:
-    if: inputs.runner == 'windows-latest'
+    if: inputs.runner == 'windows-latest' && inputs.windows-artifact == ''
     uses: ./.github/workflows/windows-build.yml
     with:
       artifact: windows-test-${{ inputs.product }}
@@ -39,16 +42,14 @@ jobs:
       - uses: actions/download-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: windows-test-${{ inputs.product }}
+          name: ${{ inputs.windows-artifact || needs.windows.outputs.artifact }}
       - uses: ./.github/actions/fetch-release-tags
         if: inputs.product != 'source'
       - uses: ./.github/actions/e2e-runtime
         with:
           browsers: ${{ inputs.project == 'native' && 'chromium' || inputs.project }}
           legacy: ${{ inputs.product != 'source' }}
-      - name: Install runtime for the released Electron desktop
-        if: runner.os == 'Linux' && inputs.project == 'native' && inputs.product == 'server'
-        run: sudo apt-get install -y --no-install-recommends mpv libmpv2 xvfb xauth
+          runtime: ${{ inputs.project == 'native' && inputs.product == 'server' && 'electron' || 'playback' }}
       - name: Run client scenarios
         shell: bash
         env:

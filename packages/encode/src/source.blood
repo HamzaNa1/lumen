@@ -1,0 +1,118 @@
+namespace encode
+
+pub struct Source {
+    priv reader: Reader
+    priv playback: player.Playback
+    duration: f64
+    fps: f64
+    audio: bool
+    video: bool
+}
+
+pub fn Source.open(size: u64, selection: player.Selection, load: (u64,u64) -> std.bytes.Bytes,
+    cancelled: () -> bool, through: f64 = 0.0, lookback: f64 = 0.0, borrow: bool = false, threads: u64 = 0)
+    -> Source needs { std.tasks.Tasks } fails { player.Error } {
+    let from = selection
+    from.seconds = std.num.max(0.0,selection.seconds-lookback)
+    let movie = if through > 0.0 { player.Movie.interval(size,from,through) } else { player.Movie.window(size,from.seconds) }
+    let reader = Reader { size,limit:256*1024*1024,ahead:65536 }
+    reader.index(mut movie,load,cancelled)?
+    // Keep an earlier picture available for padding without decoding a previous GOP on every final segment.
+    let target = if selection.seconds < movie.duration { selection } else { from }
+    indexed_source(move reader,move movie,target,borrow,threads)?
+}
+
+priv fn indexed_source(move reader: Reader, move movie: player.Movie, selection: player.Selection, borrow: bool = false, threads: u64 = 0)
+    -> Source needs { std.tasks.Tasks } fails { player.Error } {
+    let playback = if selection.video || selection.audio != 0 { player.Playback.open_deferred(move movie,selection,borrow,threads)? }
+        else { player.Playback.packets(move movie) }
+    if !playback.warning.is_empty() { fail .Unsupported }
+    Source { reader, duration:playback.duration, fps:playback.frame_rate,
+        video:!playback.video_codec.is_empty(),audio:!playback.audio_codec.is_empty(),playback }
+}
+
+pub fn Source.next(mut src: Source, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> Option<player.Chunk> needs { std.tasks.Tasks } fails { player.Error } {
+    src.reader.read = 0
+    loop {
+        if cancelled() { fail .Limit }
+        match src.playback.advance()? {
+            .End => return .None
+            .Read { sample } => {
+                let n = sample.size.to_u64()
+                if n == 0 { src.playback.supply([])?; continue }
+                let data = src.reader.fetch(sample.offset,n,65536,load,cancelled)?
+                src.playback.supply(data[..n])?
+            }
+            .Index { offset,size } => {
+                let data = src.reader.fetch(offset,size,65536,load,cancelled)?
+                src.playback.supply(data)?
+            }
+            .Present { chunk } => return .Some(move chunk)
+        }
+    }
+}
+
+pub fn Source.recycle(mut src: Source, mut frame: player.Frame) {
+    src.playback.recycle_samples(frame.take_video_buffer())
+}
+
+test "seeking the video track preserves YUV and the timestamp grid without decoding audio" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let select = player.Selection { seconds:0.343,audio:0 }
+        let src = Source.open(data.len(),select,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        assert !src.audio && src.video && (src.fps-24.0).abs() < 0.0001
+        let scaler = Scaler {}
+        let video = Video { width:74,height:44,main:true }
+        let frames = 0u64
+        while src.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            let f = move chunk
+            assert f.audio.samples.is_empty()
+            if f.frame.width == 0 { continue }
+            assert f.frame.yuv().is_some() && f.frame.rgba().is_empty()
+            assert (f.picture_time-(8+frames).to_f64()/24.0).abs() < 0.00001
+            let out = scaler.frame(mut f.frame,video,2,|| false)?
+            assert out.len() == 74*44*3/2 && out[0..74*44].any(|x| { x > 100 })
+            src.recycle(mut f.frame)
+            frames += 1
+        }
+        assert frames == 16
+        let audio = Source.open(data.len(),player.Selection { seconds:0.25,video:false },
+            |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        assert audio.audio && !audio.video
+        let info = audio.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        assert info is .Some(c) && c.start == 0.25 && c.audio.frames() > 0 && c.frame.width == 0
+        assert (try audio.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
+    }
+}
+
+test "scaling a borrowed reference matches an owned snapshot through frame reordering and retirement" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let v = Video { width:80,height:48,main:true }
+        let direct = Scaler.new()
+        let owned = Scaler.new()
+        let borrowed = false
+        for name in ["motion.mp4","motion-hevc.mp4","motion-vp9.webm","motion-av1.mp4",
+            "motion.webm","motion.m2v","motion.m4v","motion.ogv"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let select = player.Selection { audio:0 }
+            let source = Source.open(data.len(),select,|at,n| {
+                std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+            },|| false,0.0,0.0,true)?
+            let count = 0u64
+            while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                let item = move chunk
+                if item.frame.width == 0 { continue }
+                if item.frame.yuv().is_none() && item.frame.rgba().is_empty() { borrowed = true }
+                let actual = direct.frame_from(mut source,mut item.frame,v,2,|| false)?.to_vec()
+                source.playback.materialize(mut item.frame)?
+                assert actual.view_of() == owned.frame(mut item.frame,v,2,|| false)?
+                source.recycle(mut item.frame)
+                count += 1
+            }
+            assert count > 0
+        }
+        assert borrowed
+    }
+}

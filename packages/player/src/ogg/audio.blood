@@ -17,7 +17,9 @@ priv fn ogg_identify(id: u64, packet: [u8]) -> Option<Track> fails { Error } {
     if vorbis_packet(packet,1) && packet.len() >= 30 {
         config[1] = 30
         config.append_move(packet[..30].to_vec())
-        return .Some(Track { kind: .Audio, id, codec: "A_VORBIS", config, ogg: OggStream { headers: 2 } })
+        let nominal = std.bytes.load_u32_le(packet,20)
+        return .Some(Track { kind: .Audio, id, codec: "A_VORBIS", config, ogg: OggStream { headers: 2 },
+            metadata:Metadata { bitrate:if nominal < 0x80000000 { nominal.to_u64() } else { 0 } } })
     }
     if th_signature(packet,128) {
         let h = th_header(packet)?
@@ -33,14 +35,17 @@ priv fn ogg_headers(mut t: Track, packet: [u8]) fails { Error } {
     if packet.is_empty() { fail .Malformed }
     if t.codec == "Opus" {
         if packet.len() < 16 || std.bytes.find(packet,0,8,b"OpusTags") != 0 { fail .Malformed }
+        vorbis_comments(mut t,packet[8..]) ?? ()
         t.ogg.headers = 0
     } else if t.codec == "fLaC" {
+        if packet[0]&127 == 4 && packet.len() >= 4 { vorbis_comments(mut t,packet[4..]) ?? () }
         if packet[0]&128 != 0 { t.ogg.headers = 0 }
     } else {
         if t.ogg.headers == 2 {
             if t.kind == .Video {
                 if !th_signature(packet,129) { fail .Malformed }
             } else if !vorbis_packet(packet,3) { fail .Malformed }
+            if packet.len() >= 7 { vorbis_comments(mut t,packet[7..]) ?? () }
         } else {
             if packet.len() > 1048576 { fail .Limit }
             if t.kind == .Video {

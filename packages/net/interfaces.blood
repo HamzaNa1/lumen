@@ -13,7 +13,47 @@ priv struct InterfaceInfo {
 pub struct Interface {
     name: str
     address: str
+    mask: str = ""
     tunnel: bool
+}
+
+pub fn Interface.is_tunnel(info: Interface) -> bool {
+    if info.tunnel { return true }
+    let name = std.text.ascii_lower_str(info.name)
+    for prefix in ["tailscale","wg","zt","feth","utun","tun","tap","ipsec","nebula"] {
+        if name.starts_with(prefix) { return true }
+    }
+    if name.starts_with("wt") && name.len() > 2 && wire.digit(name.byte(2)) { return true }
+    for text in ["wireguard","zerotier","openvpn","netbird","vpn"] { if name.contains(text) { return true } }
+    false
+}
+
+priv fn lan_network(info: Interface) -> Option<(u32,u32)> {
+    if info.is_tunnel() || wire.host_scope(info.address) != "lan" { return .None }
+    let ip = std.sys.Ipv4Addr.parse(info.address) ?? { return .None }
+    let mask = std.sys.Ipv4Addr.parse(info.mask) ?? { return .None }
+    let hosts = std.u32.MAX-mask.bits()
+    if hosts < 3 || hosts > 0xffffff || (hosts & (hosts+1)) != 0 { return .None }
+    .Some((ip.bits(),hosts))
+}
+
+pub fn Interface.on_link(info: Interface, address: std.sys.Ipv4Addr) -> bool {
+    let (ip,hosts) = lan_network(info) ?? { return false }
+    (ip | hosts) == (address.bits() | hosts)
+}
+
+pub fn Interface.broadcast(info: Interface) -> Option<std.sys.Ipv4Addr> {
+    let (ip,hosts) = lan_network(info) ?? { return .None }
+    let target = std.sys.Ipv4Addr.from_bits(ip | hosts)
+    if wire.host_scope(target.text()) != "lan" { return .None }
+    .Some(target)
+}
+
+priv fn interface_address(addr: [u8]) -> str needs { Http } {
+    let host: [u8; 128] = [0;128]
+    if Http.address(addr,mut host) != 0 { return "" }
+    let end = std.bytes.find_byte(host,0,128,0)
+    std.text.from_utf8_slice(host[0..end]) ?? ""
 }
 
 pub fn interfaces() -> Vec<Interface> needs { Http, std.Unsafe } {
@@ -27,13 +67,31 @@ pub fn interfaces() -> Vec<Interface> needs { Http, std.Unsafe } {
         let v = entries.read_at(i.to_u64())
         if v.internal != 0 { continue }
         let name = string(v.name) ?? { continue }
-        let host: [u8; 128] = [0;128]
-        if Http.address(v.address,mut host) != 0 { continue }
-        let end = std.bytes.find_byte(host,0,128,0)
-        let address = std.text.from_utf8_slice(host[0..end]) ?? { continue }
+        let address = interface_address(v.address)
+        if address.is_empty() { continue }
+        let mask = interface_address(v.mask)
         let tunnel = true
         for n in 0..6u64 { if v.hardware[n] != 0 { tunnel = false } }
-        result.push(Interface { name,address,tunnel })
+        result.push(Interface { name,address,mask,tunnel })
     }
     result
+}
+
+test "interface discovery uses the subnet mask and avoids tunnels and point-to-point links" {
+    let nic = Interface { name: "en0", address: "10.1.5.12", mask: "255.255.252.0", tunnel: false }
+    let destination = nic.broadcast()
+    assert destination is .Some(ip) && ip.text() == "10.1.7.255"
+    for mask in ["255.255.255.254","255.255.255.255","255.255.0.250","0.0.0.0",""] {
+        nic.mask = mask.clone()
+        assert nic.broadcast() is .None
+    }
+    nic.mask = "255.255.255.0"
+    nic.name = "wg0"
+    assert nic.broadcast() is .None
+    nic.name = "en0"
+    nic.tunnel = true
+    assert nic.broadcast() is .None
+    nic.tunnel = false
+    nic.address = "203.0.113.1"
+    assert nic.broadcast() is .None
 }

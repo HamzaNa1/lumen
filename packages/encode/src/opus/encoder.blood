@@ -1,0 +1,212 @@
+namespace encode
+
+pub const OPUS_SAMPLES: u64 = 960
+priv const OPUS_SIZE: u64 = 479
+
+pub struct Opus {
+    priv long: player.Mdct
+    priv short: player.Mdct
+    priv window: Vec<f64> = player.vorbis_window(120)
+    priv overlap: [[f64;120];2] = [[0.0;120];2]
+    priv previous: [f64;2] = [0.0;2]
+    priv energy: [[f64;21];2] = [[0.0;21];2]
+    priv frames: u64 = 0
+}
+
+pub fn Opus.new() -> Opus fails { player.Error } {
+    Opus { long:player.Mdct.new(960)?,short:player.Mdct.new(120)? }
+}
+
+priv fn celt_attack(pcm: [f32]) -> bool {
+    let last = 0.0
+    for block in 0u64..8 {
+        let power = 0.0
+        for i in block*240..block*240+240 {
+            let v = pcm[i].to_f64()
+            power += v*v
+        }
+        if block > 0 && power > 0.01 && power > last*12.0 { return true }
+        last = std.num.max(last*0.5,power)
+    }
+    false
+}
+
+priv fn transform_celt(mut d: Opus, pcm: [f32], channel: u64, short: bool, mut spec: [f64;960])
+    fails { player.Error } {
+    let signal = [0.0f64;1080]
+    for i in 0u64..120 { signal[i] = d.overlap[channel][i] }
+    let prev = d.previous[channel]
+    for i in 0u64..960 {
+        let sample = pcm[2*i+channel].to_f64()
+        if !(sample >= -8.0 && sample <= 8.0) { fail .Audio }
+        signal[120+i] = sample*32768.0-prev*27853.0
+        prev = sample
+    }
+    d.previous[channel] = prev
+    for i in 0u64..120 { d.overlap[channel][i] = signal[960+i] }
+    let n = if short {120u64} else {960u64}
+    let at = n/2-60
+    let blocks = 960/n
+    let time = [0.0f64;1920]
+    let bins = [0.0f64;960]
+    for i in 0u64..blocks {
+        let start = i*n
+        for j in 0u64..120 {
+            time[at+j] = signal[start+j]*d.window[j]
+            time[at+n+j] = signal[start+n+j]*d.window[119-j]
+        }
+        for j in 120u64..n { time[at+j] = signal[start+j] }
+        if short { d.short.forward(time,mut bins,2.0/120.0)? }
+        else { d.long.forward(time,mut bins,2.0/960.0)? }
+        for j in 0u64..n { spec[i+blocks*j] = bins[j] }
+    }
+}
+
+priv fn opus_laplace(mut r: OpusWriter, model: u64, requested: i64) -> i64 {
+    let zero = player.O_LAPLACE[model]<<7
+    if requested == 0 { opus_code(mut r,0,zero,32768); return 0 }
+    let decay = player.O_LAPLACE[model+1]<<6
+    let pos = zero
+    let freq = 1+(((32736-zero)*(16384-decay))>>15)
+    let mag = 1i64
+    while mag < requested.abs() && pos+2*freq+1 < 32768 {
+        pos += 2*freq
+        freq = 1+(((freq-1)*decay)>>14)
+        mag += 1
+    }
+    if requested > 0 { pos += freq }
+    opus_code(mut r,pos,std.num.min(pos+freq,32768i64),32768)
+    if requested < 0 { -mag } else { mag }
+}
+
+priv fn coarse_energy(mut r: OpusWriter, mut d: Opus, levels: [[f64;21];2], intra: bool) {
+    let alpha = if intra { 0.0 } else { 0.5 }
+    let beta = if intra { 4915.0/32768.0 } else { 6554.0/32768.0 }
+    let bias = if intra { 294u64 } else { 252u64 }
+    let prior = [0.0f64;2]
+    for i in 0u64..21 {
+        for ch in 0u64..2 {
+            let prediction = alpha*std.num.max(-9.0,d.energy[ch][i])+prior[ch]
+            let delta = (levels[ch][i]-prediction).round().to_i64()
+            let q = opus_laplace(mut r,bias+2*i,delta).to_f64()
+            d.energy[ch][i] = prediction+q
+            prior[ch] += (1.0-beta)*q
+        }
+    }
+}
+
+priv fn fine_energy(mut r: OpusWriter, mut d: Opus, f: player.CeltFrame, levels: [[f64;21];2]) {
+    for i in 0u64..21 {
+        let bits = f.fine[i]
+        if bits == 0 { continue }
+        let count = 1i64<<bits
+        for ch in 0u64..2 {
+            let error = levels[ch][i]-d.energy[ch][i]
+            let q = std.num.clamp(((error+0.5)*count.to_f64()).floor().to_i64(),0,count-1)
+            opus_raw(mut r,q,bits)
+            d.energy[ch][i] += (q.to_f64()+0.5)/count.to_f64()-0.5
+        }
+    }
+}
+
+priv fn finish_energy(mut r: OpusWriter, mut d: Opus, f: player.CeltFrame, levels: [[f64;21];2]) {
+    for later in [false,true] {
+        for i in 0u64..21 {
+            if f.fine[i] >= 8 || f.priority[i] != later { continue }
+            if opus_tell(r)+2 > f.budget { return }
+            for ch in 0u64..2 {
+                let v = if levels[ch][i] > d.energy[ch][i] { 1i64 } else { 0i64 }
+                opus_raw(mut r,v,1)
+                d.energy[ch][i] += (v.to_f64()-0.5)/(2i64<<f.fine[i]).to_f64()
+            }
+        }
+    }
+}
+
+// A tone can dominate one narrow band. Give each extra pulse to the band with
+// the largest estimated error per coefficient, leaving most bits for the normal allocation.
+priv fn celt_boost(mut r: OpusWriter, levels: [[f64;21];2]) -> [i64;21] {
+    let score = [0.0f64;20]
+    let boost = [0i64;21]
+    let peak = -64.0
+    for i in 0u64..20 {
+        let n = 16*(player.O_BANDS[i+1]-player.O_BANDS[i])
+        score[i] = std.num.max(levels[0][i],levels[1][i])-0.5*n.to_f64().log2()
+        peak = std.num.max(peak,score[i])
+    }
+    let available = 4800i64
+    while available > 0 {
+        let best = 0u64
+        for i in 1u64..20 { if score[i] > score[best] { best = i } }
+        if score[best] < peak-4.0 { break }
+        let n = 16*(player.O_BANDS[best+1]-player.O_BANDS[best])
+        let step = player.celt_step(n)
+        if available < step { break }
+        boost[best] += step
+        score[best] -= step.to_f64()/(8*n).to_f64()
+        available -= step
+    }
+    let cost = 6i64
+    for i in 0u64..21 {
+        if boost[i] == 0 { opus_bit(mut r,false,cost); continue }
+        let step = player.celt_step(16*(player.O_BANDS[i+1]-player.O_BANDS[i]))
+        opus_bit(mut r,true,cost)
+        for _ in 1i64..boost[i]/step { opus_bit(mut r,true,1) }
+        opus_bit(mut r,false,1)
+        cost = std.num.max(2i64,cost-1)
+    }
+    boost
+}
+
+priv fn celt_parameters(mut r: OpusWriter, short: bool, dual: bool, levels: [[f64;21];2]) -> player.CeltFrame fails { player.Error } {
+    if short {
+        opus_bit(mut r,true,2)
+        for _ in 1u64..21 { opus_bit(mut r,false,4) }
+        opus_bit(mut r,false,1)
+    } else {
+        opus_bit(mut r,false,4)
+        for _ in 1u64..21 { opus_bit(mut r,false,5) }
+    }
+    opus_code(mut r,0,7,32)
+    let boost = celt_boost(mut r,levels)
+    opus_code(mut r,41,87,128)
+    let f = player.celt_fullband(OPUS_SIZE.to_i64()*8,opus_used(r),short,dual,boost)?
+    opus_bit(mut r,true,1)
+    opus_integer(mut r,21,22)
+    opus_bit(mut r,dual,1)
+    f
+}
+
+pub fn Opus.packet(mut d: Opus, pcm: [f32]) -> std.bytes.Bytes fails { player.Error } {
+    if pcm.len() != 1920 || d.frames >= 4294967296 { fail .Audio }
+    let short = celt_attack(pcm)
+    let spec = [[0.0f64;960];2]
+    let levels = [[0.0f64;21];2]
+    for ch in 0u64..2 {
+        transform_celt(mut d,pcm,ch,short,mut spec[ch])?
+        for i in 0u64..21 {
+            let from = player.O_BANDS[i].to_u64()*8
+            let end = player.O_BANDS[i+1].to_u64()*8
+            let gain = std.num.max(1e-12,celt_power(spec[ch][from..end]).sqrt())
+            levels[ch][i] = std.num.clamp(gain.log2()-player.O_MEANS[i].to_f64()/16.0,-28.0,24.0)
+            for k in from..end { spec[ch][k] /= gain }
+        }
+    }
+    let correlation = 0.0
+    for k in 0u64..800 { correlation += spec[0][k]*spec[1][k] }
+    let dual = correlation.abs() < 7.0
+    let intra = d.frames%50 == 0
+    let r = OpusWriter {}
+    opus_bit(mut r,false,15)
+    opus_bit(mut r,false,1)
+    opus_bit(mut r,short,3)
+    opus_bit(mut r,intra,3)
+    coarse_energy(mut r,mut d,levels,intra)
+    let f = celt_parameters(mut r,short,dual,levels)?
+    fine_energy(mut r,mut d,f,levels)
+    celt_shapes(mut r,spec,f)?
+    if f.anti { opus_raw(mut r,0,1) }
+    finish_energy(mut r,mut d,f,levels)
+    d.frames += 1
+    opus_finish(mut r,OPUS_SIZE)?
+}

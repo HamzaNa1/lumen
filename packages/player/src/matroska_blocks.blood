@@ -40,6 +40,44 @@ priv fn lace_sizes(data: [u8], mode: u8, mut pos: u64) -> Vec<u64> fails { Error
     sizes
 }
 
+priv fn pcm_bit_rate(t: Track) -> u64 {
+    if t.kind == .Audio && t.depth <= 64 && (t.codec == "sowt" || t.codec == "twos" || t.codec == "float") {
+        t.depth*t.channels*t.rate
+    } else { 0u64 }
+}
+
+// After a range seek the first millisecond timestamp is rounded. Intersect the possible
+// origins of adjacent blocks before locking to their sample count.
+priv fn matroska_pcm_clock(mut t: Track, tick: f64) {
+    if t.ordered != 0 || t.samples.is_empty() || pcm_bit_rate(t) == 0 { return }
+    let first = t.samples[0]
+    let low = 0.0
+    let high = 0.0
+    let fixed = true
+    let expected = first.pts
+    for i in 0u64..std.num.min(64u64,t.samples.len()) {
+        let s = t.samples[i]
+        let delta = s.pts-expected
+        if delta < high-tick-0.0000001 || delta > low+tick+0.0000001 { break }
+        low = std.num.min(low,delta)
+        high = std.num.max(high,delta)
+        if s.size != first.size && (s.size > first.size || i+1 < t.samples.len()) { fixed = false }
+        expected += s.duration
+    }
+    let shift = (low+high)*0.5
+    if fixed && first.duration > 0.0 {
+        let origin = first.pts+t.delay
+        let grid = (origin/first.duration).round()*first.duration-origin
+        if grid >= high-tick*0.5-0.0000001 && grid <= low+tick*0.5+0.0000001 { shift = grid }
+    }
+    expected = first.pts+shift
+    for s in mut t.samples {
+        if (s.pts-expected).abs() <= tick+0.0000001 { s.pts = expected }
+        expected = s.pts+s.duration
+    }
+    t.ordered = t.samples.len()
+}
+
 priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, duration: f64, group: bool, key: bool) fails { Error } {
     let track = vint(bytes,false)?
     let i = 0u64
@@ -49,8 +87,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
     if pos >= size || pos > bytes.len() { fail .Truncated }
     let flags = bytes[pos-1]
     let mode = (flags>>1)&3
-    let rel = std.bytes.load_u16_be(bytes,track.width).to_i64()
-    if rel >= 32768 { rel -= 65536 }
+    let rel = std.bytes.load_i16_be(bytes,track.width)
     let seconds = (m.mkv.timestamp+rel.to_f64())*m.mkv.scale-m.tracks[i].delay
     if seconds < -60.0 || seconds > 31536000.0 { fail .Malformed }
     let sizes: Vec<u64> = if mode == 0 { [size-pos] } else { lace_sizes(bytes,mode,mut pos)? }
@@ -60,6 +97,8 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         duration/sizes.len().to_f64()
     } else { m.tracks[i].frame_duration }
     let t = m.tracks[i]
+    let pcm_bits = pcm_bit_rate(t)
+    let fitting = m.jumped && pcm_bits != 0 && t.ordered == 0
     if t.kind == .Audio && t.rate != 0 {
         if t.codec == "Opus" { length = opus_samples(bytes[pos..])?.to_f64()/48000.0 }
         if (t.codec == ".mp3" || t.codec == ".mp2" || t.codec == ".mp1") && bytes.len() >= pos+4 {
@@ -72,9 +111,7 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
                 length = asset.ticks.to_f64()/asset.clock.to_f64()
             }
         }
-        // Millisecond timestamps round a 512-sample block alternately to 10 or 11 ms.
-        // Preserve the sample clock across rounding, while respecting real discontinuities.
-        if m.jumped && (t.samples.is_empty() || (t.vorbis.tick != 0 && t.samples.len() == 1)) {
+        if m.jumped && pcm_bits == 0 && t.codec != "fLaC" && (before == 0 || (t.vorbis.tick != 0 && before == 1)) {
             // The first Vorbis packet only primes the overlap. Its successor also needs an absolute sample time.
             let step = if t.vorbis.tick != 0 { t.vorbis.tick.to_f64()/t.rate.to_f64() } else { length }
             if step > 0.0 {
@@ -82,16 +119,14 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
                 if (nearest-seconds).abs() <= m.mkv.scale { seconds = nearest }
             }
         }
-        if !t.samples.is_empty() {
+        // A rounded container timestamp must not interrupt a continuous sample clock.
+        if !fitting && !t.samples.is_empty() {
             let prev = t.samples[t.samples.len()-1]
             let expected = prev.pts+prev.duration
             if prev.duration > 0.0 && (seconds-expected).abs() <= m.mkv.scale+0.0000001 { seconds = expected }
         }
     }
     let lossless: Option<Flac> = if t.codec == "fLaC" { match try flac_info(t.config) { .Ok(d) => .Some(d), .Err(_) => .None } } else { .None }
-    let pcm_bits = if (t.codec == "sowt" || t.codec == "twos" || t.codec == "float") && t.kind == .Audio && t.depth <= 64 {
-        t.depth*t.channels*t.rate
-    } else { 0u64 }
     let intra = m.tracks[i].kind != .Video || (if group { key } else { flags&128 != 0 })
     let mlp = t.codec == "mlpa"
     let wma: Option<WmaFormat> = if wma_track_codec(t) { .Some(wma_format(t)?) } else { .None }
@@ -104,6 +139,10 @@ priv fn matroska_packet(mut m: Movie, bytes: [u8], offset: u64, size: u64, durat
         if lossless is .Some(info) && pos < bytes.len() {
             if (try flac_header(info,bytes[pos..])) is .Ok(h) {
                 length = h.count.to_f64()/info.rate.to_f64()
+                if m.jumped && before == 0 && n == 0 {
+                    let exact = h.start.to_f64()/info.rate.to_f64()-m.tracks[i].delay
+                    if (exact-seconds).abs() <= m.mkv.scale { seconds = exact }
+                }
             }
         }
         if pcm_bits != 0 {

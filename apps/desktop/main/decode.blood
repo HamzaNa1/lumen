@@ -12,6 +12,7 @@ priv struct DecodeRequest {
 
 priv enum DecodeEvent {
     Loaded { duration: f64, video: str, audio: str, warning: str, fps: f64 }
+    SoftwareVideo { reason: str }
     Rendition { name: str, bitrate: i64 }
     Decoded { chunk: player.Chunk, network: i64 }
     End
@@ -46,25 +47,33 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
     output.send(Decoded { generation: request.generation, event: move event }) is .Ok(_)
 }
 
+priv fn take_rgb(free: std.sync.Channel<player.RgbBuffer>) -> player.RgbBuffer {
+    match free.try_recv() { .Ok(b) => move b, .Err(_) => player.RgbBuffer.empty() }
+}
+
 // Decode the next picture while this one is converted to display RGB and scaled.
 priv fn texture_worker(
-    input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
+    input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
     free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
 ) needs { std.tasks.Tasks, std.sys.Fs } {
-    let target = VideoTarget {}
     let renderer = player.VideoRenderer.new()
     let captions = player.CaptionPainter.new(true)
     let generation = 0u64
     loop {
         let msg = input.recv() ?? { break }
-        if sizes.try_recv() is .Ok(size) { target = size }
+        let target = sizes.with(|mut size| size)
         if msg.generation < target.generation { continue }
         if msg.generation != generation { captions.reset(); generation = msg.generation }
         let event = match move msg.event {
             .Decoded { chunk, network } => {
-                let rgb_buf = match free_rgb.try_recv() { .Ok(b) => move b, .Err(_) => player.RgbBuffer.empty() }
-                let spent = renderer.render_reusing(mut chunk.frame,target.width,target.height,move rgb_buf)
-                if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
+                if chunk.frame.hardware() {
+                    provide { player.PlaybackTasks(player.RENDER_WORKERS) } { renderer.finish_surface(mut chunk.frame) }
+                } else if chunk.frame.width > 0 {
+                    let spent = provide { player.PlaybackTasks(player.RENDER_WORKERS) } {
+                        renderer.render_reusing(mut chunk.frame,target.width,target.height,take_rgb(free_rgb))
+                    }
+                    if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
+                }
                 provide { SystemCaptionFonts } { captions.render(mut chunk,target.width,target.height) }
                 DecodeEvent.Decoded { chunk: move chunk, network }
             }
@@ -76,9 +85,9 @@ priv fn texture_worker(
 
 priv fn play_source(
     request: DecodeRequest, mut source: MediaInput, mut index: player.Movie,
-    commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>,
-    free_yuv: std.sync.Channel<player.VideoBuffer>
-) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
+    commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
+) needs { VideoHost, net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
     let movie = if index.covers(request.select) { std.mem.replace(mut index,player.Movie.new(0)) }
         else { open_movie(mut source,request.select)? }
     let playback = player.Playback.open_deferred(move movie,request.select) catch { e => fail playback_error(e) }
@@ -88,44 +97,45 @@ priv fn play_source(
         video: playback.video_codec.clone(), audio: playback.audio_codec.clone()
     }
     if (output.send(Decoded { generation, event: move ready })) is .Err(_) { return }
-    loop {
-        while free_yuv.try_recv() is .Ok(buf) { playback.recycle_samples(move buf) }
-        if commands.is_closed() || commands.len() > 0 {
-            index = player.Playback.into_index(move playback)
-            return
-        }
-        let step = playback.advance_cached(|s| {
-            source.pages.any(|page| s.offset >= page.offset && s.offset+s.size.to_u64() <= page.offset+page.bytes.len())
-        }) catch { e => fail playback_error(e) }
-        match move step {
-            .Index { offset, size } => {
-                let data = read_range(mut source,offset,size)?
-                playback.supply(data) catch { e => fail playback_error(e) }
-            }
-            .Read { sample } => {
-                let data = read_range(mut source,sample.offset,sample.size.to_u64())?
-                playback.supply_owned(move data) catch { e => fail playback_error(e) }
-            }
-            .Present { chunk } => {
-                if !send_chunk(request,move chunk,source.network,output) { return }
-            }
-            .End => {
-                if (output.send(Decoded { generation, event: .End })) is .Err(_) { return }
-                index = player.Playback.into_index(move playback)
-                return
-            }
-        }
+    let workers = playback.decode_workers()
+    let state = std.sync.Mutex.new(Direct {
+        playback: move playback, input: std.mem.replace(mut source,MediaInput { transfer: 0, url: "", pin: "" })
+    })
+    let packets = PacketSource.Direct {
+        requests: std.sync.Channel.new<FetchRequest>(1), replies: std.sync.Channel.new<Result<Vec<u8>,wire.Error>>(1)
     }
+    let device = state.with(|mut x| video_device(x.playback))
+    defer { release_video(mut device) }
+    let failure: Option<wire.Error> = .None
+    scope {
+        let reader = fork { read_worker(state,packets) }
+        provide { player.PlaybackTasks(workers) } {
+            if (try decode_packets(request,state,commands,output,sizes,free_yuv,free_rgb,packets,mut device)) is .Err(e) { failure = .Some(move e) }
+        }
+        if packets is .Direct { requests, .. } { std.sync.Channel.close(requests) }
+        std.tasks.Task.join_ok(move reader)
+    }
+    release_packets(move packets)
+    let done = std.sync.Mutex.into_inner(move state)
+    source = move done.input
+    if failure is .Some(e) { fail e }
+    if done.error is .None { index = player.Playback.into_index(move done.playback) }
 }
 
-priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>)
-    needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
+priv fn decode_source(
+    request: DecodeRequest, mut cache: PlaybackCache,
+    commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
+) needs { VideoHost, net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
     cache.input.transfer = request.transfer
-    if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output,free_yuv)? }
-    adaptive_source(request,mut cache,commands,output)?
+    if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output,sizes,free_yuv,free_rgb)? }
+    adaptive_source(request,mut cache,commands,output,sizes,free_yuv,free_rgb)?
 }
 
-priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
+priv fn decode_worker(
+    commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
+) needs { VideoHost, net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
     let cache = PlaybackCache {}
     loop {
         let request = commands.recv() ?? { break }
@@ -136,7 +146,7 @@ priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.syn
             cache.input.file = request.file.clone()
         }
         if request.url.is_empty() && request.file.path.is_empty() { continue }
-        match try decode_source(request,mut cache,commands,output,free_yuv) {
+        match try decode_source(request,mut cache,commands,output,sizes,free_yuv,free_rgb) {
             .Ok(_) => {}
             .Err(e) => {
                 let event = DecodeEvent.Failed { message: e.message.clone() }

@@ -1,0 +1,112 @@
+namespace encode
+
+test "VP8 fractional search costs agree with bilinear samples at every phase" {
+    let ref = [0u8;544]
+    let original_u8 = [0u8;256]
+    let original = [0i16;256]
+    for i in 0u64..ref.len() { ref[i] = ((i*111+i*i/3)&255).to_u8() }
+    for i in 0u64..original.len() {
+        original_u8[i] = ref[i*2]
+        original[i] = ref[i*2].to_i16()
+    }
+    for fx in 0u64..8 {
+        for fy in 0u64..8 {
+            let expected = 0u64
+            for i in 0u64..256 {
+                let at = i/16*32+i%16
+                let a = ref[at].to_u64()*(8-fx)+ref[at+1].to_u64()*fx
+                let b = ref[at+32].to_u64()*(8-fx)+ref[at+33].to_u64()*fx
+                let value = (a*(8-fy)+b*fy+32)/64
+                expected += (original[i].to_i64()-value.to_i64()).unsigned_abs()
+            }
+            assert vp_linear_cost(ref,0,32,original_u8,original,fx,fy) == expected
+            for limit in [1u64,expected/2,expected,expected+1] {
+                let score = vp_linear_cost(ref,0,32,original_u8,original,fx,fy,limit)
+                assert std.num.min(limit,score) == std.num.min(limit,expected)
+            }
+        }
+    }
+}
+
+test "VP8 predicted planes pass the quantizer bound only when every transform vanishes" {
+    let position = player.VpPos { x:0,y:0,w:1,h:1 }
+    let pred = [128i16;384]
+    let pixels = [128i16;384]
+    for q in 0u64..384 {
+        let steps = vp_steps(q)
+        for error in [0i16,1,2,4,8,16,32,64,127] {
+            for i in 0u64..384 {
+                pixels[i] = if (i/4+q)%3 == 0 { 128-error } else { 128+error }
+            }
+            let full = VpTokens {}
+            let fast = VpTokens {}
+            let expected = [0u8;384]
+            let actual = [128u8;384]
+            for plane in 0u64..3 {
+                vp_code_plane(pixels,pred,mut expected,position,plane,steps,mut full)
+                vp_code_plane(pixels,pred,mut actual,position,plane,steps,mut fast,true)
+            }
+            assert full.mask == fast.mask && full.end == fast.end
+            assert actual == expected
+        }
+    }
+}
+
+test "VP8 references survive WebM, multiple token partitions, motion, filtering and golden refresh" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
+        let v = Video { width:158,height:94,bitrate:250000,gop:16 }
+        let source = Source.open(data.len(),player.Selection { audio:0 },|at,n| {
+            std.bytes.Bytes.from_vec(data[at..at+n].to_vec())
+        },|| false)?
+        let encoder = Vp8.new(v,3)?
+        let scaler = Scaler {}
+        let run = stream.SampleRun {}
+        let webm = webm_header(v,false,1.0)?
+        let expected: Vec<Vec<u8>> = []
+        while source.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            let item = move chunk
+            if item.frame.width == 0 { continue }
+            let input = scaler.frame(mut item.frame,v,2,|| false)?
+            let i = encoder.frame
+            let bytes = encoder.picture(input,|| false)?
+            expected.push(encoder.last.clone())
+            run.push(bytes.view_of(),i*3750,i*3750,3750,i%v.gop == 0)?
+            if i == 15 || i == 23 {
+                let piece = webm_piece(true,run,stream.SampleRun {})?
+                webm.push_bytes(piece.view_of())
+                run.clear()
+            }
+        }
+        let file = webm.view_of()
+        let decoded = Source.open(file.len(),player.Selection { audio:0 },|at,n| {
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false)?
+        let index = 0u64
+        while decoded.next(|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+            if chunk.frame.width == 0 { continue }
+            let .Some(image) = chunk.frame.yuv() else { fail player.Error.Video }
+            let reference = expected[index]
+            for i in 0u64..3 {
+                let plane = image.planes[i]
+                let pitch = if i == 0 { 160u64 } else { 80u64 }
+                let base = if i == 0 { 0u64 } else { (3+i)*80*48 }
+                for y in 0u64..plane.height {
+                    for x in 0u64..plane.width {
+                        assert sample8(image,plane.offset+y*plane.stride+x).to_u8() == reference[base+y*pitch+x]
+                    }
+                }
+            }
+            index += 1
+        }
+        assert index == 24
+        let probe = Vp8.new(v,3)?
+        let solid = Vec.filled(v.width*v.height*3/2,128u8)
+        for i in 0u64..2 {
+            let polls = 0u64
+            assert (try probe.picture(solid,|| { polls += 1; polls >= (v.height+15)/16 })) is .Err(.Limit)
+            assert probe.frame == i
+            let _ = probe.picture(solid,|| false)?
+        }
+    }
+}

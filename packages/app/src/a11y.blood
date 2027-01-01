@@ -235,7 +235,13 @@ pub fn a11y_snapshot(a: App) -> str {
 
     let tc_json = if a.dialog != "settings" || a.category != "Transcoding" { "{}" } else { j_obj([
         "\"loadError\":${j_str(a.encoding.load_error)}",
-        "\"encoderOptions\":${option_pairs(ENCODERS, ENCODER_LABELS)}",
+        "\"encoderOptions\":${option_pairs(ENCODERS[..a.encoder_count()], ENCODER_LABELS[..a.encoder_count()])}",
+        "\"encoderWarning\":${j_str(a.encoder_warning())}",
+        "\"encoderTest\":${a.can_test_encoder()}",
+        "\"testRunning\":${a.encoding.encoder_status is .Testing}",
+        "\"testFailed\":${a.encoding.encoder_status is .Failed(_)}",
+        "\"testMessage\":${j_str(a.encoder_message())}",
+        "\"saveBlocked\":${a.encoder_blocked()}",
         "\"loaded\":${a.encoding.loaded}",
         "\"dirty\":${a.encoding.dirty()}",
         "\"saving\":${a.encoding.saving}",
@@ -243,7 +249,6 @@ pub fn a11y_snapshot(a: App) -> str {
         "\"saveError\":${j_str(a.encoding.save_error)}",
         "\"enabled\":${a.encoding.enabled}",
         "\"encoder\":${j_str(a.encoding.encoder)}",
-        "\"ffmpeg\":${j_str(a.encoding.ffmpeg)}",
         "\"gpus\":${j_str(a.encoding.gpus)}",
         "\"softwareVideo\":${a.encoding.software_video}",
         "\"threads\":${j_str(a.encoding.threads)}",

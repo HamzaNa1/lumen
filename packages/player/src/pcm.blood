@@ -81,7 +81,12 @@ priv fn wave_format(data: [u8]) -> Track fails { Error } {
     let stride = std.bytes.load_u16_le(data,12).to_u64()
     let depth = std.bytes.load_u16_le(data,14).to_u64()
     let speaker_mask = if channels == 3 { 0xbu32 } else { 0u32 }
-    if code == 0x160 || code == 0x161 { return wma_track(data,code,channels,rate)? }
+    let bitrate = std.bytes.load_u32_le(data,8).to_u64()*8
+    if code == 0x160 || code == 0x161 {
+        let t = wma_track(data,code,channels,rate)?
+        t.metadata.bitrate = bitrate
+        return move t
+    }
     if code == 0xfffe {
         if data.len() < 40 || std.bytes.load_u16_le(data,16) < 22 || std.bytes.load_u16_le(data,18).to_u64() > depth { fail .Malformed }
         if std.bytes.find(data,26,40,b"\x00\x00\x00\x00\x10\x00\x80\x00\x00\xaa\x00\x38\x9b\x71") != 26 { fail .Unsupported }
@@ -93,7 +98,7 @@ priv fn wave_format(data: [u8]) -> Track fails { Error } {
     if (code == 6 || code == 7) && depth != 8 { fail .Malformed }
     if stride*8 != channels*depth { fail .Malformed }
     let codec = if code == 6 { "alaw" } else if code == 7 { "ulaw" } else if code == 3 { "float" } else if depth == 8 { "raw " } else { "sowt" }
-    Track { id: 1, kind: .Audio, codec, channels, rate, depth, speaker_mask }
+    Track { id: 1, kind: .Audio, codec, channels, rate, depth, speaker_mask, metadata:Metadata { bitrate } }
 }
 
 priv fn aiff_format(data: [u8], compressed: bool) -> Track fails { Error } {
@@ -199,6 +204,10 @@ priv fn pcm_file(mut m: Movie, data: [u8], aiff: bool) -> bool fails { Error } {
                     return false
                 }
             }
+        }
+        if m.headers && m.tracks[0].metadata.bitrate > 0 {
+            m.duration = (size-offset).to_f64()*8.0/m.tracks[0].metadata.bitrate.to_f64()
+            return true
         }
         if wma_track_codec(m.tracks[0]) {
             m.offset = start+offset

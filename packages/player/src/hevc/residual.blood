@@ -24,7 +24,10 @@ priv fn h_bypass(mut c: Entropy, n: i64) -> i64 fails { Error } {
     if n <= 0 { return 0 }
     let nu = n.to_u64()
     if nu <= 16 {
-        if c.avail < nu { cabac_refill(mut c,nu)? }
+        if c.avail < nu {
+            cabac_refill(mut c,nu)
+            if c.truncated { fail .Truncated }
+        }
         // Each bypass step divides by the same range. Decode the quotient bits together.
         let word = c.offset>>(48-n)
         let v = word/c.range
@@ -107,13 +110,13 @@ priv fn h_magnitudes(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64
     // Before the first one, contexts advance from 1 to 3 and stay there. All later flags use context 0.
     let i = 0u64
     while i < flag_count && i < 2 && greater_one == 0 {
-        greater_one = cabac_read(mut window,mut c,base+i+1)?.to_u64()<<i
+        greater_one = cabac_read(mut window,mut c,base+i+1).to_u64()<<i
         i += 1
     }
     if i < flag_count && greater_one == 0 {
         let model = c.state[base+3]
         while i < flag_count && greater_one == 0 {
-            let code = cabac_next(mut window,mut c,model)?
+            let code = cabac_next(mut window,mut c,model)
             model = code>>1
             greater_one = (code&1).to_u64()<<i
             i += 1
@@ -123,21 +126,25 @@ priv fn h_magnitudes(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64
     if i < flag_count {
         let model = c.state[base]
         while i < flag_count {
-            let code = cabac_next(mut window,mut c,model)?
+            let code = cabac_next(mut window,mut c,model)
             model = code>>1
             greater_one |= (code&1).to_u64()<<i
             i += 1
         }
         c.state[base] = model
     }
-    let greater_two = if greater_one != 0 { cabac_read(mut window,mut c,HC_G2+set)?.to_u64() } else { 0u64 }
+    let greater_two = if greater_one != 0 { cabac_read(mut window,mut c,HC_G2+set).to_u64() } else { 0u64 }
     cabac_commit(mut c,window)
+    if c.truncated { fail .Truncated }
     // Only the first magnitude above one has a greater-than-two flag. After eight coefficients every level has a remainder.
     let first = greater_one&(0u64-greater_one)
     let escapes = (greater_one-first*(1-greater_two))|(((1u64<<n)-1)&~255u64)
     if escapes != 0 && s.aligned { c.range = 256 }
     let sign_n = if hide { n-1 } else { n }
-    if c.avail < sign_n { cabac_refill(mut c,sign_n)? }
+    if c.avail < sign_n {
+        cabac_refill(mut c,sign_n)
+        if c.truncated { fail .Truncated }
+    }
     // All consecutive bypass flags share the range. One quotient supplies the signs and short Rice codes.
     let bits = c.offset.to_u64()/c.range.to_u64()
     let signs = (bits>>(48-sign_n)).to_i64()
@@ -166,7 +173,10 @@ priv fn h_magnitudes(mut c: Entropy, s: HSequence, stat: u64, range: i64, n: u64
                 value += if s.extended { h_escape(mut c,rice+1,range)? } else { extension(mut c,rice+1)? }
             } else { value += h_bypass(mut c,rice)? }
             if escapes != 0 {
-                if c.avail <= 16 { cabac_refill(mut c,0)? }
+                if c.avail <= 16 {
+                    cabac_refill(mut c,0)
+                    if c.truncated { fail .Truncated }
+                }
                 bits = c.offset.to_u64()/c.range.to_u64()
             }
         }
@@ -334,7 +344,7 @@ priv fn h_coeffs_fast(
             let model = c.state[context]
             while true {
                 count -= 1
-                let next = cabac_next(mut window,mut c,model)?
+                let next = cabac_next(mut window,mut c,model)
                 model = next>>1
                 flags = (flags<<1)|(next&1).to_u64()
                 if count <= 1 || ((contexts>>(4*(count-1)))&15) != offset { break }
@@ -344,9 +354,10 @@ priv fn h_coeffs_fast(
         if count > 0 {
             flags <<= 1
             let context = if at == 0 { sig_base } else { sub_base+2 }
-            if (infer && flags == 0) || cabac_read(mut window,mut c,context)? != 0 { flags |= 1 }
+            if (infer && flags == 0) || cabac_read(mut window,mut c,context) != 0 { flags |= 1 }
         }
         cabac_commit(mut c,window)
+        if c.truncated { fail .Truncated }
         if flags == 0 { continue }
         let n = flags.popcount()
         let set = if !luma { 4u64 } else if i > 0 { 2u64 } else { 0u64 }

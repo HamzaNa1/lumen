@@ -1,0 +1,71 @@
+namespace app
+
+priv fn watch_speed(mut a: App, speed: f64) {
+    if speed == a.watch.speed { return }
+    a.watch.speed = speed
+    if !a.player.session_id.is_empty() {
+        a.emit(cmd_watch_speed(a.desktop,wire.WatchSpeed { session: a.player.session_id.clone(), speed }))
+    }
+}
+
+priv fn reset_correction(mut a: App) {
+    a.watch.correction = client.Drift {}
+    a.watch.drift_ms = 0
+    watch_speed(mut a,1.0)
+}
+
+priv fn correction_label(speed: f64) -> str {
+    if speed == 1.0 { return "In sync" }
+    let label = if speed > 1.0 { "Catching up" } else { "Easing back" }
+    "$label (${std.text.fmt_f64_fixed(speed,3)}×)"
+}
+
+priv fn align_group_playback(mut a: App, pb: str) {
+    if !a.watch.pending_position || !a.player.ready || a.player.session_id.is_empty() ||
+        a.player.seeking || a.player.buffering { return }
+    a.watch.pending_position = false
+    let pos = watch_target(a,pb)
+    if (pos-a.player.position).abs() > 0.08 { seek_player(mut a,pos) }
+}
+
+// Only fresh player samples can measure drift. Group state can arrive long
+// after the previous frame, even when both viewers are perfectly in sync.
+priv fn watch_sample(mut a: App, repeated: bool = false) {
+    if !in_watch_group(a) { return }
+    let pb = wire.field(a.watch.active_json,"playback")
+    if !a.watch.connected || a.watch.rejoining || a.offline || !a.watch.actions.playback.is_empty() ||
+        a.player.id.is_empty() || wire.text(pb,"itemId") != a.player.id {
+        reset_correction(mut a)
+        return
+    }
+    align_group_playback(mut a,pb)
+    if !a.player.seeking { share_watch_buffer(mut a) }
+    // A rate change can make WebKit fire timeupdate and waiting at the
+    // same media timestamp. Neither event is a new measurement of drift.
+    if repeated && a.watch.speed != 1.0 && !a.player.paused && !a.player.seeking { return }
+    if !a.player.ready || a.player.seeking || a.player.buffering || a.player.ended || a.player.blocked ||
+        !a.player.error.is_empty() || a.player.session_id.is_empty() {
+        reset_correction(mut a)
+        return
+    }
+    if !a.watch.waiting_summary.is_empty() {
+        watch_ready(mut a)
+        return
+    }
+    if a.player.paused != wire.flag(pb,"paused") || wire.integer(pb,"updatedAtMs") <= 0 ||
+        (a.watch.clock.best < 0 && a.wall_ms <= 0) {
+        reset_correction(mut a)
+        return
+    }
+    let position = client.media_clock(a.player.position)
+    let target = client.media_clock(watch_target(a,pb))
+    a.watch.drift_ms = target-position
+    // Some browsers flush queued audio on every rate change. Only the
+    // desktop mixer can taper continuously without interrupting the output.
+    let correction = a.watch.correction.correct(position,target,a.player.paused,watch_now(a),a.desktop)
+    watch_speed(mut a,correction.speed)
+    if correction.seek >= 0 {
+        a.watch.catchup_seeks += 1u32
+        seek_player(mut a,correction.seek.to_f64()/1000.0)
+    }
+}

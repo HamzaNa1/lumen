@@ -94,7 +94,7 @@ priv fn avc_extend(src: [i16], x: i64, y: i64, width: u64, b: AvcBlock, depth: i
             }
         }
     }
-    if chroma { avc_chroma(extended,0,edge,mut out) }
+    if chroma { avc_chroma(extended,0,edge,depth,mut out) }
     else { avc_luma(extended,2*pitch+2,edge,depth,mut out) }
 }
 
@@ -122,7 +122,7 @@ priv fn avc_sample_block(src: [i16], mv: Motion, block: AvcBlock, depth: i64, ch
         if depth <= 10 && end <= width.to_i64() {
             if chroma {
                 if (b.fx == 0 || end < width.to_i64()) && (b.fy == 0 || max_y < b.height.to_i64()) {
-                    avc_chroma(src,start,b,mut out)
+                    avc_chroma(src,start,b,depth,mut out)
                     return 0
                 }
             } else if (b.fx == 0 || (x >= 2 && end+3 <= width.to_i64())) &&
@@ -156,7 +156,7 @@ priv fn avc_blend(mut out: [i16], at: u64, a: [i16], b: [i16], w: u64, weight: B
     if weight.w0+weight.w1 == 1i64<<weight.shift && weight.offset == 0 {
         if weight.w1 == 0 { copy_samples(mut out,at,a,0,w); return }
         if weight.w0 == 0 { copy_samples(mut out,at,b,0,w); return }
-        if weight.w0 == weight.w1 { blend_samples(mut out,at,w,a,b,true); return }
+        if weight.w0 == weight.w1 { blend_samples(mut out,at,w,a,b); return }
     }
     let k = 0u64
     let peak = (1i64<<depth)-1
@@ -237,7 +237,7 @@ priv fn avc_partition(mut pixels: [i16], current: i64, packed: bool, pos: MbPos,
     }
 }
 
-@inline
+@inline(always)
 priv fn same_prediction(a: [Motion;2], b: [Motion;2]) -> bool {
     a[0].index == b[0].index && a[0].x == b[0].x && a[0].y == b[0].y &&
         a[1].index == b[1].index && a[1].x == b[1].x && a[1].y == b[1].y
@@ -245,10 +245,8 @@ priv fn same_prediction(a: [Motion;2], b: [Motion;2]) -> bool {
 
 @overflow(wrap)
 priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current: i64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists,
-    part: Part, motion: [Motion;2], r: [i16], empty: bool) {
+    part: Part, motion: [Motion;2], r: [i16], empty: bool, mut left: [i16], mut right: [i16], extra: [Picture] = [], extra2: [Picture] = []) {
     let depth = avc.config.sps.depth
-    let ref0 = if motion[0].index < 0 { 0u64 } else { lists.frames[0][motion[0].index.to_u64()] }
-    let a = avc.refs[ref0].yuv
     let n = area.w/4
     let m = area.h/4
     let sx = yes(plane != 0)
@@ -257,50 +255,107 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
         origin: area.offset, x: area.x+part.x*n, y: area.y+part.y*m,
         vertical_scale: 0
     }
-    let start = 0u64
     let zero = std.simd.i16x8.splat(0)
     let max_v = std.simd.i16x8.splat(((1i64<<depth)-1).to_i16())
-    if motion[0].index >= 0 && motion[1].index < 0 {
-        let w0 = sh.weights[0][motion[0].index.to_u64()]
+    let dbase = area.base+part.y*m*block.stride+part.x*n-origin
+    let single = if motion[0].index >= 0 && motion[1].index < 0 { 0u64 }
+        else if motion[0].index < 0 && motion[1].index >= 0 { 1u64 } else { 2u64 }
+    if single < 2 {
+        let mv = motion[single]
+        let w0 = sh.weights[single][mv.index.to_u64()]
         if w0.gain[plane] == (1i64<<sh.denom[plane]) && w0.add[plane] == 0 {
-            let left = [0i16;256]
-            let l = avc_sample_block(a,motion[0],block,depth,sx!=0,mut left)
-            let src = if l == 0 { left[..] } else { a[l-1..] }
+            let src_pic = avc_ref_yuv(avc,extra,lists.frames[single][mv.index.to_u64()],extra2)
+            let l = avc_sample_block(src_pic,mv,block,depth,sx!=0,mut left)
+            let src = if l == 0 { left[..] } else { src_pic[l-1..] }
             let pitch = if l == 0 { block.w } else { block.stride }
-            let dbase = area.base+part.y*m*block.stride+part.x*n-origin
+            if empty {
+                for y in 0u64..block.h { copy_samples(mut pixels,dbase+y*block.stride,src,y*pitch,block.w) }
+                return
+            }
+            let rbase = part.y*m*4*n+part.x*n
+            let rstride = 4*n
+            if block.w == 16 {
+                let z16 = std.simd.i16x16.splat(0)
+                let m16 = std.simd.i16x16.splat(((1i64<<depth)-1).to_i16())
+                for y in 0u64..block.h {
+                    let sum = std.simd.i16x16.load_slice(src,y*pitch)+std.simd.i16x16.load_slice(r,rbase+y*rstride)
+                    std.simd.i16x16.store_slice(i16x16_max(z16,i16x16_min(m16,sum)),mut pixels,dbase+y*block.stride)
+                }
+                return
+            }
+            if block.w == 8 {
+                for y in 0u64..block.h {
+                    let sum = std.simd.i16x8.load_slice(src,y*pitch)+std.simd.i16x8.load_slice(r,rbase+y*rstride)
+                    std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(max_v,sum)),mut pixels,dbase+y*block.stride)
+                }
+                return
+            }
             for y in 0u64..block.h {
                 let dest = dbase+y*block.stride
                 let s0 = y*pitch
-                if empty {
-                    copy_samples(mut pixels,dest,src,s0,block.w)
-                    continue
-                }
-                let from = (part.y*m+y)*4*n+part.x*n
-                let i = 0u64
-                while i+8 <= block.w {
-                    let sum = std.simd.i16x8.load_slice(src,s0+i)+std.simd.i16x8.load_slice(r,from+i)
-                    std.simd.i16x8.store_slice(std.simd.i16x8.max(zero,std.simd.i16x8.min(max_v,sum)),mut pixels,dest+i)
-                    i += 8
-                }
-                while i < block.w { pixels[dest+i] = clip_pixel(src[s0+i].to_i64()+r[from+i].to_i64(),depth); i += 1 }
+                let from = rbase+y*rstride
+                for i in 0u64..block.w { pixels[dest+i] = clip_pixel(src[s0+i].to_i64()+r[from+i].to_i64(),depth) }
             }
             return
         }
     }
+    let ref0 = if motion[0].index < 0 { 0u64 } else { lists.frames[0][motion[0].index.to_u64()] }
     let ref1 = if motion[1].index < 0 { 0u64 } else { lists.frames[1][motion[1].index.to_u64()] }
-    let b = avc.refs[ref1].yuv
-    let left = [0i16;256]
-    let right = [0i16;256]
+    let a = avc_ref_yuv(avc,extra,ref0,extra2)
+    let b = avc_ref_yuv(avc,extra,ref1,extra2)
     let l = avc_sample_block(a,motion[0],block,depth,sx!=0,mut left)
     let z = avc_sample_block(b,motion[1],block,depth,sx!=0,mut right)
     let blend = prediction_weights(motion,sh,plane,current,avc.config.pps.bipred)
+    let src_u = if l == 0 { left[..] } else { a[l-1..] }
+    let pitch_u = if l == 0 { block.w } else { block.stride }
+    let src_v = if z == 0 { right[..] } else { b[z-1..] }
+    let pitch_v = if z == 0 { block.w } else { block.stride }
+    if blend.w0 == blend.w1 && blend.offset == 0 && blend.w0+blend.w1 == 1i64<<blend.shift {
+        let rbase = part.y*m*4*n+part.x*n
+        let rstride = 4*n
+        if block.w == 16 {
+            let one16 = std.simd.i16x16.splat(1)
+            let z16 = std.simd.i16x16.splat(0)
+            let m16 = std.simd.i16x16.splat(((1i64<<depth)-1).to_i16())
+            for y in 0u64..block.h {
+                let pred = (std.simd.i16x16.load_slice(src_u,y*pitch_u)+std.simd.i16x16.load_slice(src_v,y*pitch_v)+one16)>>one16
+                let out_v = if empty { pred } else {
+                    i16x16_max(z16,i16x16_min(m16,pred+std.simd.i16x16.load_slice(r,rbase+y*rstride)))
+                }
+                std.simd.i16x16.store_slice(out_v,mut pixels,dbase+y*block.stride)
+            }
+            return
+        }
+        if block.w == 8 {
+            let one8 = std.simd.i16x8.splat(1)
+            for y in 0u64..block.h {
+                let pred = (std.simd.i16x8.load_slice(src_u,y*pitch_u)+std.simd.i16x8.load_slice(src_v,y*pitch_v)+one8)>>one8
+                let out_v = if empty { pred } else {
+                    std.simd.i16x8.max(zero,std.simd.i16x8.min(max_v,pred+std.simd.i16x8.load_slice(r,rbase+y*rstride)))
+                }
+                std.simd.i16x8.store_slice(out_v,mut pixels,dbase+y*block.stride)
+            }
+            return
+        }
+        for y in 0u64..block.h {
+            let dest = dbase+y*block.stride
+            let u0 = y*pitch_u
+            let v0 = y*pitch_v
+            let from = rbase+y*rstride
+            for i in 0u64..block.w {
+                let pred = (src_u[u0+i].to_i64()+src_v[v0+i].to_i64()+1)>>1
+                pixels[dest+i] = if empty { pred.to_i16() } else { clip_pixel(pred+r[from+i].to_i64(),depth) }
+            }
+        }
+        return
+    }
     for y in 0u64..block.h {
-        let dest = area.base+(part.y*m+y)*block.stride+part.x*n-origin
-        let u = if l == 0 { left[y*block.w..] } else { a[l-1+y*block.stride..] }
-        let v = if z == 0 { right[y*block.w..] } else { b[z-1+y*block.stride..] }
+        let dest = dbase+y*block.stride
+        let u = src_u[y*pitch_u..]
+        let v = src_v[y*pitch_v..]
         avc_blend(mut pixels,dest,u,v,block.w,blend,depth)
         if !empty {
-            let from = start+(part.y*m+y)*4*n+part.x*n
+            let from = (part.y*m+y)*4*n+part.x*n
             let i = 0u64
             while i+8 <= block.w {
                 let sum = std.simd.i16x8.load_slice(pixels,dest+i)+std.simd.i16x8.load_slice(r,from+i)
@@ -315,30 +370,26 @@ priv fn avc_partition_plane(mut pixels: [i16], origin: u64, plane: u64, current:
     }
 }
 
-@inline(always)
-priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool) {
-    let base = avc_motion_index(field,addr*16)
+priv fn avc_regions(field: AvcMotionField, addr: u64, whole: bool, emit: (Part,[Motion;2]) -> ()) {
+    let grid = avc_grid(field,addr)
+    let base = grid.base
     let vectors = field.pairs.view_of()
     let first = vectors[base]
-    let same = whole
-    if !same {
-        same = true
-        for i in 1u64..16 {
-            if !same_prediction(first,vectors[base+i]) { same = false; break }
-        }
-    }
-    if same {
-        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,Part {},first,r,empty)
-        return
-    }
-    let solid = [false;4]
+    let quads = grid.shift == 1
+    if whole || grid.shift == 2 { emit(Part {},first); return }
+    let solid = [true;4]
     let used = [false;4]
-    let index = [base,base+2,base+8,base+10]
+    let index = if quads { [base,base+1,base+2,base+3] } else { [base,base+2,base+8,base+10] }
+    let same = true
     for g in 0u64..4 {
         let k = index[g]
         let mv = vectors[k]
-        solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
+        if !quads {
+            solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
+        }
+        if !solid[g] || !same_prediction(mv,first) { same = false }
     }
+    if same { emit(Part {},first); return }
     for g in 0u64..4 {
         if used[g] { continue }
         let x = g%2*2
@@ -353,61 +404,26 @@ priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: A
                 part.h = 4
                 used[g+2] = true
             }
-            avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty)
+            emit(part,mv)
         } else {
             for j in 0u64..4 {
                 let pair = vectors[index[g]+j/2*4+j%2]
                 let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
-                avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,pair,r,empty)
+                emit(part,pair)
             }
         }
     }
 }
 
+@inline(always)
+priv fn inter_picture_plane(mut pixels: [i16], origin: u64, plane: u64, field: AvcMotionField, current: i64, addr: u64, area: AvcArea, avc: Avc, sh: Slice, lists: RefLists, r: [i16], empty: bool, whole: bool, mut left: [i16], mut right: [i16], extra: [Picture] = [], extra2: [Picture] = []) {
+    avc_regions(field,addr,whole,|part,mv| {
+        avc_partition_plane(mut pixels,origin,plane,current,area,avc,sh,lists,part,mv,r,empty,mut left,mut right,extra,extra2)
+    })
+}
+
 priv fn inter_picture(mut pixels: [i16], field: AvcMotionField, current: i64, packed: bool, pos: MbPos, avc: Avc, sh: Slice, lists: RefLists, r: [i64], empty: bool, whole: bool) {
-    let base = avc_motion_index(field,pos.addr*16)
-    let vectors = field.pairs.view_of()
-    let first = vectors[base]
-    let same = whole
-    if !same {
-        same = true
-        for i in 1u64..16 {
-            if !same_prediction(first,vectors[base+i]) { same = false; break }
-        }
-    }
-    if same {
-        avc_partition(mut pixels,current,packed,pos,avc,sh,lists,Part {},first,r,empty)
-        return
-    }
-    let solid = [false;4]
-    let used = [false;4]
-    let index = [base,base+2,base+8,base+10]
-    for g in 0u64..4 {
-        let k = index[g]
-        let mv = vectors[k]
-        solid[g] = same_prediction(mv,vectors[k+1]) && same_prediction(mv,vectors[k+4]) && same_prediction(mv,vectors[k+5])
-    }
-    for g in 0u64..4 {
-        if used[g] { continue }
-        let x = g%2*2
-        let y = g/2*2
-        let mv = vectors[index[g]]
-        if solid[g] {
-            let part = Part { x,y,w: 2,h: 2 }
-            if g%2 == 0 && !used[g+1] && solid[g+1] && same_prediction(mv,vectors[index[g+1]]) {
-                part.w = 4
-                used[g+1] = true
-            } else if g < 2 && solid[g+2] && same_prediction(mv,vectors[index[g+2]]) {
-                part.h = 4
-                used[g+2] = true
-            }
-            avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,mv,r,empty)
-        } else {
-            for j in 0u64..4 {
-                let pair = vectors[index[g]+j/2*4+j%2]
-                let part = Part { x: x+j%2, y: y+j/2, w: 1, h: 1 }
-                avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,pair,r,empty)
-            }
-        }
-    }
+    avc_regions(field,pos.addr,whole,|part,mv| {
+        avc_partition(mut pixels,current,packed,pos,avc,sh,lists,part,mv,r,empty)
+    })
 }

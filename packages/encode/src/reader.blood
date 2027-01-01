@@ -1,0 +1,152 @@
+namespace encode
+
+pub const PROBE_BYTES: u64 = 48*1024*1024
+
+pub struct Reader {
+    size: u64
+    read: u64 = 0
+    limit: u64 = PROBE_BYTES
+    ahead: u64 = 4096
+    priv start: u64 = 0
+    priv page: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+pub fn Reader.fetch(mut reader: Reader, at: u64, need: u64, ahead: u64,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> [u8] fails { player.Error } {
+    if at > reader.size || need > reader.size-at || reader.size > 9007199254740991 { fail .Truncated }
+    if need == 0 || need > 33554432 || cancelled() { fail .Limit }
+    if at < reader.start || at+need > reader.start+reader.page.len() {
+        if reader.read > reader.limit || need > reader.limit-reader.read { fail .Limit }
+        let n = std.num.min(reader.limit-reader.read,std.num.min(reader.size-at,std.num.max(need,ahead)))
+        reader.start = at
+        reader.page = load(at,n)
+        if reader.page.len() != n { fail .Truncated }
+        reader.read += n
+    }
+    reader.page.view_range(at-reader.start,reader.page.len())
+}
+
+priv fn Reader.block(mut reader: Reader, at: u64, n: u64, load: (u64,u64) -> std.bytes.Bytes,
+    cancelled: () -> bool) -> std.bytes.Bytes fails { player.Error } {
+    let _ = reader.fetch(at,n,256,load,cancelled)?
+    if at == reader.start && n == reader.page.len() { return std.mem.replace(mut reader.page,std.bytes.Bytes.new()) }
+    std.bytes.Bytes.from_vec(reader.page.view_range(at-reader.start,at-reader.start+n).to_vec())
+}
+
+priv fn read_interval(mut reader: Reader, mut movie: player.Movie,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) -> bool fails { player.Error } {
+    movie.read_interval(|at,n| { try reader.block(at,n,load,cancelled) })?
+}
+
+pub fn Reader.index(mut reader: Reader, mut movie: player.Movie,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
+    loop {
+        if read_interval(mut reader,mut movie,load,cancelled)? { break }
+        let data = reader.fetch(movie.offset,movie.needed,if movie.needed == 8 { 8 } else { reader.ahead },load,cancelled)?
+        if movie.feed(data)? { break }
+    }
+}
+
+pub fn probe(size: u64, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool,
+    limit: u64 = PROBE_BYTES) -> player.Probe fails { player.Error } {
+    let reader = Reader { size,limit }
+    let first = reader.fetch(0,8,8,load,cancelled)?
+    if first[..4] == b"\x89PNG" || first[..3] == b"\xff\xd8\xff" || first[..4] == b"RIFF" {
+        if first[..4] != b"RIFF" || reader.fetch(0,12,12,load,cancelled)?[8..12] == b"WEBP" {
+            if size > MAX_ARTWORK { fail .Limit }
+            let input = reader.fetch(0,size,0,load,cancelled)?
+            let info = image.inspect(input,image.Caps { max_pixels:33554432, max_chunks:65536 }) ?? { fail .Malformed }
+            let codec = match info.format { .Png => "png",.Jpeg => "mjpeg",.Webp => "webp",_ => fail .Unsupported }
+            return player.Probe { duration:-1,read:reader.read,streams:[player.StreamInfo { kind:.Video,ordinal:0,codec,
+                width:info.w.to_u64(),height:info.h.to_u64(),selected:true }] }
+        }
+    }
+    let movie = player.Movie.headers(size)
+    reader.index(mut movie,load,cancelled)?
+    for i in 0u64..movie.tracks.len() {
+        if movie.chapter_samples(i) {
+            for j in 0u64..movie.tracks[i].samples.len() {
+                let sample = movie.tracks[i].samples[j]
+                let n = std.num.min(4098u64,sample.size.to_u64())
+                if n == 0 { continue }
+                let data = reader.fetch(sample.offset,n,4096,load,cancelled)?
+                movie.add_chapter(sample,data[..n])?
+            }
+        } else if movie.tracks[i].needs_preview() && !movie.tracks[i].samples.is_empty() {
+            let sample = movie.tracks[i].samples[0]
+            let n = std.num.min(65536u64,sample.size.to_u64())
+            if n == 0 { continue }
+            let data = reader.fetch(sample.offset,n,0,load,cancelled)?
+            movie.tracks[i].preview(data[..n]) ?? ()
+        }
+    }
+    if cancelled() { fail .Limit }
+    movie.describe(reader.read)?
+}
+
+test "header probe enforces a read budget and skips media data" {
+    provide { std.sys.Host } {
+        let file = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let info = probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false)?
+        assert info.duration == 20010 && info.read < 22000
+        assert info.streams.len() == 2 && info.streams[0].codec == "h264" && info.streams[1].codec == "aac"
+        assert info.streams[0].video.profile == "High" && info.streams[0].video.fps == 24.0
+        assert info.streams[0].video.refs == 4 && info.streams[0].bitrate > 0
+        assert info.streams[1].rate == 48000 && info.streams[1].selected
+        let tiles = std.sys.Fs.read("tests/fixtures/hevc-tiles.mkv")?
+        let hevc = probe(tiles.len(),|at,n| std.bytes.Bytes.from_vec(tiles[at..at+n].to_vec()),|| false)?
+        let video = hevc.streams[0].video
+        assert hevc.read < tiles.len() && video.profile == "Main 10" && video.bits == 10
+        assert video.level == 150 && video.refs > 0 && video.transfer == 1
+        let piece = player.Movie.interval(file.len(),player.Selection { seconds:12.0,audio:0 },16.0)
+        let reader = Reader { size:file.len(),limit:12288 }
+        let unused = std.bytes.find(file,0,file.len(),b"stco")+512
+        let read_earlier_chunks = false
+        reader.index(mut piece,|at,n| {
+            if at <= unused && at+n > unused { read_earlier_chunks = true }
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false)?
+        assert !read_earlier_chunks
+        assert !piece.tracks[0].samples.is_empty() && piece.tracks[1].samples.is_empty()
+        assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| true)) is .Err(.Limit)
+        assert (try probe(file.len(),|at,n| { std.bytes.Bytes.from_vec(file[at..at+n].to_vec()) },|| false,128)) is .Err(.Limit)
+        for (name,stream,bitrate) in [("sweep.mp3",0u64,128124u64),("playback-dts.mkv",1,768000),
+            ("playback-ac3.mkv",1,384000),("playback-eac3.mkv",1,192000),("reservoir.mka",0,128000),
+            ("packed.wma",0,48000),("motion.ogv",1,112000),("motion.mpg",1,96000),("motion.avi",0,101971)] {
+            let input = std.sys.Fs.read("tests/fixtures/$name")?
+            let details = probe(input.len(),|at,n| { std.bytes.Bytes.from_vec(input[at..at+n].to_vec()) },|| false)?
+            assert details.streams[stream].bitrate == bitrate
+            if name == "motion.avi" { assert details.read < 16384 }
+        }
+    }
+}
+
+test "a durationless Matroska recording finds its final block without walking intervening clusters" {
+    let head = std.bytes.Bytes.new()
+    let _ = head.push_hex_decoded("1a45dfa38018538067ff1654ae6b97ae95d781018381018685565f565038e086b08110ba8110")?
+    let _ = head.push_hex_decoded("1f43b675ffe78100a3858100008000")?
+    let group = std.bytes.Bytes.new()
+    ebml_field(mut group,0xa1,b"\x81\x00\x19\x80\x00")
+    ebml_uint(mut group,0x9b,40)
+    let cluster = std.bytes.Bytes.new()
+    ebml_uint(mut cluster,0xe7,7200000)
+    ebml_field(mut cluster,0xa0,group.view_of())
+    let tail = std.bytes.Bytes.new()
+    ebml_field(mut tail,0x1f43b675,cluster.view_of())
+    ebml_field(mut tail,0xec,b"a stray \x1f\x43\xb6\x75\x80")
+    let size = 40u64*1024*1024*1024
+    let report = probe(size,|at,n| {
+        let bytes = std.bytes.Bytes.new()
+        if at < head.len() && n <= 4096 {
+            bytes.push_bytes(head.view_range(at,std.num.min(at+n,head.len())))
+            while bytes.len() < n { bytes.push_byte(0) }
+        } else if at+n == size && n >= tail.len() && n <= 1048576 {
+            bytes.push_bytes(Vec.filled(n-tail.len(),0u8))
+            bytes.push_bytes(tail.view_of())
+        }
+        bytes
+    },|| false,2097152)?
+    assert report.duration == 7200065
+    assert report.read <= 1048576+3*4096
+    assert report.streams.len() == 1 && report.streams[0].codec == "vp8"
+}

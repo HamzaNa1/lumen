@@ -1,0 +1,161 @@
+namespace player
+
+// ST 377-1 links a TimelineTrack's edit rate to the length in its Sequence by instance UID.
+@derive(Copy)
+priv struct MxfSequence {
+    hi: u64
+    lo: u64
+    rate: f64 = 0.0
+    units: u64 = 0
+}
+
+priv fn mxf_rate(value: [u8]) -> f64 {
+    if value.len() != 8 { return 0.0 }
+    let num = std.bytes.load_u32_be(value,0)
+    let den = std.bytes.load_u32_be(value,4)
+    if den == 0 { 0.0 } else { num.to_f64()/den.to_f64() }
+}
+
+priv fn mxf_sequence(mut m: Movie, uid: [u8], rate: f64, units: u64) fails { Error } {
+    if uid.len() != 16 || (units == 0 && rate == 0.0) { return }
+    let hi = std.bytes.load_u64_be(uid,0)
+    let lo = std.bytes.load_u64_be(uid,8)
+    for s in mut m.sequences {
+        if s.hi != hi || s.lo != lo { continue }
+        if rate > 0.0 { s.rate = rate }
+        if units > 0 { s.units = units }
+        if s.rate > 0.0 && s.units > 0 && s.units < 1u64<<50 {
+            m.duration = std.num.max(m.duration,s.units.to_f64()/s.rate)
+        }
+        return
+    }
+    if m.sequences.len() >= 512 { fail .Limit }
+    m.sequences.push(MxfSequence { hi,lo,rate,units })
+}
+
+priv fn mxf_picture(label: [u8]) -> str fails { Error } {
+    if label.len() != 16 || std.bytes.load_u32_be(label,8) != 0x04010202 { fail .Unsupported }
+    let code = std.bytes.load_u16_be(label,12)
+    match code {
+        0x0101 | 0x0102 | 0x0103 | 0x0104 | 0x0105 | 0x0106 | 0x0107 | 0x0108 | 0x0109 => "mp2v"
+        0x0110 => "mp1v"
+        0x0120 => "mp4v"
+        0x0131 | 0x0132 => "avc1"
+        0x0141 | 0x0142 | 0x0143 | 0x0144 | 0x0145 | 0x0146 => "hvc1"
+        0x0201 | 0x0202 => "dvvideo"
+        0x0301 => "jpeg2000"
+        0x0306 => "prores"
+        0x0309 => "ffv1"
+        _ if code>>8 == 0x71 => "dnxhd"
+        _ if code>>8 == 0x72 => "vc1"
+        _ => fail .Unsupported
+    }
+}
+
+priv fn mxf_set(mut m: Movie, kind: u8, data: [u8]) fails { Error } {
+    let pos = 0u64
+    let fields = 0u64
+    let rate = 0.0
+    let units = 0u64
+    let uid = data[..0]
+    let id = 0u64
+    let bits = 0u64
+    let channels = 0u64
+    let width = 0u64
+    let height = 0u64
+    let display = 0.0
+    let layout = 0u8
+    let coding = data[..0]
+    let audio_rate = 0.0
+    while pos < data.len() {
+        fields += 1
+        if fields > 2048 { fail .Limit }
+        if pos+4 > data.len() { fail .Truncated }
+        let tag = std.bytes.load_u16_be(data,pos)
+        let size = std.bytes.load_u16_be(data,pos+2).to_u64()
+        pos += 4
+        if size > data.len()-pos { fail .Truncated }
+        let value = data[pos..pos+size]
+        pos += size
+        let integer = if size == 4 { std.bytes.load_u32_be(value,0).to_u64() } else { 0u64 }
+        match tag {
+            0x4803 if kind == 0x3b => uid = value,
+            0x3c0a if kind == 0x0f => uid = value,
+            0x0201 if kind == 0x0f && size == 16 && value[11] != 2 => return,
+            0x4b01 | 0x3001 => rate = mxf_rate(value),
+            0x0202 | 0x3002 if size == 8 => units = std.bytes.load_u64_be(value,0),
+            0x3006 => id = integer,
+            0x3201 => coding = value,
+            0x3203 if width == 0 => width = integer,
+            0x3202 if height == 0 => height = integer,
+            0x3209 => width = integer,
+            0x3208 => height = integer,
+            0x320c if size == 1 => layout = value[0],
+            0x320e => display = mxf_rate(value),
+            0x3301 | 0x3d01 => bits = integer,
+            0x3d03 => audio_rate = mxf_rate(value),
+            0x3d07 => channels = integer,
+            _ => {}
+        }
+    }
+    if kind == 0x3b || kind == 0x0f { mxf_sequence(mut m,uid,rate,units)?; return }
+    if channels == 0 && width == 0 { return }
+    if m.tracks.len() >= 128 { fail .Limit }
+    let track = Track { kind:.Video,id,codec:"" }
+    if channels > 0 {
+        if kind != 0x47 && kind != 0x48 { fail .Unsupported }
+        if channels > 64 || !(audio_rate >= 1000.0 && audio_rate <= 768000.0) { fail .Malformed }
+        if bits != 16 && bits != 24 && bits != 32 { fail .Unsupported }
+        track.kind = .Audio
+        track.codec = "pcm_s${bits}le"
+        track.depth = bits
+        track.rate = audio_rate.round().to_u64()
+        track.channels = channels
+        track.metadata.bitrate = bits*track.rate*channels
+    } else {
+        if layout == 1 { height *= 2 }
+        if height == 0 || height > 65535 || width > 65535 || bits > 32 { fail .Malformed }
+        track.width = width
+        track.height = height
+        track.codec = mxf_picture(coding)?
+        track.metadata.video = VideoInfo { fps:rate,bits:if bits == 0 { 8 } else { bits.to_i64() },
+            interlaced:layout == 1 || layout == 3,aspect:display*height.to_f64()/width.to_f64() }
+    }
+    if rate > 0.0 && units > 0 && units < 1u64<<50 { m.duration = std.num.max(m.duration,units.to_f64()/rate) }
+    m.tracks.push(move track)
+}
+
+priv fn mxf_header(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
+    if !m.headers || m.subtitle >= 0 { fail .Unsupported }
+    if m.boxes > 8192 || m.offset > 8388608 { fail .Limit }
+    if bytes.len() < 17 { m.needed = 17; return false }
+    if std.bytes.load_u32_be(bytes,0) != 0x060e2b34 { fail .Malformed }
+    let size = bytes[16].to_u64()
+    let pos = 17u64
+    if size >= 128 {
+        let n = size-128
+        if n == 0 || n > 8 { fail .Malformed }
+        if pos+n > bytes.len() { m.needed = pos+n; return false }
+        size = 0
+        for b in bytes[pos..pos+n] { size = (size<<8)|b.to_u64() }
+        pos += n
+    }
+    if size > m.size-m.offset-pos { fail .Truncated }
+    if bytes[4] == 2 && bytes[5] == 0x53 && bytes[12] == 1 && bytes[13] == 1 {
+        if size > 1048576 { fail .Limit }
+        if pos+size > bytes.len() { m.needed = pos+size; return false }
+        mxf_set(mut m,bytes[14],bytes[pos..pos+size])?
+    } else if bytes[4] == 1 && bytes[5] == 2 && (bytes[12] == 0x15 || bytes[12] == 0x16) {
+        if bytes[12] == 0x15 {
+            let count = std.num.min(size,65536u64)
+            if pos+count > bytes.len() { m.needed = pos+count; return false }
+            for t in mut m.tracks {
+                if t.kind == .Video { t.config = bytes[pos..pos+count].to_vec(); break }
+            }
+        }
+        return true
+    }
+    m.offset += pos+size
+    m.needed = 17
+    false
+}

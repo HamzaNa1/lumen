@@ -1,5 +1,26 @@
 namespace player
 
+priv fn device_chunk(data: [u8], target: Selection) -> Chunk needs { std.tasks.Tasks } fails { Error } {
+    let p = Playback.open_deferred(index(data)?,target)?
+    let mode = p.hardware_mode(.Vaapi)
+    assert mode == .Pending
+    loop {
+        match p.advance()? {
+            .Index { offset, size } => p.supply(data[offset..offset+size])?
+            .Read { sample } => {
+                let input = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                for job in p.supply_hardware(move input,mode,.Vaapi)? { mode = .Active { format: job.format } }
+            }
+            .Present { chunk } => {
+                if chunk.frame.width == 0 { continue }
+                assert chunk.frame.hardware()
+                return move chunk
+            }
+            .End => fail .Truncated
+        }
+    }
+}
+
 test "QuickTime rotation, mirror and pixel shape follow the track matrix without changing decode order" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
@@ -23,6 +44,17 @@ test "QuickTime rotation, mirror and pixel shape follow the track matrix without
             assert c.frame.height == (if portrait { w } else { h })
             assert c.frame.pixel_aspect == (if portrait { 0.75 } else { 4.0/3.0 })
             assert c.start == original.start && c.end == original.end
+            let hw = device_chunk(data,Selection { audio: 0 })?.frame
+            let renderer = VideoRenderer.new()
+            // The input pixels already include the software renderer's conversion to BT.709.
+            hw.primaries = 1
+            assert hw.read_surface(RgbBuffer.empty(),w,h,|_,mut rgba| {
+                for i in 0u64..rgba.len() { rgba[i] = original.frame.pixels[i] }
+                true
+            })
+            renderer.finish_surface(mut hw)
+            assert hw.width == c.frame.width && hw.height == c.frame.height && hw.pixel_aspect == c.frame.pixel_aspect
+            assert hw.rgba() == c.frame.rgba()
             for y in 0u64..h {
                 for x in 0u64..w {
                     let pos = match k {
@@ -59,13 +91,83 @@ test "Matroska applies pixel cropping before display dimensions and counterclock
     assert f.width == 2 && f.height == 3 && f.pixel_aspect == 27.0/32.0
     let expected = [13u8,18,12,17,11,16]
     for i in 0u64..6 { assert f.pixels[i*4] == expected[i] }
+    provide { std.tasks.PoolTasks } {
+        let renderer = VideoRenderer.new()
+        for cropped in [true,false] {
+            let frame = Frame { width: 192, height: 128, primaries: 1, surface_slot: 1 }
+            let layout = DisplayLayout { transpose: true, flip_x: true, left: if cropped { 3u64 } else { 0u64 } }
+            display_frame(mut frame,layout)?
+            let (w,h) = frame.surface_size(64,96)
+            if cropped {
+                assert w == 192 && h == 128
+                assert !frame.read_surface(RgbBuffer.empty(),96,64,|_,mut _pixels| true)
+            } else { assert w == 96 && h == 64 }
+            assert frame.read_surface(RgbBuffer.empty(),w,h,|_,mut pixels| {
+                for i in 0u64..w*h { std.bytes.store_u32_le_slice(mut pixels,4*i,i.to_u32()) }
+                true
+            })
+            renderer.finish_surface(mut frame)
+            let (tw,th,pixels) = frame.texture()
+            assert tw == h && th == w-layout.left
+            assert frame.width == 128 && frame.height == 192-layout.left
+            assert std.bytes.load_u32_le(pixels,0) == ((h-1)*w+layout.left).to_u32()
+            assert std.bytes.load_u32_le(pixels,4*(tw*th-1)) == (w-1).to_u32()
+        }
+    }
     v[3] = 4
     assert (try matroska_display(mut t,v)) is .Err(.Malformed)
     assert (try display_frame(mut f,t.layout)) is .Err(.Video)
 }
 
+priv fn check_device_color(signal: VideoSignal, bits: i64, scaled: bool) needs { std.tasks.Tasks } {
+    let w = 18u64
+    let h = 6u64
+    let n = w*h
+    let factor = if !scaled { 1u64 } else if signal.matrix == 2 { 64u64 } else { 2u64 }
+    let width = w*factor
+    let height = h*factor
+    let resolved = signal
+    if signal.matrix == 2 { resolved.matrix = if scaled { 1 } else { 6 } }
+    let fmt = SurfaceFormat { codec: tag("hvc1"), profile: 2, matrix: resolved.matrix.to_u32(), signal, width, height,
+        depth: bits.to_u64(), left: 0, top: 0, display_w: width, display_h: height, surfaces: 8 }
+    let frame = Frame { width, height, surface_slot: 1, depth: bits, matrix: signal.matrix,
+        primaries: signal.primaries, transfer: signal.transfer }
+    let codes = Vec.filled(n*3/2,0i16)
+    for i in 0u64..codes.len() { codes[i] = ((i*243+29)%(1u64<<bits.to_u64())).to_i16() }
+    let colors = ColorOutput {}
+    let reference = output420(mut colors,resolved,[],codes,bits,w,h,0,0,w,h)
+    let renderer = VideoRenderer.new()
+    for _ in 0u64..2 {
+        let buffer = frame.take_rgb()
+        assert frame.read_surface(move buffer,w,h,|_,mut raw| {
+            if raw.len() != codes.len()*(if bits == 10 { 2u64 } else { 1u64 }) { return false }
+            for i in 0u64..codes.len() {
+                let j = if i < n { i } else { n+(i-n)/2+((i-n)&1)*(n/4) }
+                if bits == 10 { std.bytes.store_u16_le_slice(mut raw,2*i,codes[j].to_u16()<<6) }
+                else { raw[i] = codes[j].to_u8() }
+            }
+            true
+        },.Some(fmt),fmt.plane_range() == 0)
+        renderer.finish_surface(mut frame)
+        let (tw,th,pixels) = frame.texture()
+        assert tw == w && th == h && pixels == reference.rgba()
+        assert frame.width == width && frame.height == height && frame.full_range == (signal.range == 2)
+    }
+}
+
 test "The SDR surface respects HDR transfer metadata and display primaries" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        for depth in [8i64,10] {
+            check_device_color(VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 },depth,false)
+            check_device_color(VideoSignal { primaries: 6, transfer: 6, matrix: 6, range: 1 },depth,false)
+        }
+        for scaled in [true,false] {
+            check_device_color(VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 1 },10,scaled)
+            check_device_color(VideoSignal { primaries: 9, transfer: 18, matrix: 9, range: 1 },10,scaled)
+            check_device_color(VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 2 },10,scaled)
+            check_device_color(VideoSignal { primaries: 1, transfer: 13, matrix: 1, range: 2 },8,scaled)
+            check_device_color(VideoSignal { primaries: 1, transfer: 13, matrix: 2, range: 2 },8,scaled)
+        }
         let data = std.sys.Fs.read("tests/fixtures/hdr.mp4")?
         let transfer = std.bytes.find(data,0,data.len(),"nclx")+6
         assert std.bytes.load_u16_be(data,transfer) == 16
@@ -92,6 +194,20 @@ test "The SDR surface respects HDR transfer metadata and display primaries" {
             }
         }
         let colors = ColorOutput {}
+        // BT.2020 to BT.709 in linear light. Rounding before this matrix loses green near the gamut edge.
+        for (transfer,range,rgb) in [(16i64,2i64,[191i64,12,43]),(16,1,[184,0,26]),(18,2,[181,71,69]),(18,1,[179,52,52])] {
+            let signal = VideoSignal { primaries: 9, transfer, matrix: 9, range }
+            for depth in [10i64,12] {
+                let samples = [274i16,274,274,274,274,274,274,274,470,470,602,602]
+                if depth == 12 { for v in mut samples { v *= 4 } }
+                for w in [4u64,3] {
+                    let picture = output420(mut colors,signal,[],samples,depth,4,2,0,0,w,2)
+                    for i in 0u64..w*2 {
+                        for k in 0u64..3 { assert (picture.pixels[4*i+k].to_i64()-rgb[k]).abs() <= 1 }
+                    }
+                }
+            }
+        }
         let red = [325i16,325,325,325,361,963]
         let f = output420(mut colors,video_signal(VideoSignal {},6,6,6,false),[],red,10,2,2,0,0,2,2)
         assert (f.pixels[0].to_i64()-250).abs() <= 2
@@ -170,7 +286,7 @@ test "Filtering video with transparency cannot bleed the color of an invisible p
     }
     let g = Graphics { width: 2, height: 1 }
     let bitmap = SubtitleImage { id: 1, width: 1, height: 1, data: [0u8] }
-    paint_region(mut source,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
+    paint_region(mut source.pixels,source.width,source.height,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
     assert std.bytes.load_u32_le(source.pixels,0) == 0x80ff0000
 }
 
@@ -203,6 +319,38 @@ test "Reducing a picture to the desktop window filters both axes and preserves t
     provide { std.tasks.PoolTasks } { source.prepare_texture(60,60) }
     let (original,_,bytes) = source.texture()
     assert original == 60 && bytes[4*6] == 207
+
+    let wide = Frame { width: 3840, height: 64, pixels: Vec.filled(3840*64*4,128u8) }
+    provide { std.tasks.PoolTasks } {
+        wide.prepare_texture(1920,1080)
+        let (small_w,_,_) = wide.texture()
+        assert small_w == 1920
+        wide.prepare_texture(2560,1440)
+        let (display_w,_,_) = wide.texture_for(2560,1440)
+        assert display_w == 3840 && wide.expanded.is_empty()
+    }
+}
+
+test "interleaved chroma matches individual groups at both sample sites and row edges" {
+    for width in 1u64..38 {
+        let bytes = Vec.filled(2*width,0u8)
+        let wide = Vec.filled(2*width,0i16)
+        for i in 0u64..bytes.len() {
+            bytes[i] = ((i*117+53)&255).to_u8()
+            wide[i] = ((i*1947+359)&4095).to_i16()
+        }
+        let count = (width+1)/2
+        for center in [false,true] {
+            let expected = Vec.filled(count*8,0i16)
+            let line = Vec.filled(count*8,0i16)
+            for k in 0u64..count { chroma_line(mut expected,bytes,[],0,width,width,128,center,k,k+1) }
+            chroma_line(mut line,bytes,[],0,width,width,128,center)
+            assert line == expected
+            for k in 0u64..count { chroma_line(mut expected,[],wide,0,width,width,2048,center,k,k+1) }
+            chroma_line(mut line,[],wide,0,width,width,2048,center)
+            assert line == expected
+        }
+    }
 }
 
 test "cropped 10-bit chroma and window filtering agree at boundaries between row workers" {
@@ -225,6 +373,11 @@ test "cropped 10-bit chroma and window filtering agree at boundaries between row
         let columns = row_filters(w,width)
         filter_rows(mut pixels,whole,columns,width,height,0)
         assert texture == pixels.view_of()
+        for out_w in [w/2,w] {
+            let dense = Vec.filled(out_w*(h/2)*4,0u8)
+            filter_rows(mut dense,whole,row_filters(w,out_w),out_w,h/2,0)
+            assert filtered_image(whole,out_w,h/2) == dense
+        }
 
         let packed = Vec.filled(input.len(),0i16)
         for y in 0u64..560 {

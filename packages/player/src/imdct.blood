@@ -44,7 +44,7 @@ priv fn imdct_plan(n: u64) -> Imdct {
     plan
 }
 
-priv fn imdct(mut plan: Imdct, spec: [f64], mut dst: [f64], scale: f64) {
+priv fn cosine_transform(mut plan: Imdct, spec: [f64]) {
     let n = plan.n
     let half = n/2
     for i in 0u64..half {
@@ -81,6 +81,12 @@ priv fn imdct(mut plan: Imdct, spec: [f64], mut dst: [f64], scale: f64) {
         }
         step *= 2
     }
+}
+
+priv fn imdct(mut plan: Imdct, spec: [f64], mut dst: [f64], scale: f64) {
+    let n = plan.n
+    let half = n/2
+    cosine_transform(mut plan,spec)
     for i in 0u64..half {
         let v = product(plan.work[i],plan.phase[i])
         dst[half+n-1-2*i] = -v.re*scale
@@ -131,6 +137,48 @@ test "folded inverse transform agrees with the cosine definition" {
                 sum += coeffs[k]*(PI/n.to_f64()*(i.to_f64()+n.to_f64()/2.0+0.5)*(k.to_f64()+0.5)).cos()
             }
             assert (sum/n.to_f64()-out[i]).abs() < 1.0e-10
+        }
+    }
+}
+pub struct Mdct {
+    priv plan: Imdct
+    priv folded: Vec<f64>
+}
+
+pub fn Mdct.new(n: u64) -> Mdct fails { Error } {
+    if n != 128 && n != 1024 && n != 120 && n != 240 && n != 480 && n != 960 { fail .Audio }
+    Mdct { plan:imdct_plan(n),folded:Vec.filled(n,0.0) }
+}
+
+pub fn Mdct.forward(mut m: Mdct, input: [f64], mut output: [f64], scale: f64) fails { Error } {
+    let n = m.plan.n
+    if input.len() < 2*n || output.len() < n { fail .Audio }
+    let half = n/2
+    for i in 0u64..half {
+        m.folded[i] = -input[n+half-1-i]-input[n+half+i]
+        m.folded[half+i] = input[i]-input[n-1-i]
+    }
+    cosine_transform(mut m.plan,m.folded)
+    for i in 0u64..half {
+        let v = product(m.plan.work[i],m.plan.phase[i])
+        output[2*i] = v.re*scale
+        output[n-1-2*i] = -v.im*scale
+    }
+}
+
+test "folded forward transform agrees with the cosine definition" {
+    for n in [120u64,128,960,1024] {
+        let plan = Mdct.new(n)?
+        let wave = Vec.filled(2*n,0.0f64)
+        for i in 0u64..2*n { wave[i] = ((i*11)%23).to_f64()-9.0 }
+        let out: Vec<f64> = Vec.filled(n,0.0)
+        plan.forward(wave,mut out,1.0)?
+        for k in [0u64,1,7,48,n-1] {
+            let sum = 0.0
+            for i in 0u64..2*n {
+                sum += wave[i]*(PI/n.to_f64()*(i.to_f64()+n.to_f64()/2.0+0.5)*(k.to_f64()+0.5)).cos()
+            }
+            assert (sum-out[k]).abs() < 1e-8
         }
     }
 }

@@ -19,7 +19,7 @@ priv fn jelly_json(r: net.Request, cfg: Config) -> str needs { net.Http } fails 
     body
 }
 
-priv fn jelly_image(r: net.Request, cfg: Config, conn: db.Connection, client: JellyClient, now: i64) -> net.Response needs { net.Http, std.sys.Clock, db.Native, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+priv fn jelly_image(r: net.Request, cfg: Config, conn: db.Connection, client: JellyClient, now: i64) -> net.Response needs { std.tasks.Tasks, net.Http, std.sys.Clock, db.Native, std.sys.Fs } fails { wire.Error } {
     let roles: Vec<str> = match r.at(4) {
         "primary" => ["poster","still"], "backdrop" => ["backdrop"], "thumb" => ["still","backdrop"],_ => { fail wire.missing() }
     }
@@ -54,7 +54,7 @@ priv struct Jelly {
     now: i64
 }
 
-priv fn jelly_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { wire.Error } {
+priv fn jelly_route(mut r: net.Request, cfg: Config, conn: db.Connection, now: i64) -> net.Response needs { std.sys.Net,std.sys.Poll, VideoDevices, std.tasks.Tasks, db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let get = r.method == "GET"
     let post = r.method == "POST"
     let path = r.path.strip_prefix("/jellyfin") ?? { fail wire.missing() }

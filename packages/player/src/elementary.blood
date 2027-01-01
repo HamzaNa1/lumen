@@ -1,11 +1,13 @@
 namespace player
 
 priv struct Elementary {
+    start: u64 = 0
     samples: u64 = 0
     skip: u64 = 0
     total: u64 = 0
     end: u64 = 0
     tagged: bool = false
+    bitrate: u64 = 0
     mlp: MlpFormat = MlpFormat {}
     dts: DtsAsset = DtsAsset {}
     standalone: bool = false
@@ -21,6 +23,10 @@ priv fn id3v2(mut m: Movie, data: [u8]) -> bool fails { Error } {
     }
     count += if data[3] == 4 && data[5]&16 != 0 { 20u64 } else { 10u64 }
     if count > m.size-m.offset { fail .Truncated }
+    if m.headers && count <= 4194304 {
+        if data.len() < count { m.needed = count; return false }
+        id3_chapters(mut m,data[..count]) ?? ()
+    }
     m.offset += count
     m.needed = 8
     m.format = .Unknown
@@ -33,6 +39,7 @@ priv struct SoundFrame {
     rate: u64
     channels: u64
     header: u64 = 0
+    bitrate: u64 = 0
     codec: str
     config: Vec<u8> = []
 }
@@ -58,9 +65,11 @@ priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error 
     let b = Bits { data }
     if data[0] == 0x0b {
         let frame = ac3_header(mut b)?
+        let rate = AC3_RATES[frame.alloc.rate_code]>>frame.alloc.shift
         return SoundFrame {
             codec: if frame.enhanced { "ec-3" } else { "ac-3" },
-            samples: 256*frame.blocks, size: frame.size, rate: AC3_RATES[frame.alloc.rate_code]>>frame.alloc.shift,
+            samples: 256*frame.blocks, size: frame.size, rate,
+            bitrate:frame.size*8*rate/(256*frame.blocks),
             channels: frame.full+if frame.lfe { 1u64 } else { 0u64 }
         }
     }
@@ -82,7 +91,7 @@ priv fn sound_header(mut f: Elementary, data: [u8]) -> SoundFrame fails { Error 
     if skip { f.tagged = true }
     SoundFrame {
         codec: if h.layer == 1 { ".mp1" } else if h.layer == 2 { ".mp2" } else { ".mp3" }, size: h.size, samples: if skip { 0u64 } else { h.samples },
-        rate: h.rate, channels: h.channels
+        rate: h.rate, channels: h.channels, bitrate:h.bitrate*1000
     }
 }
 
@@ -110,7 +119,10 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
         if h.size > end-m.offset-pos || (h.samples > 0 && h.size > packet.len() && !extended) { fail .Truncated }
         if h.samples > 0 {
             if m.tracks.is_empty() {
-                m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels, config: h.config.clone() })
+                m.elementary.start = m.offset+pos
+                m.tracks.push(Track { kind: .Audio, id: 1, codec: h.codec.clone(), rate: h.rate, channels: h.channels,
+                    metadata:Metadata { bitrate:if m.elementary.bitrate > 0 { m.elementary.bitrate } else { h.bitrate } },
+                    config: h.config.clone() })
             }
             if h.codec != m.tracks[0].codec || h.rate != m.tracks[0].rate || h.channels != m.tracks[0].channels { fail .Unsupported }
             if m.sample_count >= MAX_SAMPLES { fail .Limit }
@@ -130,6 +142,12 @@ priv fn elementary_file(mut m: Movie, bytes: [u8]) -> bool fails { Error } {
     m.offset += pos
     m.more = m.offset < end
     m.needed = std.num.min(end-m.offset,AUDIO_WINDOW)
+    if m.headers && m.more && m.offset > m.elementary.start && m.sample_count >= 16 {
+        if m.duration == 0.0 {
+            m.duration = m.buffered*(end-m.elementary.start).to_f64()/(m.offset-m.elementary.start).to_f64()
+        }
+        return true
+    }
     if m.more { return m.target >= 0.0 && m.duration > 0.0 && m.buffered > m.target+4.0 }
     if m.elementary.samples < m.elementary.total+m.elementary.skip { fail .Truncated }
     true

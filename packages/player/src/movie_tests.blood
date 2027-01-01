@@ -40,6 +40,47 @@ test "MP4 indexes edit lists, interleaved chunks and B frames without fetching m
         assert audio.samples[0].pts < 0.0
         assert audio.samples[1].pts == 0.0
         assert (movie.duration - 20.011).abs() < 0.00001
+        for (i,sparse) in [(0u64,false),(1,false),(0,true),(1,true)] {
+            let select = Selection { video:i == 0,audio:i,seconds:13.125 }
+            let piece = Movie.interval(data.len(),select,17.125)
+            let ranged = false
+            loop {
+                if sparse && piece.read_interval(|at,n| { .Ok(std.bytes.Bytes.from_vec(data[at..at+n].to_vec())) })? {
+                    ranged = true
+                    break
+                }
+                if piece.feed(data[piece.offset..piece.offset+piece.needed])? { break }
+            }
+            assert ranged == sparse
+            assert piece.tracks[1-i].samples.is_empty()
+            let clipped = piece.tracks[i]
+            let full = movie.tracks[i]
+            assert !clipped.samples.is_empty() && clipped.samples.len() < full.samples.len()
+            if i == 0 { assert clipped.samples[0].key }
+            for frame in 0u64..96 {
+                let at = select.seconds+frame.to_f64()/24.0
+                let a = full.samples[full.decode_index(full.frame_at(at))]
+                let b = clipped.samples[clipped.decode_index(clipped.frame_at(at))]
+                assert a.offset == b.offset && a.size == b.size && a.pts == b.pts && a.duration == b.duration && a.key == b.key
+            }
+        }
+    }
+}
+
+test "read ahead ends at the first unavailable presentation dependency across tracks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let data = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let m = index(data)?
+        let reference = m.tracks[0].samples[1]
+        let first_b = m.tracks[0].samples[m.tracks[0].decode_index(1)]
+        let sound = m.tracks[1].samples[20]
+        let p = Playback.open_deferred(move m,Selection {})?
+        let video = p.read_ahead(16.0,|at,_| at != reference.offset,|_,_| [])?
+        assert reference.pts > first_b.pts && video.end == first_b.pts && video.offset == reference.offset
+        let audio = p.read_ahead(16.0,|at,_| at != sound.offset,|_,_| [])?
+        assert audio.end == sound.pts && audio.offset == sound.offset
+        assert p.read_ahead(16.0,|_,_| true,|_,_| [])?.end == 16.0
+        assert p.read_ahead(30.0,|_,_| true,|_,_| [])?.end == p.duration
     }
 }
 
@@ -122,7 +163,78 @@ test "Matroska range reader starts at a cue and extends through successive clust
         assert !cached.covers(Selection { seconds: 19.0, subtitle: 1 })
         let resumed = Playback.open(move cached,Selection { seconds: 19.9, audio: 0 })?
         assert present(mut resumed,bytes)?.frame.height == 360
+        let cues = std.bytes.find(bytes,0,bytes.len(),b"\x1c\x53\xbb\x6b")
+        assert cues+4 < bytes.len()
+        bytes[cues+3] = 0x6a
+        let sought = Movie.window(bytes.len(),12.0)
+        let read = 0u64
+        loop {
+            if sought.read_interval(|at,len| {
+                read += len
+                .Ok(std.bytes.Bytes.from_vec(bytes[at..at+len].to_vec()))
+            })? { break }
+            read += sought.needed
+            if sought.feed(bytes[sought.offset..sought.offset+sought.needed])? { break }
+        }
+        assert sought.mkv.cues == 0 && sought.jumped && sought.more
+        assert read < 32000
+        assert sought.tracks[0].samples[0].key && sought.tracks[0].samples[0].pts > 10.0
+        let replay = Playback.open(move sought,Selection { seconds:15.0,audio:0 })?
+        let target = present(mut replay,bytes)?
+        assert target.start == chunk.start && target.frame.rgba() == chunk.frame.rgba()
     }
+}
+
+test "Matroska audio seeks preserve the exact sample at a segment boundary and respect gaps" {
+    let m = Movie { size: 65536, format: .Matroska, jumped: true,
+        tracks: [Track { id: 1, kind: .Audio, codec: "sowt", rate: 48000, channels: 2, depth: 16 }] }
+    let block = [0x81u8,0,0,0x80]
+    // 140 blocks of 4096 samples land at 11946 2/3 ms. Rounding to milliseconds shifts the start by 16 samples.
+    m.mkv.timestamp = 11947.0
+    matroska_packet(mut m,block,0,16388,0.0,false,false)?
+    m.mkv.timestamp = 12032.0
+    matroska_packet(mut m,block,16388,16388,0.0,false,false)?
+    m.mkv.timestamp = 12122.0
+    matroska_packet(mut m,block,32776,16388,0.0,false,false)?
+    finish_index(mut m)?
+    let first = m.tracks[0].samples[0]
+    assert (first.pts*48000.0).round().to_i64() == 140*4096
+    assert ((12.0-first.pts)*48000.0).round().to_i64() == 2560
+    assert m.tracks[0].samples[1].pts == first.pts+first.duration
+    assert (m.tracks[0].samples[2].pts*48000.0).round().to_i64() == 12122*48
+
+    // A resampled track alternates between packets of 3763 and 3764 frames.
+    m.tracks[0] = Track { id: 1, kind: .Audio, codec: "sowt", rate: 44100, channels: 2, depth: 24 }
+    m.size = 500000
+    let at = 444042u64
+    for i in 0u64..15 {
+        let n = if i%5 == 4 { 3764u64 } else { 3763u64 }
+        m.mkv.timestamp = (at.to_f64()*1000.0/44100.0).round()
+        matroska_packet(mut m,block,i*23000,n*6+4,0.0,false,false)?
+        at += n
+    }
+    finish_index(mut m)?
+    let start = m.tracks[0].samples[0].pts
+    assert (start*44100.0-444042.0).abs() < 1.5
+    let last = m.tracks[0].samples[14]
+    assert ((last.pts+last.duration-start)*44100.0).round().to_u64() == at-444042
+
+    // A variable-size FLAC frame starts at 1234 samples, independently of its block size.
+    let config = Vec.filled(34,0u8)
+    std.bytes.store_u16_be(mut config.items,0,16)
+    std.bytes.store_u16_be(mut config.items,2,4096)
+    std.bytes.store_u64_be(mut config.items,10,(48000u64<<44)|(1u64<<41)|(15u64<<36))
+    let header: Vec<u8> = [0xffu8,0xf9,0x6a,0x18,0xd3,0x92,0xff]
+    let crc = flac_crc8(header)
+    let flac: Vec<u8> = [0x81u8,0,0,0x80]
+    flac.append_move(move header)
+    flac.push(crc)
+    m.tracks[0] = Track { id: 1, kind: .Audio, codec: "fLaC", rate: 48000, channels: 2, config }
+    m.mkv.timestamp = 26.0
+    matroska_packet(mut m,flac,0,flac.len(),0.0,false,false)?
+    let sample = m.tracks[0].samples[0]
+    assert (sample.duration*48000.0).round().to_i64() == 256
+    assert (sample.pts*48000.0).round().to_i64() == 1234
 }
 
 test "Matroska restores stripped headers on each lace without changing source ranges" {

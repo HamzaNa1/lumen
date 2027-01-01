@@ -1,6 +1,7 @@
 namespace stream
 
 priv const WRAP: i64 = 8589934592
+pub const TS_OFFSET: u64 = 126000
 priv const PACKET: u64 = 188
 
 @derive(Copy)
@@ -30,7 +31,7 @@ priv fn start_code(data: [u8], at: u64) -> u64 {
 
 // The server puts one H.264 access unit in each video PES. Convert Annex B
 // start codes to AVC lengths and carry parameter sets in the sample description.
-priv fn picture(mut t: Track, data: [u8], dts: i64, pts: i64) fails { wire.Error } {
+priv fn picture(mut t: Track, data: [u8], dts: i64, pts: i64, first: bool) fails { wire.Error } {
     let before = t.payload.len()
     let key = false
     let picture = false
@@ -57,7 +58,7 @@ priv fn picture(mut t: Track, data: [u8], dts: i64, pts: i64) fails { wire.Error
         t.payload.push_u32_be((end-start).to_u32())
         t.payload.push_bytes(data[start..end])
     }
-    if !picture || (t.units.is_empty() && !key) || t.units.len() >= 4096 { fail invalid() }
+    if !picture || (first && !key) || t.units.len() >= 4096 { fail invalid() }
     t.units.push(Unit { size:(t.payload.len()-before).to_u32(),key,dts,pts })
 }
 
@@ -98,7 +99,8 @@ priv fn parse_pes(mut t: Track, packet: [u8]) fails { wire.Error } {
     let pts = timestamp(packet,9)?
     if t.audio { sound(mut t,packet[start..end],pts)?; return }
     let dts = if packet[7]&0x40 != 0 { timestamp(packet,14)? } else { pts }
-    picture(mut t,packet[start..end],dts,pts)?
+    let first = t.units.is_empty()
+    picture(mut t,packet[start..end],dts,pts,first)?
 }
 
 priv fn elementary(data: [u8], audio: bool) -> Track fails { wire.Error } {

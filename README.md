@@ -28,7 +28,7 @@ A self-hosted media server with a fast desktop app, a web app for everywhere els
 
 Lumen is an alternative to Plex and Jellyfin for people who want their media server to be fast, quiet, and dependable.
 
-- **Plays everything, everywhere.** When a device can't play a file, or the connection can't carry it, the server converts it on the fly with FFmpeg, on the CPU or a GPU. The same library plays in the desktop app and in any browser.
+- **Adapts to your device.** When a device can't play a file, or the connection can't carry it, the server converts it on the fly. The same library plays in the desktop app and in the browser.
 - **Feels instant.** Browsing, seeking, and switching tracks respond immediately, without spinners or layouts that jump as data arrives.
 - **Built to run unattended.** Unplug a drive and its library stays put until it comes back. Laptops that sleep mid-download pick up where they left off. A busy server says no instead of grinding to a halt.
 - **Your files are read-only to Lumen.** It never renames, moves, tags, or deletes anything in your library.
@@ -46,9 +46,9 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 
 - Quality adapts to your connection without stalling, from the original file down to 360p, or pick one yourself
 - Lumen remembers your quality, audio, and subtitle choices for each show
-- Conversion with FFmpeg on the CPU, NVIDIA (NVENC), or Intel/AMD (VAAPI), with limits so a busy server turns work away instead of falling over
+- Built-in conversion on the CPU, with optional NVIDIA NVENC or Intel/AMD VAAPI video encoding on Linux and limits on concurrent jobs
 - Seeking and track switching keep working during conversion
-- A desktop player that decodes video and audio in Blood and plays downloaded media offline
+- A desktop player with built-in Blood decoders, offline playback and automatic hardware decoding on Windows, macOS and Linux
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 
@@ -109,9 +109,11 @@ services:
     volumes:
       - lumen-data:/data
       - /path/to/media:/media:ro
-    # For hardware-accelerated conversion on Intel/AMD:
+    # For VAAPI, substitute the group ID from stat -c %g /dev/dri/renderD128.
     # devices:
-    #   - /dev/dri:/dev/dri
+    #   - /dev/dri/renderD128:/dev/dri/renderD128
+    # group_add:
+    #   - "109"
 
 volumes:
   lumen-data:
@@ -132,10 +134,10 @@ sudo ./lumenctl setup
 
 Add `--auto-update` to enable daily updates or `--version=X.Y.Z` to select a release.
 
-The installer sets up FFmpeg if it's missing and starts Lumen as the `lumen` service. Give the `lumen` user read access to your media folders. Settings live in `/etc/lumen/lumen.env` and data in `/var/lib/lumen`; both survive updates and uninstalls.
+The installer starts Lumen as the `lumen` service. Give the `lumen` user read access to your media folders. Settings live in `/etc/lumen/lumen.env` and data in `/var/lib/lumen`. Both survive updates and uninstalls.
 
 ```sh
-sudo lumenctl status               # version, available update, service and FFmpeg state
+sudo lumenctl status               # version, available update, service and media engine
 sudo lumenctl logs [-f]            # view or follow server logs (--update for updater logs)
 sudo lumenctl stats [--no-stream]  # live CPU, memory, network, disk I/O and PIDs
 sudo lumenctl backup               # take a live SQLite backup under /var/lib/lumen/backups
@@ -162,6 +164,8 @@ Updates only move forward. A download that fails its checksum leaves the install
 | Windows | [`.zip` (`Lumen.exe`)](https://github.com/HamzaNa1/lumen/releases/latest) | Native Blood desktop client. |
 | Linux (x64) | [`.tar.gz` (`lumen-desktop`)](https://github.com/HamzaNa1/lumen/releases/latest) | Audio uses PulseAudio or PipeWire’s PulseAudio server. |
 | Any browser | `http://<your-server>:3210/web` | No downloads or offline playback. |
+
+The desktop app uses D3D11 on Windows, VideoToolbox on macOS and VA-API on Linux when the GPU supports the video. On Linux, install the VA driver for your GPU and give your desktop user access to the render device. Lumen falls back to its built-in software decoders when needed. Check **Playback info → Decoder** to see which decoder is active.
 
 The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app and server versions you're running.
 
@@ -231,21 +235,25 @@ Lumen is built specifically for movies and shows, and it does less on purpose: n
 <details>
 <summary><b>Do I need a GPU?</b></summary>
 
-No. Conversion runs on the CPU by default. A GPU lets the server convert more streams at once: choose NVENC or VAAPI under **Settings → Transcoding**, and pass the device through if you use Docker.
+No. The server includes its own media engine. CPU conversion works without installing FFmpeg or ffprobe.
+
+On Linux, choose **Settings → Transcoding → Video encoder** to use hardware H.264 encoding. For VAAPI, install your GPU's VA driver and give Lumen access to the render device, usually `/dev/dri/renderD128`. The Docker image includes VA drivers. For NVENC, install the NVIDIA driver, expose the GPU to the container if using Docker, and enter its numeric device ID.
+
+Lumen tests each device when you select an encoder or edit the list. If a test fails, check access to the device and choose **Test encoder** to try again. You can also switch back to CPU. WebM video always uses software encoding.
 
 </details>
 
 <details>
 <summary><b>What does conversion support?</b></summary>
 
-Lumen converts to H.264 video with stereo AAC audio, in 4-second pieces at up to four qualities (1080p down to 360p, never above the original). Any input your FFmpeg build can decode works. HDR tone mapping and surround sound aren't supported in converted streams yet.
+Adaptive streaming uses four-second pieces of H.264 video and stereo AAC audio at up to four qualities from 1080p to 360p. Lumen also streams MP4 or WebM when a browser needs a different format. Conversion uses the same media readers and decoders as the desktop player. Keep the original quality for surround sound.
 
 </details>
 
 <details>
 <summary><b>Which subtitles work in the browser?</b></summary>
 
-Open **Playback settings** and choose a subtitle track or **Off**. The web app shows embedded text subtitles such as SRT, WebVTT, ASS, SSA and MP4 timed text, including during converted playback. The server uses FFmpeg to prepare a track the first time you choose it, so transcoding must be enabled and a slot available. Styling may differ from the original.
+Open **Playback settings** and choose a subtitle track or **Off**. The web app shows embedded text subtitles such as SRT, WebVTT, ASS, SSA and MP4 timed text, including during converted playback. The server extracts and caches a track the first time you choose it, so transcoding must be enabled and a slot available. Styling may differ from the original.
 
 The web app doesn’t use separate subtitle files or picture-based tracks. The desktop player reads embedded text as plain text and also displays embedded Blu-ray (PGS) and DVD (VobSub) subtitles.
 
@@ -273,4 +281,4 @@ Bug reports and ideas are welcome in [Issues](https://github.com/HamzaNa1/lumen/
 
 ## License
 
-Lumen is released under the [MIT License](LICENSE). The server uses [FFmpeg](https://ffmpeg.org), which retains its own license.
+Lumen is released under the [MIT License](LICENSE).

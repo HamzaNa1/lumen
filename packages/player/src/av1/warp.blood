@@ -74,15 +74,24 @@ priv fn a1_warp_dot(src: [i16], at: u64, filter: u64) -> i64 {
     std.simd.i32x4.reduce_add(std.simd.i16x8.madd(v,taps)).to_i64()
 }
 
-priv fn a1_warp(mut pred: [i32], src: A1Picture, b: A1Region, matrix: A1Matrix, pair: bool) -> bool {
-    let m = matrix.v
-    if m[2] <= 0 { return false }
+priv fn a1_shear(m: [i64;6]) -> Option<[i64;4]> {
+    if m[2] <= 0 { return .None }
     let inv = a1_reciprocal(m[2],0)
     let alpha = a1_reduce(m[2]-65536)
     let beta = a1_reduce(m[3])
     let gamma = a1_reduce(a1_signed_round(m[4]*65536*inv.scale,inv.shift))
     let delta = a1_reduce(m[5]-a1_signed_round(m[3]*m[4]*inv.scale,inv.shift)-65536)
-    if 4*alpha.abs()+7*beta.abs() >= 65536 || 4*gamma.abs()+4*delta.abs() >= 65536 { return false }
+    if 4*alpha.abs()+7*beta.abs() >= 65536 || 4*gamma.abs()+4*delta.abs() >= 65536 { return .None }
+    .Some([alpha,beta,gamma,delta])
+}
+
+priv fn a1_warp(mut pred: [i32], src: A1Picture, b: A1Region, matrix: A1Matrix, pair: bool) -> bool {
+    let m = matrix.v
+    let factors = a1_shear(m) ?? { return false }
+    let alpha = factors[0]
+    let beta = factors[1]
+    let gamma = factors[2]
+    let delta = factors[3]
     let first = if src.h.s.depth == 12 { 5i64 } else { 3i64 }
     let second = if pair { 7i64 } else { 14-first }
     let info = src.planes[b.p]

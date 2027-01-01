@@ -1,0 +1,105 @@
+namespace encode
+
+pub struct AudioSegment {
+    priv source: Source
+    priv stereo: Resampler
+    priv pcm: Vec<f32>
+    priv first: u64
+    priv warm: u64
+    priv end: u64
+    priv until: u64
+}
+
+pub fn AudioSegment.open(size: u64, audio_index: u64, start_ms: u64, duration_ms: u64,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> AudioSegment needs { std.tasks.Tasks } fails { player.Error } {
+    if audio_index > 65535 || start_ms > 604800000 || duration_ms == 0 || duration_ms > 4000 { fail .Limit }
+    let first = start_ms*48/AAC_SAMPLES
+    let end = ((start_ms+duration_ms)*48+AAC_SAMPLES-1)/AAC_SAMPLES
+    // Warm up the window selector, overlap and resampling filter on the same global
+    // sample grid as the preceding piece. A split AAC block occurs every other piece.
+    let warm = first-std.num.min(first,3u64)
+    let begin = warm*AAC_SAMPLES
+    let until = (end+2)*AAC_SAMPLES
+    let from = (begin-std.num.min(begin,AAC_SAMPLES)).to_f64()/48000.0
+    let selection = player.Selection { seconds:from,video:false,audio:audio_index+1 }
+    let source = Source.open(size,selection,load,cancelled,until.to_f64()/48000.0)?
+    let stereo = Resampler { position:begin }
+    let pcm = Vec.with_capacity<f32>(2*(until-begin))
+    AudioSegment { source,stereo,pcm,first,warm,end,until }
+}
+
+pub fn AudioSegment.advance(mut part: AudioSegment, load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> bool needs { std.tasks.Tasks } fails { player.Error } {
+    let .Some(chunk) = part.source.next(load,cancelled)? else { return false }
+    part.stereo.add(chunk.audio,chunk.start)?
+    part.stereo.read(part.until,false,mut part.pcm)?
+    part.stereo.position < part.until
+}
+
+pub fn AudioSegment.finish(move part: AudioSegment, cancelled: () -> bool) -> std.bytes.Bytes fails { player.Error } {
+    part.stereo.read(part.until,true,mut part.pcm)?
+    let encoder = Aac.new()?
+    let mux = Transport { audio:true }
+    for i in part.warm..part.end+1 {
+        if cancelled() { fail .Limit }
+        let at = (i-part.warm)*2048
+        let packet = encoder.packet(part.pcm[at..at+2048],part.pcm[at+2048..at+4096])?
+        if i >= part.first {
+            let frame = adts(packet.view_of())?
+            mux.write(frame.view_of(),i*1920,true)?
+        }
+    }
+    Transport.finish(move mux)?
+}
+
+pub fn audio_segment(size: u64, audio_index: u64, start_ms: u64, duration_ms: u64,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool)
+    -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+    let part = AudioSegment.open(size,audio_index,start_ms,duration_ms,load,cancelled)?
+    while part.advance(load,cancelled)? {}
+    AudioSegment.finish(move part,cancelled)?
+}
+
+test "two adjacent audio pieces independently encode identical overlap on the absolute sample grid" {
+    provide { std.tasks.PoolTasks } {
+        let wave = std.bytes.Bytes.new()
+        let n = 44100u32*21
+        wave.push_str("RIFF")
+        wave.push_u32_le(36+n*2)
+        wave.push_str("WAVEfmt ")
+        wave.push_u32_le(16)
+        wave.push_u32_le(65537)
+        wave.push_u32_le(44100)
+        wave.push_u32_le(88200)
+        wave.push_u16_le(2)
+        wave.push_u16_le(16)
+        wave.push_str("data")
+        wave.push_u32_le(n*2)
+        for i in 0u64..n.to_u64() {
+            let value = (15000.0*(i.to_f64()*0.14207).sin()).to_i64()
+            wave.push_u16_le(((65536+value)&65535).to_u16())
+        }
+        let data = wave.view_of()
+        let one = audio_segment(data.len(),0,0,4000,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        let two = audio_segment(data.len(),0,4000,4000,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        let packets: Vec<Vec<u8>> = []
+        for piece in [one.view_of(),two.view_of()] {
+            let count = packets.len()
+            for i in 0u64..piece.len()/188 {
+                let ts = piece[i*188..i*188+188]
+                if ts[1]&31 != 1 { continue }
+                if ts[1]&64 != 0 { packets.push([]) }
+                let index = packets.len()-1
+                let payload = if ts[3]&32 != 0 { ts[4].to_u64()+5 } else { 4u64 }
+                if ts[1]&64 != 0 { payload += 14 }
+                packets[index].append_move(ts[payload..].to_vec())
+            }
+            assert packets.len() == count+189
+        }
+        assert packets[187] != packets[188]
+        assert packets[187] == packets[189] && packets[188] == packets[190]
+        let tail = audio_segment(data.len(),0,20000,10,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+        assert tail.len() == 12*188
+    }
+}

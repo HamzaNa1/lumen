@@ -69,6 +69,7 @@ pub struct EncodingDraft {
     save_error: str = ""
     enabled: bool = false
     encoder: str = "cpu"
+    encoder_status: EncoderStatus = .Idle
     ffmpeg: str = ""
     gpus: str = ""
     software_video: bool = true
@@ -157,6 +158,12 @@ pub struct WatchState {
     password_group_id: str = ""
     error: str = ""
     retry_attempts: u32 = 0u32
+    serial: u64 = 0
+    actions: client.WatchActions = client.WatchActions {}
+    pending_group: str = ""
+    pending_position: bool = false
+    correction: client.Drift = client.Drift {}
+    speed: f64 = 1.0
     catchup_seeks: u32 = 0u32
     drift_ms: i64 = 0
     clock_offset_ms: i64 = 0

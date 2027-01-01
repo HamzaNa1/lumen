@@ -62,7 +62,7 @@ priv fn error_response(status: i32, message: str, request_id: str) -> net.Respon
     res
 }
 
-priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
     if web_path(r.path) {
         let origin = request_origin(r)
         let socket = if origin.starts_with("http") { "ws${origin[4..]}" } else { "" }
@@ -85,6 +85,9 @@ priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response need
         let setup = !conn.exists("SELECT 1 FROM users", [])?
         let caps: Map<str, bool> = Map.new()
         caps.insert("browserSessions", true)
+        caps.insert("builtInTranscoding",true)
+        caps.insert("hardwareEncoding",std.os.target() == std.os.Os.Linux)
+        caps.insert("encoderTest",std.os.target() == std.os.Os.Linux)
         caps.insert(wire.PLAYBACK_FINISH.clone(),true)
         for key in ["libraryFolders","libraryBrowsing","mediaAvailability","adjacentEpisodes","continueWatchingVisibility","artworkWidths","preload","trackMemory","qualityMemory","downloads","transcoding","directPlayOnly","textSubtitles","adaptiveStreaming","watchGroups","serverHealth","serverRoutes"] { caps.insert(key.clone(),true) }
         return net.json(std.json.encode(wire.ServerInfo {
@@ -112,7 +115,7 @@ priv fn dispatch(mut r: net.Request, cfg: Config, now: i64) -> net.Response need
     res
 }
 
-priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
+priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i64) -> net.Response needs { VideoDevices, std.tasks.Tasks, std.sys.Clock, std.sys.Fs, std.sys.Env, db.Native, net.Http } fails { wire.Error } {
     if r.path == "/diagnostics" && r.method == "GET" {
         s.require_admin()?
         let started = shared(r,|mut state| state.started)
@@ -125,6 +128,7 @@ priv fn api(r: net.Request, cfg: Config, conn: db.Connection, s: Session, now: i
     if r.at(2) == "admin" { s.require_admin()? }
     if r.path == "/api/v1/admin/health" && r.method == "GET" { return server_health(conn,cfg,now,shared(r,|mut state| online(state.hub,now)))? }
     if r.path == "/api/v1/admin/transcoding-settings" { return conversion_admin(r,cfg,conn)? }
+    if r.path == "/api/v1/admin/transcoding-settings/test" && r.method == "POST" { return test_encoder(r,conn)? }
     if r.path == "/api/v1/admin/metadata-settings" { return provider_admin(r,cfg,conn,now)? }
     if r.path == "/api/v1/events" && r.method == "GET" { return event_stream(r,conn,cfg,s)? }
     if r.path == "/api/v1/items" && r.method == "GET" { return list_items(r,conn,s,now)? }
@@ -165,7 +169,7 @@ priv fn request_id(r: net.Request) -> str needs { net.Http, db.Native } {
     if wire.request_id_shape(supplied) { std.text.ascii_lower_str(supplied) } else { db.uuid() ?? "" }
 }
 
-priv fn accept(conn: u64, data: u64) -> i32 needs { db.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Env, net.Http, std.Unsafe } {
+priv fn accept(conn: u64, data: u64) -> i32 needs { VideoDevices, std.tasks.Tasks, std.sys.Net, std.sys.Poll, db.Native, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Env, net.Http, std.Unsafe } {
     let start = std.sys.Clock.now()
     let r = net.request(conn) ?? { return error_response(400,"Invalid request","").reject(conn) }
     if std.text.ascii_lower_str(r.at(0)) == "jellyfin" { jelly_request(mut r) }
@@ -203,7 +207,7 @@ priv fn accept(conn: u64, data: u64) -> i32 needs { db.Native, std.sys.Clock, st
     handle(mut r,cfg,now,start,!normal)
 }
 
-priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -> i32 needs { std.sys.Clock, std.sys.Process, std.sys.Fs, std.sys.Env, db.Native, net.Http, std.sys.Stdio } {
+priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -> i32 needs { VideoDevices, std.tasks.Tasks, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Env, db.Native, net.Http, std.sys.Stdio } {
     let id = r.request_id.clone()
     let res = try {
         dispatch(mut r, cfg, now)?
@@ -221,7 +225,7 @@ priv fn handle(mut r: net.Request, cfg:Config, now:i64, start:u64, media:bool) -
 
 @c_fn("lumen_request")
 pub fn request(conn: u64, data: u64) -> i32 {
-    provide { db.Native,net.Http,std.sys.Host } { provide { std.Unsafe } { accept(conn,data) } }
+    provide { VideoDevices,std.tasks.PoolTasks,db.Native,net.Http,std.sys.Host } { provide { std.Unsafe } { accept(conn,data) } }
 }
 
 priv fn run(test_clock: bool) needs { std.sys.Random, db.Native, net.Http, Callbacks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.sys.Signals, std.Unsafe } fails { wire.Error } {
@@ -242,6 +246,8 @@ priv fn run(test_clock: bool) needs { std.sys.Random, db.Native, net.Http, Callb
     if test_clock && env("E2E_BRIEF_HTTP","") == "1" { cfg.http = net.Timeouts { active_ms: 500, idle_seconds: 1 } }
     if test_clock && env("E2E_WATCH_TIMERS","") != "" { cfg.watch_auth_ms = 1000 }
     if test_clock {
+        cfg.probe_port = setting("E2E_PROBE_PORT",0,0,65535)?.to_u16()
+        cfg.encoder_port = setting("E2E_ENCODER_PORT",0,0,65535)?.to_u16()
         if env("E2E_DISCOVERY_PORT","") != "" && env("LAN_DISCOVERY","") != "off" {
             cfg.discovery = setting("E2E_DISCOVERY_PORT",0,0,65535)?
         }
@@ -334,8 +340,4 @@ pub fn start(test_clock: bool) -> u8 needs { std.sys.Random, db.Native, net.Http
             1
         }
     }
-}
-
-pub fn main() -> u8 {
-    provide { db.Native, net.Http, Callbacks, std.sys.Host } { provide { std.Unsafe } { start(false) } }
 }

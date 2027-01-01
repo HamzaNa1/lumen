@@ -4,7 +4,19 @@ priv const BENCH_HELP:str = """
     Usage: lumen-build bench <benchmark> [arguments] [--no-build]
       scan                         clone LUMEN_BENCH_DATABASE or scan LUMEN_BENCH_FILES fixtures
       startup | next-episode       measure desktop playback through a controlled network link
+      media                        measure probes, artwork, 4s segments and first output
+      media --probes [FILES...]    compare bounded headers against ffprobe
+      media --fuzz [FILES...]       mutate the fixture corpus and additional media files
+      media --fuzz-decode [FIRST [COUNT]]    decode, encode and remux deterministic mutations
+      media --audio                 check the adaptive audio join
+      media --seek FILE INDEX      measure file reads and first picture for a 4s segment
+      media --stages FILE [N [HEIGHT]]    time video decoding and scaling separately, check all frames
+      media --compare FILE [N]     compare 4s of 1080p24 AVC/AAC using N threads (0 uses all)
+      media --matched FILE OUTPUT [N]    compare quality at the closest measured video bitrate
+      media --hls [LEVEL [N [FILE]]]    time a rendition (e.g. 720p) with N worker threads
+      media --progressive [FILE [copy|h264|vp8 [N]]]    measure a progressive conversion
       decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
+      decoders --file CLIP [--viewport WIDTHxHEIGHT]   measure playback up to texture upload
       video-presentation           measure playback and presentation for generated or supplied clips
       cache                        compare cache profiles
       direct-play                  verify throughput, admission and cancellation
@@ -25,10 +37,11 @@ priv fn benchmark(args:Vec<str>) needs { Hash,std.sys.Process,std.sys.Random,std
         host.run(argv)?
         return
     }
-    if wire.one_of(kind,["scan","summarize","typecheck","test-runner"]) {
+    if wire.one_of(kind,["scan","media","summarize","typecheck","test-runner"]) {
         if (kind == "scan" && !extras.is_empty()) || (kind == "summarize" && extras.len() != 3) { fail wire.bad(BENCH_HELP) }
         if rebuild {
             if !http_ready() { http_library()? }
+            video_headers()?
             compile("bench.main","out/lumen-bench",false)?
         }
         let argv:Vec<str> = [host.exe("out/lumen-bench"),kind.clone()]

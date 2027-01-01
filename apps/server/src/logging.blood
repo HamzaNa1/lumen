@@ -75,7 +75,7 @@ priv fn route_label(r:net.Request) -> str {
             "home"|"items"|"episode-order"|"refresh"|"metadata"|"match"|"children"|"next-up"|"tracks"|"favorite"|
             "watch-state"|"search"|"playback"|"heartbeat"|"progress"|"finish"|"events"|"artwork"|"sidecars"|"library-roots"|
             "media"|"subtitles"|"cancel"|"retry"|"server"|"verify"|"downloads"|"directories"|"transcoding-settings"|
-            "routes"|"health"|"preload"|"adaptive"|"track-preferences" => true,
+            "routes"|"health"|"preload"|"adaptive"|"track-preferences"|"test" => true,
             "jellyfin"|"system"|"info"|"public"|"authenticatebyname"|"videos"|"stream"|"stream.mp4"|"activeencodings"|
             "playbackinfo"|"playing"|"stopped"|"images"|"shows"|"seasons"|"episodes"|"views"|"resume"|"latest"|
             "playeditems"|"displaypreferences"|"branding"|"user"|"similar"|"localtrailers"|"counts"|"nextup" => jelly,

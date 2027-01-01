@@ -1,0 +1,182 @@
+namespace encode
+
+pub const AUDIO_RATE: u64 = 48000
+
+pub struct Resampler {
+    position: u64
+    priv rate: u64 = 0
+    priv base: i64 = 0
+    priv input: Vec<f32> = []
+    priv phases: u64 = 0
+    priv half: u64 = 0
+    priv weights: Vec<f32> = []
+}
+
+pub fn Resampler.new(position: u64) -> Resampler { Resampler { position } }
+
+priv fn gcd(a: u64,b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 { let r = x%y; x = y; y = r }
+    x
+}
+
+priv fn bessel_zero(squared: f64) -> f64 {
+    let term = 1.0
+    let sum = 1.0
+    for i in 1u64..40 {
+        term *= squared/(4.0*(i*i).to_f64())
+        sum += term
+        if term < 1e-14*sum { break }
+    }
+    sum
+}
+
+priv fn resampling_kernel(mut r: Resampler) {
+    if r.rate == AUDIO_RATE { return }
+    r.phases = std.num.min(512u64,AUDIO_RATE/gcd(r.rate,AUDIO_RATE))
+    r.half = 4*std.num.max(8u64,(8*r.rate+AUDIO_RATE-1)/AUDIO_RATE)
+    let cutoff = 0.94*std.num.min(1.0,AUDIO_RATE.to_f64()/r.rate.to_f64())
+    let taps = 2*r.half
+    r.weights = Vec.filled((r.phases+1)*taps*2,0.0f32)
+    for phase in 0u64..r.phases+1 {
+        let delay = phase.to_f64()/r.phases.to_f64()
+        let at = 2*taps*phase
+        let total = 0.0
+        for j in 0u64..taps {
+            let t = (j+1).to_f64()-r.half.to_f64()-delay
+            let x = t/r.half.to_f64()
+            let angle = cutoff*std.f64.PI*t
+            let sinc = if angle == 0.0 { 1.0 } else { angle.sin()/angle }
+            let weight = sinc*bessel_zero(8.6*8.6*(1.0-x*x))
+            r.weights[at+2*j] = weight.to_f32()
+            total += weight
+        }
+        for j in 0u64..taps {
+            let w = r.weights[at+2*j]/total.to_f32()
+            r.weights[at+2*j] = w
+            r.weights[at+2*j+1] = w
+        }
+    }
+}
+
+@inline
+priv fn pcm_level(x: f32) -> f32 {
+    if x.is_finite() { std.num.clamp(x,-1.0f32,1.0f32) } else { 0.0f32 }
+}
+
+// Index both clocks by absolute sample position. Segments with different seek points
+// must choose the same polyphase filter for a sample they have in common.
+pub fn Resampler.add(mut r: Resampler, audio: player.Audio, start: f64) fails { player.Error } {
+    if audio.samples.is_empty() { return }
+    if audio.rate < 1000 || audio.rate > 768000 || audio.channels < 1 || audio.channels > 8 ||
+        audio.samples.len()%audio.channels != 0 || !(start >= 0.0 && start <= 31536000.0) { fail .Audio }
+    let from = (start*audio.rate.to_f64()).round().to_i64()
+    if r.rate == 0 {
+        r.rate = audio.rate
+        resampling_kernel(mut r)
+        r.base = from-r.half.to_i64()
+        r.input = Vec.filled(2*r.half,0.0f32)
+    }
+    if r.rate != audio.rate || audio.frames() > 2*r.rate { fail .Audio }
+    let delta = from-(r.base+(r.input.len()/2).to_i64())
+    if delta > r.rate.to_i64() || r.input.len() > r.rate*4 { fail .Limit }
+    if delta > 0 { for _ in 0u64..2*delta.to_u64() { r.input.push(0.0f32) } }
+    let skip = std.num.min(audio.frames(),std.num.max(0i64,-delta).to_u64())
+    if audio.channels == 2 && audio.output_mask(false) == 3 {
+        for x in audio.samples[2*skip..] { r.input.push(pcm_level(x)) }
+        return
+    }
+    let weights = player.stereo_matrix(audio,true)
+    for i in skip..audio.frames() {
+        let l = 0.0f32
+        let h = 0.0f32
+        for j in 0u64..audio.channels {
+            let x = audio.samples[i*audio.channels+j]
+            l += x*weights[0][j].to_f32()
+            h += x*weights[1][j].to_f32()
+        }
+        r.input.push(pcm_level(l))
+        r.input.push(pcm_level(h))
+    }
+}
+
+@inline
+priv fn convolve(input: [f32], weights: [f32], count: u64, from: u64, w: u64) -> (f32,f32) {
+    let total = std.simd.f32x8.splat(0.0f32)
+    let i = 0u64
+    while i < count {
+        total += std.simd.f32x8.load_slice(input,from+i)*std.simd.f32x8.load_slice(weights,w+i)
+        i += 8
+    }
+    let a = std.simd.f32x8.to_array(total)
+    (a[0]+a[2]+a[4]+a[6],a[1]+a[3]+a[5]+a[7])
+}
+
+pub fn Resampler.read(mut r: Resampler, until: u64, finish: bool, mut out: Vec<f32>) fails { player.Error } {
+    if until > 31536001*AUDIO_RATE || r.position > until || until-r.position > 8*AUDIO_RATE { fail .Limit }
+    if r.rate == 0 && !finish { return }
+    let count = (r.input.len()/2).to_i64()
+    if finish { for _ in 0u64..2*r.half { r.input.push(0.0f32) } }
+    while r.position < until {
+        let n = r.position*r.rate
+        let center = (n/AUDIO_RATE).to_i64()-r.base
+        if !finish && center+r.half.to_i64() >= count { break }
+        if center < 0 || center >= count || (r.half > 0 && center+1 < r.half.to_i64()) {
+            out.push(0.0f32)
+            out.push(0.0f32)
+        } else if r.half == 0 {
+            out.push(r.input[2*center.to_u64()])
+            out.push(r.input[2*center.to_u64()+1])
+        } else {
+            let phase = ((n%AUDIO_RATE)*r.phases+AUDIO_RATE/2)/AUDIO_RATE
+            let taps = 4*r.half
+            let from = 2*(center.to_u64()+1-r.half)
+            let (left,right) = convolve(r.input,r.weights,taps,from,phase*taps)
+            out.push(pcm_level(left))
+            out.push(pcm_level(right))
+        }
+        r.position += 1
+    }
+    let end = (r.position*r.rate/AUDIO_RATE).to_i64()-r.half.to_i64()
+    let drop = std.num.clamp(end-r.base,0i64,count).to_u64()
+    if drop > 0 {
+        let left = r.input.len()-2*drop
+        for i in 0u64..left { r.input[i] = r.input[i+2*drop] }
+        r.input.truncate(left)
+        r.base += drop.to_i64()
+    }
+}
+
+test "stereo resampling is independent of packet boundaries and seek phase, with silent tails" {
+    for rate in [44100u64,48000,96000,32000,22050] {
+        let wave = player.Audio { rate,channels:2 }
+        for i in 0u64..rate {
+            let x = (2.0*std.f64.PI*i.to_f64()*997.0/rate.to_f64()).sin().to_f32()
+            wave.samples.push(0.6f32*x)
+            wave.samples.push(-0.2f32*x)
+        }
+        let full = Resampler { position:0 }
+        full.add(wave,0.0)?
+        let pcm: Vec<f32> = []
+        full.read(48032,true,mut pcm)?
+        assert pcm.len() == 96064 && pcm[96000..].all(|v| { v == 0.0f32 })
+        let start = 9043u64
+        let partial = Resampler { position:start }
+        let actual: Vec<f32> = []
+        let from = rate/6
+        while from < rate {
+            let end = std.num.min(from+1399,rate)
+            partial.add(player.Audio { rate,channels:2,samples:wave.samples[2*from..2*end].to_vec() },from.to_f64()/rate.to_f64())?
+            partial.read(48032,false,mut actual)?
+            from = end
+        }
+        partial.read(48032,true,mut actual)?
+        assert actual.view_of() == pcm[2*start..]
+        for j in 100u64..47900 {
+            let value = (2.0*std.f64.PI*j.to_f64()*997.0/48000.0).sin().to_f32()
+            assert (pcm[2*j]-0.6f32*value).abs() < 0.0002f32
+            assert (pcm[2*j+1]+0.2f32*value).abs() < 0.0002f32
+        }
+    }
+}

@@ -1,0 +1,79 @@
+namespace encode
+
+pub const MAX_ARTWORK: u64 = 20*1024*1024
+
+// Poster revisions may include a trailer. Only the complete PNG through IEND belongs to the decoder.
+priv fn png_size(bytes: [u8]) -> u64 fails { player.Error } {
+    let at = 8u64
+    for _ in 0u64..65536 {
+        if at+12 > bytes.len() { fail .Truncated }
+        let next = at+12+std.bytes.load_u32_be(bytes,at).to_u64()
+        if next > bytes.len() { fail .Truncated }
+        if std.bytes.eq(bytes[at+4..at+8],"IEND") { return next }
+        at = next
+    }
+    fail .Limit
+}
+
+pub fn artwork(bytes: [u8], mime: str, width: u64, cancelled: () -> bool) -> std.bytes.Bytes needs { std.tasks.Tasks } fails { player.Error } {
+    if bytes.is_empty() || bytes.len() > MAX_ARTWORK || width == 0 || width > 1920 || cancelled() { fail .Limit }
+    let input = if mime == "image/png" { bytes[..png_size(bytes)?] } else { bytes }
+    let caps = image.Caps { max_pixels:33554432, max_chunks:65536 }
+    let info = image.inspect(input,caps) ?? { fail .Malformed }
+    let format = match info.format {
+        .Png => "image/png", .Jpeg => "image/jpeg", .Webp => "image/webp", _ => fail .Unsupported
+    }
+    let w = info.w.to_u64()
+    let h = info.h.to_u64()
+    if format != mime || w == 0 || h == 0 || w > 32768 || h > 32768 || w*h > caps.max_pixels { fail .Malformed }
+    let height = std.num.max(2u64,(h*width+w)/(w*2)*2)
+    if height > 16384 || width*height > 8388608 { fail .Limit }
+    let src = image.decode(input,caps) ?? { fail .Malformed }
+    if src.w != info.w || src.h != info.h { fail .Malformed }
+    let frame = player.Frame.from_rgba(w,h,move src.pixels)
+    let pixels = player.resize_rgba(move frame,width,height,info.has_alpha,cancelled)?
+    if cancelled() { fail .Limit }
+    let scaled = image.Image { w:width.to_u32(),h:height.to_u32(),pixels:move pixels }
+    let result = if info.format == .Jpeg { image.jpeg_encode_420(scaled,88) ?? { fail .Malformed } }
+        else { image.png_encode(scaled) ?? { fail .Malformed } }
+    if result.len() > MAX_ARTWORK || cancelled() { fail .Limit }
+    std.bytes.Bytes.from_vec(move result)
+}
+
+test "artwork keeps transparency and rounds the output height to the nearest even pixel" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for ext in ["png","webp"] {
+            let input = std.sys.Fs.read("tests/fixtures/still.$ext")?
+            let output = artwork(input,"image/$ext",101,|| false)?
+            let decoded = image.decode(output.view_of(),image.Caps.default())?
+            assert decoded.w == 101 && decoded.h == 56
+            let pixels = Vec.filled(127*65*4,0u8)
+            for i in 0u64..127*65 {
+                let red = i%127 < 64
+                pixels[4*i] = if red { 255 } else { 0 }
+                pixels[4*i+1] = if red { 0 } else { 255 }
+                pixels[4*i+3] = if red { 255 } else { 0 }
+            }
+            let source = image.Image { w:127,h:65,pixels:move pixels }
+            let encoded = if ext == "png" { image.png_encode(source)? } else { image.webp_encode(source)? }
+            let alpha = artwork(encoded,"image/$ext",32,|| false)?
+            let reduced = image.decode(alpha.view_of(),image.Caps.default())?
+            let transparent = false
+            let visible = false
+            for i in 0u64..reduced.pixels.len()/4 {
+                if reduced.pixels[i*4+3] < 128 { transparent = true }
+                else { assert reduced.pixels[i*4+1] == 0; visible = true }
+            }
+            assert visible && transparent
+            assert (try artwork(input,"image/$ext",320,|| true)).is_err()
+            assert (try artwork(input.view_of()[0..20],"image/$ext",320,|| false)).is_err()
+        }
+        let src = image.Image { w:641,h:19,pixels:Vec.filled(641*19*4,190u8) }
+        let jpeg = image.jpeg_encode_420(src,92)?
+        let output = artwork(jpeg,"image/jpeg",320,|| false)?
+        let info = image.inspect(output.view_of(),image.Caps.default())?
+        assert info.format == .Jpeg && info.w == 320 && info.h == 10
+        assert (try artwork(jpeg,"image/png",320,|| false)).is_err()
+        assert (try artwork(jpeg,"image/jpeg",20000,|| false)).is_err()
+    }
+}

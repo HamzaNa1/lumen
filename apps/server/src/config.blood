@@ -56,7 +56,8 @@ priv struct Config {
     discovery: i64 = -1
     provider: str = "https://api.themoviedb.org"
     images: str = "https://image.tmdb.org"
-    ffprobe: str
+    probe_port: u16 = 0
+    encoder_port: u16 = 0
     probe_timeout: i64
     probe_limit: i64
     grace: i64
@@ -159,9 +160,9 @@ priv fn config(ephemeral: bool) -> Config needs { std.sys.Env, std.sys.Fs } fail
         max_events: setting("MAX_EVENT_ID", 65536, 1, 100000000)?,
         scan_lease: setting("SCAN_LEASE_MS", 300000, 1000, 86400000)?,
         watch_interval: setting("LIBRARY_WATCH_INTERVAL_MS", 60000, 1000, 86400000)?,
-        ffprobe: env("FFPROBE_PATH", "ffprobe"),
-        probe_timeout: setting("FFPROBE_TIMEOUT_MS", 15000, 100, 600000)?,
-        probe_limit: setting("FFPROBE_MAX_OUTPUT_BYTES", 1048576, 1024, 100000000)?,
+        probe_timeout: setting(if std.sys.Env.var("LUMEN_PROBE_TIMEOUT_MS").is_some() { "PROBE_TIMEOUT_MS" }
+            else { "FFPROBE_TIMEOUT_MS" },15000,100,600000)?,
+        probe_limit: setting("PROBE_MAX_READ_BYTES",encode.PROBE_BYTES.to_i64(),1024,encode.PROBE_BYTES.to_i64())?,
         grace: setting("SHUTDOWN_GRACE_MS", 10000, 100, 600000)?,
         heartbeat: setting("HEARTBEAT_INTERVAL_MS", 20000, 1000, 600000)?
     }

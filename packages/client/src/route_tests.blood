@@ -34,3 +34,24 @@ test "a missing route list, an empty route list and a reachable LAN have differe
     assert !away.routes.any(|r| r.origin == local)
     assert !route_list(away,ad).advertised.contains(local)
 }
+
+test "a public sign-in prefers a verified LAN route, scopes the pin and remembers dismissal" {
+    let edge = "https://lumen.example.org"
+    let local = "https://192.168.10.3:3211"
+    let vpn = "https://10.8.0.2:3211"
+    let a = Account {connectionId:"id",userId:"user",username:"viewer",serverId:"server",origin:edge.clone(),credentialOrigin:edge.clone()}
+    assert a.offer(edge,true)
+    let set = route_list(a,"""
+        {"routes":[{"origin":"http://192.168.10.3:3210"}],"vpnRoutes":[{"origin":"$vpn"}],
+         "tls":{"certificate":"test","routes":[{"origin":"$local"}]}}
+        """)
+    let choices = a.route_choices(set)
+    assert choices.len() == 3 && choices[0].origin == local && choices[1].scope == "vpn" && choices[2].origin == edge
+    assert a.routes.len() == 1
+    a.tls = .Some(Pinned {certificate:set.certificate.clone(),origins:set.encrypted.clone()})
+    assert a.certificate_for(local) == "test" && a.certificate_for(edge).is_empty()
+    assert a.offer(local,false) && a.dismiss(local)
+    assert !a.offer(local,false) && a.route_choices(set)[0].origin == vpn
+    assert a.offer(local,true) && a.route_choices(set)[0].origin == local
+    assert !a.dismiss(edge)
+}

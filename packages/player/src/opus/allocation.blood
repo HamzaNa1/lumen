@@ -15,17 +15,29 @@ priv struct CeltBudget {
 @inline
 priv fn celt_width(i: u64) -> i64 { O_BANDS[i+1]-O_BANDS[i] }
 
-priv fn celt_adjustments(mut r: OpusRange, f: CeltFrame) -> CeltBudget {
+priv fn celt_limits(f: CeltFrame) -> CeltBudget {
     let a = CeltBudget { mandatory: f.start }
-    let log = 6i64
-    let available = f.budget*8
     let c = f.channels.to_i64()
     let offset = 21*(2*f.lm.to_u64()+f.channels-1)
     for i in f.start..f.end {
         let n = celt_width(i)<<f.lm
         a.cap[i] = ((O_CAPS[offset+i]+64)*c*n)>>2
         a.min[i] = std.num.max(8*c,(24*n)>>4)
-        let step = std.num.min(8*c*n,std.num.max(48i64,c*n))
+    }
+    a
+}
+
+@inline
+pub fn celt_step(width: i64) -> i64 { std.num.min(8*width,std.num.max(48i64,width)) }
+
+priv fn celt_adjustments(mut r: OpusRange, f: CeltFrame) -> CeltBudget {
+    let a = celt_limits(f)
+    let log = 6i64
+    let available = f.budget*8
+    let c = f.channels.to_i64()
+    for i in f.start..f.end {
+        let n = celt_width(i)<<f.lm
+        let step = celt_step(c*n)
         let cost = log
         while o_fraction(r)+cost*8 < available && a.boost[i] < a.cap[i] {
             if !o_bit(mut r,cost) { break }
@@ -41,12 +53,17 @@ priv fn celt_adjustments(mut r: OpusRange, f: CeltFrame) -> CeltBudget {
     let trim = if o_fraction(r)+48 <= available {
         o_icdf(mut r,[126u8,124,119,109,87,41,19,9,4,2,0],7)
     } else { 5i64 }
+    celt_tilt(mut a,f,trim)
+    a
+}
+
+priv fn celt_tilt(mut a: CeltBudget, f: CeltFrame, trim: i64) {
+    let c = f.channels.to_i64()
     for i in f.start..f.end {
         let n = celt_width(i)<<f.lm
         a.tilt[i] = (c*n*(trim-5-f.lm)*(f.end-i-1).to_i64())>>3
         if n == 1 { a.tilt[i] -= c*8 }
     }
-    a
 }
 
 @inline
@@ -169,9 +186,13 @@ priv fn celt_allocate(mut r: OpusRange, mut f: CeltFrame) {
     if intensity > 0 { f.intensity = f.start+o_uint(mut r,(f.coded-f.start+1).to_i64()).to_u64() }
     if f.intensity <= f.start { total += dual }
     else if dual > 0 { f.dual = o_bit(mut r,1) }
+    celt_distribute(mut f,a,total-used)
+}
+
+priv fn celt_distribute(mut f: CeltFrame, a: CeltBudget, remaining: i64) {
     let count = O_BANDS[f.coded]-O_BANDS[f.start]
-    let share = (total-used)/count
-    let rest = (total-used)%count
+    let share = remaining/count
+    let rest = remaining%count
     for i in f.start..f.coded {
         let n = celt_width(i)
         let add = std.num.min(n,rest)
@@ -179,4 +200,20 @@ priv fn celt_allocate(mut r: OpusRange, mut f: CeltFrame) {
         f.shape[i] += n*share+add
     }
     celt_separate(mut f,a)
+}
+
+pub fn celt_fullband(budget: i64, used: i64, short: bool, dual: bool, boost: [i64;21]) -> CeltFrame fails { Error } {
+    if budget < 2048 || budget > 10192 || used < 0 || used > budget*4 { fail .Audio }
+    let f = CeltFrame { lm:3,start:0,end:21,coded:21,intensity:21,channels:2,budget,short,anti:short,dual,spread:0 }
+    let a = celt_limits(f)
+    for i in 0u64..21 {
+        if boost[i] < 0 || boost[i] >= a.cap[i] { fail .Audio }
+        a.boost[i] = boost[i]
+    }
+    celt_tilt(mut a,f,5)
+    let total = budget*8-used-1-8-O_LOG_COUNT[21]-8-if short { 8i64 } else { 0i64 }
+    let taken = celt_interpolate(mut f,mut a,total)
+    if f.shape[20] < a.min[20] || taken > total { fail .Audio }
+    celt_distribute(mut f,a,total-taken)
+    f
 }

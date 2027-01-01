@@ -45,7 +45,7 @@ priv fn fixture_libraries(mut link:Vec<str>, dir:str, runtime:str, server:bool) 
     let source = http_source()?
     host.run(["clang","--target=x86_64-w64-windows-gnu","--sysroot=$runtime/..","-D_UCRT","-D__USE_MINGW_ANSI_STDIO=1",
         "-O2","-DNO_SSL_DL","-DOPENSSL_API_3_0","-DNO_CGI","-DUSE_WEBSOCKET","-DUSE_IPV6","-DUSE_STACK_SIZE=8388608",
-        "-I$root/include","-I$source/include","-c","$source/src/civetweb.c","-o","$dir/http.obj"])?
+        "-I$root/include","-I$source/include","-I$source/src","-c",CONNECTION.clone(),"-o","$dir/http.obj"])?
     link.append_move(["-L$root/lib","$dir/http.obj","-lsqlite3","-largon2","-lssl","-lcrypto","-lcurl","-luv","-lcrypt32",
         "-lwinpthread","-liphlpapi","-lshlwapi"])
 }

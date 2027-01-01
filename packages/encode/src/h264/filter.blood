@@ -1,0 +1,76 @@
+namespace encode
+
+@inline(always)
+priv fn quadrant(i: u64) -> u64 { (i/2)&1 | ((i/8)*2) }
+
+priv fn edge_strength(a: Coded, b: Coded, vertical: bool, k: u64) -> [u8;4] {
+    if intra(a) || intra(b) { return if k == 0 { [4u8;4] } else { [3u8;4] } }
+    let result = [0u8;4]
+    for i in 0u64..4 {
+        let current = if vertical { i*4+k } else { k*4+i }
+        let prev = if vertical { i*4+(k+3)%4 } else { ((k+3)%4)*4+i }
+        if b.counts[current] != 0 || a.counts[prev] != 0 { result[i] = 2; continue }
+        if k&1 != 0 { continue }
+        let v = b.motion[quadrant(current)]
+        let u = a.motion[quadrant(prev)]
+        let dx = (v.x-u.x).to_i64()
+        let dy = (v.y-u.y).to_i64()
+        if dx >= 4 || dx <= -4 || dy >= 4 || dy <= -4 { result[i] = 1 }
+    }
+    result
+}
+
+priv fn filter_row_pair_u8(mut recon: [u8], row_blocks: [Coded], top_blocks: [Coded], cols: u64, rows: u64, j: u64) {
+    let width = cols*16
+    let size = width*rows*16
+    for i in 0u64..cols {
+        let b = row_blocks[i]
+        let edges = if (b.kind == SKIP || b.kind == P16) && b.pattern&15 == 0 { 1u64 } else { 4u64 }
+        let v_first = if i == 0 { 1u64 } else { 0u64 }
+        let v_mask = 0u64
+        let v_bs = [0u8;16]
+        let qp0 = b.qp
+        let c_qp0 = encoder_chroma_qp(b.qp)
+        let c_qp_int = encoder_chroma_qp(b.qp)
+        for k in v_first..edges {
+            let a = if k > 0 { b } else { row_blocks[i-1] }
+            let strength = edge_strength(a,b,true,k)
+            if strength[0]|strength[1]|strength[2]|strength[3] == 0 { continue }
+            if k == 0 {
+                qp0 = (a.qp+b.qp+1)/2
+                c_qp0 = (encoder_chroma_qp(a.qp)+encoder_chroma_qp(b.qp)+1)/2
+            }
+            v_mask |= 1u64<<k
+            for lane in 0u64..4 { v_bs[k*4+lane] = strength[lane] }
+        }
+        if v_mask != 0 {
+            player.avc_loop_v_mb_u8(mut recon[..size],i*16,j*16,width,v_mask,qp0,b.qp,v_bs)
+            if v_mask&5 != 0 {
+                player.avc_loop_v_chroma_mb_u8(mut recon[size..size+size/4],i*8,j*8,width/2,v_mask,c_qp0,c_qp_int,v_bs)
+                player.avc_loop_v_chroma_mb_u8(mut recon[size+size/4..],i*8,j*8,width/2,v_mask,c_qp0,c_qp_int,v_bs)
+            }
+        }
+        let h_first = if j == 0 { 1u64 } else { 0u64 }
+        for k in h_first..edges {
+            let a = if k > 0 { b } else { top_blocks[i] }
+            let strength = edge_strength(a,b,false,k)
+            if strength[0]|strength[1]|strength[2]|strength[3] == 0 { continue }
+            let y = j*16+4*k
+            let qp = (a.qp+b.qp+1)/2
+            player.avc_loop_h_edge_u8(mut recon[..size],i*16,y,width,strength,false,qp)
+            if k&1 != 0 { continue }
+            let chroma = (encoder_chroma_qp(a.qp)+encoder_chroma_qp(b.qp)+1)/2
+            player.avc_loop_h_edge_u8(mut recon[size..size+size/4],i*8,y/2,width/2,strength,true,chroma)
+            player.avc_loop_h_edge_u8(mut recon[size+size/4..],i*8,y/2,width/2,strength,true,chroma)
+        }
+    }
+}
+
+priv fn filter_frame_u8(mut recon: [u8], blocks: [Coded], cols: u64, rows: u64) {
+    let empty: [Coded] = []
+    for j in 0u64..rows {
+        let row = blocks[j*cols..(j+1)*cols]
+        let top = if j > 0 { blocks[(j-1)*cols..j*cols] } else { empty }
+        filter_row_pair_u8(mut recon,row,top,cols,rows,j)
+    }
+}

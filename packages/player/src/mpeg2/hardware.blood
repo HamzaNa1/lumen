@@ -1,0 +1,136 @@
+namespace player
+
+priv fn v2_parameters(s: V2Sequence, g: V2Grid, h: V2Header, current: u64, past: u64, future: u64, va: bool)
+    -> std.bytes.Bytes fails { Error } {
+    let a = if h.kind == 3 { past } else if h.kind == 2 { future } else { 0u64 }
+    let b = if h.kind == 3 { future } else { 0u64 }
+    if (h.kind > 1 && a == 0) || (h.kind == 3 && b == 0) { fail .Video }
+    let forward = if a == 0 { 0xffffffffu64 } else { a-1 }
+    let backward = if b == 0 { 0xffffffffu64 } else { b-1 }
+    let fcode = 0u64
+    for v in h.fcode { fcode = (fcode<<4)|v.to_u64() }
+    let p = std.bytes.Bytes.with_capacity(44)
+    if va {
+        p.push_u16_le(s.width.to_u16())
+        p.push_u16_le(s.height.to_u16())
+        p.push_u32_le(forward.to_u32())
+        p.push_u32_le(backward.to_u32())
+        p.push_u32_le(h.kind.to_u32())
+        p.push_u32_le(fcode.to_u32())
+        let flags = h.precision.to_u64()|(h.structure<<2)|(yes(h.top_first)<<4)|(yes(h.frame_only)<<5)|
+            (yes(h.conceal)<<6)|(yes(h.nonlinear)<<7)|(yes(h.table)<<8)|(yes(h.alternate)<<9)|
+            (yes(h.repeat)<<10)|(yes(h.progressive)<<11)|(1u64<<12)
+        p.push_u32_le(flags.to_u32())
+        p.push_bytes([0u8;16])
+    } else {
+        for v in [current-1,current-1,forward,backward,g.mbw-1,g.mbh-1] { p.push_u16_le((v&65535).to_u16()) }
+        p.push_bytes([15u8,15,7,7,7,3,0,yes(h.kind == 1).to_u8(),yes(h.kind == 3).to_u8(),0,0,1,1,yes(h.alternate).to_u8()])
+        p.push_bytes([0u8;12])
+        p.push_u16_le(fcode.to_u16())
+        let flags = (h.precision.to_u64()<<14)|(h.structure<<12)|(yes(h.top_first)<<11)|(yes(h.frame_only)<<10)|
+            (yes(h.conceal)<<9)|(yes(h.nonlinear)<<8)|(yes(h.table)<<7)|(yes(h.alternate)<<6)|
+            (yes(h.repeat)<<5)|(yes(h.progressive)*24)
+        p.push_u16_le(flags.to_u16())
+        p.push_u16_le(0)
+    }
+    move p
+}
+
+priv fn v2_iq(s: V2Sequence, va: bool) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(516)
+    for _ in 0u64..4 {
+        if va { b.push_u32_le(1) } else { b.push_byte(1) }
+    }
+    for table in [s.intra,s.inter,s.chroma_intra,s.chroma_inter] {
+        for i in SCAN8 {
+            if va { b.push_byte(table[i]) } else { b.push_u16_le(table[i].to_u16()) }
+        }
+    }
+    if va { b.push_bytes([0u8;16]) }
+    move b
+}
+
+priv fn v2_controls(s: V2Sequence, g: V2Grid, slices: [V2SliceSpan], data: [u8], va: bool)
+    -> (std.bytes.Bytes,std.bytes.Bytes) fails { Error } {
+    if slices.len() > g.mbw*g.mbh || slices.len() > 4096 { fail .Limit }
+    let out = std.bytes.Bytes.with_capacity(slices.len()*48)
+    let stream = std.bytes.Bytes.with_capacity(data.len()+127)
+    let previous = 0u64
+    for part in slices {
+        let start = stream.len()
+        let n = part.end-part.start+4
+        let bits_in = Bits { data: data[part.start..part.end] }
+        let y = part.code.to_u64()-1
+        if s.height > 2800 { y += bits(mut bits_in,3)?.to_u64()<<7 }
+        let q = bits(mut bits_in,5)?.to_u64()
+        if q == 0 { fail .Video }
+        let intra = false
+        if flag(mut bits_in)? {
+            intra = flag(mut bits_in)?
+            bits_in.pos += 7
+            while flag(mut bits_in)? { bits_in.pos += 8 }
+        }
+        let skip = bits_in.pos+32
+        let x = v2_increment(mut bits_in,true)?-1
+        let mb = y*g.mbw+x
+        if x >= g.mbw || y >= g.mbh || skip > 65535 || (start == 0 && mb != 0) ||
+            (start != 0 && mb <= previous) { fail .Video }
+        if va {
+            for value in [n,start,0,skip,x,y,q,yes(intra)] { out.push_u32_le(value.to_u32()) }
+            out.push_bytes([0u8;16])
+        } else {
+            if start != 0 { out.put_u16_le(out.len()-6,(mb-previous).to_u16()) }
+            out.push_u16_le(x.to_u16())
+            out.push_u16_le(y.to_u16())
+            out.push_u32_le((n*8).to_u32())
+            out.push_u32_le(start.to_u32())
+            out.push_u16_le(0)
+            out.push_u16_le(skip.to_u16())
+            out.push_u16_le((g.mbw*g.mbh-mb).to_u16())
+            out.push_u16_le(q.to_u16())
+            out.push_u16_le(0)
+        }
+        previous = mb
+        stream.push_bytes(data[part.start-4..part.end])
+    }
+    if !va { while stream.len()%128 != 0 { stream.push_byte(0) } }
+    (move out,move stream)
+}
+
+priv fn v2_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput)
+    -> Vec<DevicePicture> fails { Error } {
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    let .MpegVideo { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let pos = 0u64
+    let (h,parts) = v2_headers(mut decoder.seq,packet,mut pos)?
+    let s = decoder.seq
+    let g = v2_grid(s)?
+    if !s.second || (s.profile != 4 && s.profile != 5) || s.chroma != 1 || h.structure != 3 ||
+        (s.width|s.height)&1 != 0 || s.height > 2304 || g.mbw*g.mbh > 65535 { fail .Unsupported }
+    if !display && h.kind == 3 {
+        p.v = .MpegVideo { decoder: move decoder }
+        p.starting = false
+        accept_video(mut p,Frame {},false)?
+        return []
+    }
+    let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,false)
+    let matrix = hardware_matrix(signal,s.width.to_i64(),s.height.to_i64()) ?? { fail .Unsupported }
+    let fmt = SurfaceFormat { codec: tag("mp2v"), profile: s.profile.to_u32(), matrix, signal, depth: 8,
+        width: g.mbw*16, height: g.mbh*16, left: 0, top: 0, display_w: s.width, display_h: s.height, surfaces: 6 }
+    if mode is .Active { format } && format != fmt { fail .Unsupported }
+    let past = decoder.past_slot
+    let future = decoder.future_slot
+    let slot = surface_slot((1u64<<past)|(1u64<<future),p.queued,fmt.surfaces)?
+    let va = backend == .Vaapi
+    let params = v2_parameters(s,g,h,slot,past,future,va)?
+    let (slices,stream) = v2_controls(s,g,parts,packet,va)?
+    let job = DevicePicture { format: fmt, slot: slot-1, parameters: move params, scaling: v2_iq(s,va),
+        slices: move slices, stream: move stream }
+    let frame = Frame { width: s.width, height: s.height, depth: 8, surface_slot: slot, pixel_aspect: v2_aspect(s),
+        matrix: matrix.to_i64(), primaries: signal.primaries, transfer: signal.transfer }
+    if h.kind != 3 { decoder.past_slot = future; decoder.future_slot = slot }
+    p.v = .MpegVideo { decoder: move decoder }
+    p.starting = false
+    accept_video(mut p,move frame,display)?
+    [move job]
+}

@@ -1,0 +1,163 @@
+namespace desktop
+
+priv fn route_error() -> LocalReply {
+    LocalReply { status: 0, body: r#"{"message":"Cannot verify a route to this server."}"# }
+}
+
+priv fn route_timeout(until: u64) -> Option<u64> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= until { return .None }
+    .Some(std.num.max(1u64,(until-now)/1000000))
+}
+
+// A public server ID is not a credential. Only send the bearer after the
+// candidate proves possession of this session's hash.
+priv fn verify_route(account: client.Account, origin: str, token: str, pin: str, until: u64)
+    -> LocalReply needs { net.Http, db.Native, std.sys.Clock } {
+    let timeout = route_timeout(until) ?? { return route_error() }
+    let srv = api_fetch_pinned(origin,"GET","/server","","",pin,timeout,65536)
+    if srv.status != 200 || wire.text(srv.body,"serverId") != account.serverId { return route_error() }
+    if !wire.flag(wire.field(srv.body,"capabilities"),"serverRoutes") {
+        return if origin == account.credentialOrigin { srv } else { route_error() }
+    }
+    let (session,secret) = wire.session_secret(token) ?? { return route_error() }
+    let challenge = (db.uuid() ?? { return route_error() }).replace("-","")
+    let digest = db.digest(secret) ?? { return route_error() }
+    let expected = db.proof(digest,"${account.serverId}:$challenge") ?? { return route_error() }
+    let body = "{\"sessionId\":\"$session\",\"challenge\":\"$challenge\"}"
+    let proof = api_fetch_pinned(origin,"POST","/server/verify",body,"",pin,route_timeout(until) ?? { return route_error() },4096)
+    if proof.status == 401 || proof.status == 403 { return proof }
+    if proof.status != 200 || !db.equal(wire.text(proof.body,"proof"),expected) { return route_error() }
+    srv
+}
+
+priv fn connect_route(account: client.Account, origin: str, token: str, until: u64)
+    -> Result<ActiveConnection,LocalReply> needs { net.Http, db.Native, std.sys.Clock } {
+    if !wire.may_send_token(origin,account.credentialOrigin) { return .Err(route_error()) }
+    let certificate = account.certificate_for(origin)
+    let pin = pin_for(certificate)
+    if !certificate.is_empty() && pin.is_empty() { return .Err(route_error()) }
+    let srv = verify_route(account,origin,token,pin,until)
+    if srv.status != 200 { return .Err(srv) }
+    let timeout = route_timeout(until) ?? { return .Err(route_error()) }
+    let me = api_fetch_pinned(origin,"GET","/auth/me","",token,pin,timeout,65536)
+    if me.status != 200 { return .Err(me) }
+    if wire.text(me.body,"id") != account.userId { return .Err(route_error()) }
+    .Ok(ActiveConnection {
+        id: account.connectionId.clone(), origin: origin.clone(), certificate,
+        token: token.clone(), identity: srv.body, user: me.body
+    })
+}
+
+priv const ROUTE_INTERVAL: u64 = 60000000000
+
+// A laptop can leave its LAN or come home while the public route is still healthy.
+priv fn schedule_routes(mut conn: ActiveConnection, now: u64) {
+    conn.route_check = 0
+    if conn.token.is_empty() || conn.offline || !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
+    let url = wire.parse_origin(conn.origin) ?? { return }
+    if wire.host_scope(url.host) != "local" { conn.route_check = now+ROUTE_INTERVAL }
+}
+
+priv fn focus_routes(mut conn: ActiveConnection, now: u64) {
+    if conn.route_check > now && conn.route_check-now <= ROUTE_INTERVAL-5000000000 {
+        conn.route_check = now
+    }
+}
+
+priv fn on_link_routes(origins: [str], interfaces: [net.Interface]) -> Vec<str> {
+    let matches: Vec<str> = []
+    for origin in origins {
+        let url = wire.parse_origin(origin) ?? { continue }
+        let address = std.sys.Ipv4Addr.parse(url.host) ?? { continue }
+        if interfaces.any(|nic| nic.on_link(address)) { matches.push(origin.clone()) }
+    }
+    matches
+}
+
+priv fn refresh_routes(mut account: client.Account, mut conn: ActiveConnection, allow_failover: bool = false)
+    needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
+    if !wire.flag(wire.field(conn.identity,"capabilities"),"serverRoutes") { return }
+    let list = api_fetch_pinned(conn.origin,"GET","/server/routes","",conn.token,pin_for(conn.certificate),1600,262144)
+    if allow_failover && list.status == 0 {
+        if reconnect(mut account,conn.token,conn.origin) is .Ok(other) { conn = move other }
+        return
+    }
+    let set = client.route_list(account,if list.status == 200 { list.body } else { "" })
+    if set.complete {
+        if !set.certificate.is_empty() && pin_for(set.certificate).is_empty() { return }
+        account.tls = if set.certificate.is_empty() { .None } else {
+            .Some(client.Pinned { certificate: set.certificate.clone(), origins: set.encrypted.clone() })
+        }
+    }
+    let direct = on_link_routes(set.advertised,net.interfaces())
+    let until = std.sys.Clock.now()+1400000000
+    for route in account.route_choices(set,direct) {
+        if route.origin == conn.origin || std.sys.Clock.now() >= until { break }
+        let deadline = std.num.min(until,std.sys.Clock.now()+500000000)
+        let .Ok(candidate) = connect_route(account,route.origin,conn.token,deadline) else { continue }
+        if !account.offer(route.origin,false) { continue }
+        set.answers.push(route.origin.clone())
+        account.origin = route.origin.clone()
+        conn = move candidate
+        break
+    }
+    account.reconcile_routes(set)
+}
+
+priv fn reconnect(mut account: client.Account, token: str, skip: str = "") -> Result<ActiveConnection,LocalReply>
+    needs { net.Http, db.Native, std.sys.Clock, std.Unsafe } {
+    let failure = route_error()
+    let direct = on_link_routes(account.routes.map(|r| r.origin.clone()),net.interfaces())
+    let remaining = 1800000000u64
+    for route in account.sorted(true,direct) {
+        if route.origin == skip { continue }
+        let enrolled = route.origin == account.credentialOrigin
+        if !enrolled && remaining == 0 { continue }
+        let now = std.sys.Clock.now()
+        let deadline = now+if enrolled { 8000000000u64 } else { std.num.min(remaining,1200000000u64) }
+        match connect_route(account,route.origin,token,deadline) {
+            .Ok(active) => {
+                account.origin = route.origin.clone()
+                return .Ok(move active)
+            }
+            .Err(e) => {
+                if enrolled { failure = e }
+                else { remaining -= std.num.min(remaining,std.sys.Clock.now()-now) }
+            }
+        }
+    }
+    .Err(failure)
+}
+
+test "unrelated server interfaces cannot exhaust the LAN probe budget before an on-link address" {
+    let remote = "https://media.example.org"
+    let account = client.Account { connectionId: "id", userId: "user", username: "test", serverId: "server",
+        origin: remote.clone(), credentialOrigin: remote.clone() }
+    assert account.offer(remote,true)
+    let interfaces = [net.Interface { name: "en0", address: "10.1.5.12", mask: "255.255.252.0", tunnel: false },
+        net.Interface { name: "wg0", address: "192.168.10.8", mask: "255.255.255.0", tunnel: true }]
+    let local = "https://127.0.0.1:3211"
+    let on_link = "https://10.1.7.9:3211"
+    let set = client.RouteList { complete: true, advertised: [local.clone(),"https://192.168.10.5:3211",
+        "https://10.0.1.9:3211","https://10.1.8.9:3211",on_link.clone()] }
+    let choices = account.route_choices(set,on_link_routes(set.advertised,interfaces))
+    assert choices[0].origin == local
+    assert choices[1].origin == on_link
+    assert choices[5].origin == remote
+}
+
+test "a promoted LAN connection stays eligible for failover until going offline" {
+    let c = ActiveConnection { origin: "https://10.1.7.9:3211", token: "session",
+        identity: r#"{"capabilities":{"serverRoutes":true}}"# }
+    schedule_routes(mut c,1000)
+    let due = c.route_check
+    focus_routes(mut c,1000000000)
+    assert c.route_check == due
+    focus_routes(mut c,30000000000)
+    assert c.route_check == 30000000000 && c.route_check < due
+    c.offline = true
+    schedule_routes(mut c,40000000000)
+    focus_routes(mut c,50000000000)
+    assert c.route_check == 0
+}

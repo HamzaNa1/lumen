@@ -1,0 +1,433 @@
+namespace encode
+
+@derive(Copy)
+priv struct VpMatch {
+    mv: player.VpMotion = player.VpMotion {}
+    reference: u64 = 1
+    score: u64 = std.u64.MAX
+}
+
+@inline(always)
+priv fn vp_sad_limit(original: [u8], pixels: [u8], start: u64, pitch: u64, limit: u64) -> u64 {
+    sad16_u8(original,16,pixels,start,pitch,16,limit)
+}
+
+@inline(always)
+priv fn vp_samples(src: [u8], at: u64) -> simd<i16,16> {
+    std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,at))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_mix_row(src: [u8], at: u64, fx: simd<i16,16>) -> simd<i16,16> {
+    let a = vp_samples(src,at)
+    (a<<std.simd.i16x16.splat(3))+(vp_samples(src,at+1)-a)*fx
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_axis_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>, weight: simd<i16,16>) -> simd<i16,16> {
+    let zero = std.simd.i16x16.splat(0)
+    let three = std.simd.i16x16.splat(3)
+    let four = std.simd.i16x16.splat(4)
+    let diff = o-(a+(((b-a)*weight+four)>>three))
+    i16x16_max(diff,zero-diff)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_bilerp_diff(o: simd<i16,16>, a: simd<i16,16>, b: simd<i16,16>, y: simd<i16,16>) -> simd<i16,16> {
+    let zero = std.simd.i16x16.splat(0)
+    let three = std.simd.i16x16.splat(3)
+    let six = std.simd.i16x16.splat(6)
+    let r32 = std.simd.i16x16.splat(32)
+    let diff = o-(((a<<three)+(b-a)*y+r32)>>six)
+    i16x16_max(diff,zero-diff)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_mix_u8_exact(a: simd<u8,16>, b: simd<u8,16>, w: u64) -> simd<u8,16> {
+    let mid = avg_u8x16(a,b)
+    if w == 4 { return mid }
+    let one = std.simd.u8x16.splat(1)
+    if w == 2 {
+        std.simd.u8x16.wrapping_sub(avg_u8x16(a,mid),(a^b)&(a^mid)&one)
+    } else {
+        std.simd.u8x16.wrapping_sub(avg_u8x16(b,mid),(a^b)&(b^mid)&one)
+    }
+}
+
+@overflow(wrap)
+priv fn vp_linear_cost(src: [u8], at: u64, stride: u64, original_u8: [u8], original: [i16], fx: u64, fy: u64, limit: u64 = std.u64.MAX) -> u64 {
+    if stride > 65536 || at+16*stride+17 > src.len() || original_u8.len() < 256 || original.len() < 256 { return limit }
+    if fx == 0 && fy == 0 { return sad16_u8(original_u8,16,src,at,stride,16,limit) }
+    let sb = src[at..at+16*stride+17]
+    let o8 = original_u8[..256]
+    if fy == 0 && (fx&1) == 0 {
+        let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
+        let sum = 0u64
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s3+17]
+            let ob = chunk*64
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),vp_mix_u8_exact(std.simd.u8x16.load(c,0),std.simd.u8x16.load(c,1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),vp_mix_u8_exact(std.simd.u8x16.load(c,stride),std.simd.u8x16.load(c,stride+1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),vp_mix_u8_exact(std.simd.u8x16.load(c,s2),std.simd.u8x16.load(c,s2+1),fx))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),vp_mix_u8_exact(std.simd.u8x16.load(c,s3),std.simd.u8x16.load(c,s3+1),fx))
+            if sum >= limit { return limit }
+        }
+        return sum
+    }
+    if fx == 0 && (fy&1) == 0 {
+        let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
+        let sum = 0u64
+        let r0 = std.simd.u8x16.load(sb,0)
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s4+16]
+            let ob = chunk*64
+            let r1 = std.simd.u8x16.load(c,stride)
+            let r2 = std.simd.u8x16.load(c,s2)
+            let r3 = std.simd.u8x16.load(c,s3)
+            let r4 = std.simd.u8x16.load(c,s4)
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),vp_mix_u8_exact(r0,r1,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),vp_mix_u8_exact(r1,r2,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),vp_mix_u8_exact(r2,r3,fy))
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),vp_mix_u8_exact(r3,r4,fy))
+            if sum >= limit { return limit }
+            r0 = r4
+        }
+        return sum
+    }
+    if fx == 4 && fy == 4 {
+        let s2 = stride*2; let s3 = stride*3; let s4 = stride*4
+        let one = std.simd.u8x16.splat(1)
+        let sum = 0u64
+        let a0 = std.simd.u8x16.load(sb,0); let b0 = std.simd.u8x16.load(sb,1)
+        let h0 = avg_u8x16(a0,b0); let odd0 = a0^b0
+        for chunk in 0u64..4 {
+            let c = sb[chunk*s4..chunk*s4+s4+17]
+            let ob = chunk*64
+            let a1 = std.simd.u8x16.load(c,stride); let b1 = std.simd.u8x16.load(c,stride+1)
+            let h1 = avg_u8x16(a1,b1); let odd1 = a1^b1
+            let p0 = std.simd.u8x16.wrapping_sub(avg_u8x16(h0,h1),(odd0|odd1)&(h0^h1)&one)
+            let a2 = std.simd.u8x16.load(c,s2); let b2 = std.simd.u8x16.load(c,s2+1)
+            let h2 = avg_u8x16(a2,b2); let odd2 = a2^b2
+            let p1 = std.simd.u8x16.wrapping_sub(avg_u8x16(h1,h2),(odd1|odd2)&(h1^h2)&one)
+            let a3 = std.simd.u8x16.load(c,s3); let b3 = std.simd.u8x16.load(c,s3+1)
+            let h3 = avg_u8x16(a3,b3); let odd3 = a3^b3
+            let p2 = std.simd.u8x16.wrapping_sub(avg_u8x16(h2,h3),(odd2|odd3)&(h2^h3)&one)
+            let a4 = std.simd.u8x16.load(c,s4); let b4 = std.simd.u8x16.load(c,s4+1)
+            let h4 = avg_u8x16(a4,b4); let odd4 = a4^b4
+            let p3 = std.simd.u8x16.wrapping_sub(avg_u8x16(h3,h4),(odd3|odd4)&(h3^h4)&one)
+            sum += row_psad16_u8(std.simd.u8x16.load(o8,ob),p0)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+16),p1)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+32),p2)
+                +row_psad16_u8(std.simd.u8x16.load(o8,ob+48),p3)
+            if sum >= limit { return limit }
+            h0 = h4; odd0 = odd4
+        }
+        return sum
+    }
+    let o16 = original[..256]
+    let sum = std.simd.i16x16.splat(0)
+    if fx == 0 || fy == 0 {
+        let step = if fy == 0 { 1u64 } else { stride }
+        let weight = std.simd.i16x16.splat((fx+fy).to_i16())
+        for chunk in 0u64..4 {
+            let r0 = chunk*4
+            for i in r0..r0+4 {
+                let from = i*stride
+                sum = std.simd.i16x16.wrapping_add(sum,vp_axis_diff(std.simd.i16x16.load_slice(o16,i*16),vp_samples(sb,from),vp_samples(sb,from+step),weight))
+            }
+            if chunk < 3 && sad_reduce16(sum) >= limit { return limit }
+        }
+        return sad_reduce16(sum)
+    }
+    let x = std.simd.i16x16.splat(fx.to_i16())
+    let y = std.simd.i16x16.splat(fy.to_i16())
+    let a = vp_mix_row(sb,0,x)
+    for chunk in 0u64..4 {
+        let r0 = chunk*4
+        for i in r0..r0+4 {
+            let b = vp_mix_row(sb,(i+1)*stride,x)
+            sum = std.simd.i16x16.wrapping_add(sum,vp_bilerp_diff(std.simd.i16x16.load_slice(o16,i*16),a,b,y))
+            a = b
+        }
+        if chunk < 3 && sad_reduce16(sum) >= limit { return limit }
+    }
+    sad_reduce16(sum)
+}
+
+@overflow(wrap)
+priv fn vp_consider(original_u8: [u8], original: [i16], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
+    id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
+    if mv.x < -256 || mv.x > 256 || mv.y < -256 || mv.y > 256 { return }
+    let bits = if mv == (player.VpMotion {}) || mv == seed { 0u64 } else {
+        motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
+    }
+    if id == 2 { bits += 3 }
+    let mv_cost = bits*lambda
+    if mv_cost >= best.score { return }
+    let limit = best.score-mv_cost
+    let x = pos.x.to_i64()*16+(mv.x.to_i64()>>3)
+    let y = pos.y.to_i64()*16+(mv.y.to_i64()>>3)
+    let stride = pos.w*16
+    let whole = (mv.x|mv.y)&7 == 0
+    let border = if whole { 16i64 } else { 17i64 }
+    let cost = if x >= 0 && y >= 0 && x+border <= stride.to_i64() && y+border <= (pos.h*16).to_i64() {
+        let start = y.to_u64()*stride+x.to_u64()
+        // Rank fractional candidates with bilinear samples. Reconstruct the winner with the decoder's six taps.
+        if whole { vp_sad_limit(original_u8,pixels,start,stride,limit) }
+        else { vp_linear_cost(pixels,start,stride,original_u8,original,(mv.x&7).to_u64(),(mv.y&7).to_u64(),limit) }
+    } else {
+        let prediction = [0u8;256]
+        player.vp8_motion(pixels,pos,0,mv,mut prediction)
+        vp_sad_limit(original_u8,prediction,0,16,limit)
+    }
+    let score = cost+mv_cost
+    if score < best.score { best = VpMatch { mv,reference:id,score } }
+}
+
+@overflow(wrap)
+priv fn vp_consider_coarse(original_u8: [u8], pixels: [u8], pos: player.VpPos, mv: player.VpMotion,
+    id: u64, lambda: u64, seed: player.VpMotion, mut best: VpMatch) {
+    if mv.x < -256 || mv.x > 256 || mv.y < -256 || mv.y > 256 { return }
+    let bits = if mv == (player.VpMotion {}) || mv == seed { 0u64 } else {
+        motion_cost((mv.x/2).to_i16(),(seed.x/2).to_i16())+motion_cost((mv.y/2).to_i16(),(seed.y/2).to_i16())
+    }
+    if id == 2 { bits += 3 }
+    let mv_cost = bits*lambda
+    if mv_cost >= best.score { return }
+    let limit = best.score-mv_cost
+    let x = pos.x.to_i64()*16+(mv.x.to_i64()>>3)
+    let y = pos.y.to_i64()*16+(mv.y.to_i64()>>3)
+    let stride = pos.w*16
+    if x < 0 || y < 0 || x+16 > stride.to_i64() || y+16 > (pos.h*16).to_i64() { return }
+    let cost = sad16_u8_coarse(original_u8,pixels,y.to_u64()*stride+x.to_u64(),stride,limit)
+    let score = cost+mv_cost
+    if score < best.score { best = VpMatch { mv,reference:id,score } }
+}
+
+priv fn vp_whole(mv: player.VpMotion) -> player.VpMotion {
+    player.VpMotion { x:(mv.x+4)&(-8i32),y:(mv.y+4)&(-8i32) }
+}
+
+@overflow(wrap)
+priv fn vp_match(original_u8: [u8], original: [i16], last: [u8], golden: [u8], pos: player.VpPos, lambda: u64,
+    seed: player.VpMotion, nearby: [player.VpMotion;3]) -> VpMatch {
+    let best = VpMatch {}
+    let zero = player.VpMotion {}
+    let threshold = 40+lambda*23
+    vp_consider(original_u8,original,last,pos,zero,1,lambda,seed,mut best)
+    if best.score <= threshold { return best }
+    if seed != zero {
+        vp_consider(original_u8,original,last,pos,seed,1,lambda,seed,mut best)
+        if best.score <= threshold { return best }
+    }
+    let prev = zero
+    for item in nearby {
+        let extra = vp_whole(item)
+        if extra != zero && extra != seed && extra != prev {
+            vp_consider(original_u8,original,last,pos,extra,1,lambda,seed,mut best)
+            if best.score <= threshold { return best }
+            prev = extra
+        }
+    }
+    vp_consider(original_u8,original,golden,pos,zero,2,lambda,seed,mut best)
+    if best.score <= threshold { return best }
+    let directions = [(1i32,0i32),(-1,0),(0,1),(0,-1)]
+    let coarse_cut = std.num.max(5*threshold,1200+lambda*128)
+    let coarse_start = best
+    for step in [64i32,32,16] {
+        if step >= 32 && best.score <= coarse_cut { continue }
+        if step >= 16 && best.score <= 5*threshold { continue }
+        let center = vp_whole(best.mv)
+        let reference = best.reference
+        let src = if reference == 1 { last } else { golden }
+        for (dx,dy) in directions {
+            let v = player.VpMotion { x:center.x+dx*step,y:center.y+dy*step }
+            if v == zero || (reference == 1 && v == seed) { continue }
+            vp_consider_coarse(original_u8,src,pos,v,reference,lambda,seed,mut best)
+        }
+        if best.score <= threshold { break }
+    }
+    if best.mv != coarse_start.mv || best.reference != coarse_start.reference {
+        let moved = best
+        best = coarse_start
+        let src = if moved.reference == 1 { last } else { golden }
+        vp_consider(original_u8,original,src,pos,moved.mv,moved.reference,lambda,seed,mut best)
+    }
+    if best.score <= threshold { return best }
+    if !(best.mv != zero && best.score <= 2*threshold) {
+        let center = vp_whole(best.mv)
+        let reference = best.reference
+        let src = if reference == 1 { last } else { golden }
+        for (dx,dy) in directions {
+            let v = player.VpMotion { x:center.x+dx*8,y:center.y+dy*8 }
+            if v == zero || (reference == 1 && v == seed) { continue }
+            vp_consider(original_u8,original,src,pos,v,reference,lambda,seed,mut best)
+        }
+        if best.score <= threshold { return best }
+    }
+    for step in [4i32,2] {
+        if step == 2 && best.score <= threshold*2 { break }
+        let reference = best.reference
+        let src = if reference == 1 { last } else { golden }
+        let cx = best.mv.x
+        let cy = best.mv.y
+        let before_x = best.score
+        vp_consider(original_u8,original,src,pos,player.VpMotion { x:cx-step,y:cy },reference,lambda,seed,mut best)
+        if best.score == before_x {
+            vp_consider(original_u8,original,src,pos,player.VpMotion { x:cx+step,y:cy },reference,lambda,seed,mut best)
+        }
+        let bx = best.mv.x
+        let before_y = best.score
+        vp_consider(original_u8,original,src,pos,player.VpMotion { x:bx,y:cy-step },reference,lambda,seed,mut best)
+        if best.score == before_y {
+            vp_consider(original_u8,original,src,pos,player.VpMotion { x:bx,y:cy+step },reference,lambda,seed,mut best)
+        }
+        if best.score <= threshold { break }
+    }
+    best
+}
+
+priv struct VpTrial {
+    best: VpMatch = VpMatch {}
+    pixels: [u8;384] = [0;384]
+    tokens: VpTokens = VpTokens {}
+}
+
+// Each worker handles a vertical column band across all rows of the strip so every row
+// retains top, top-left and top-right motion predictors with one barrier per strip.
+priv fn vp_search_strip(v: Video, data: [u8], last: [u8], golden: [u8], start_row: u64, strip_rows: u64,
+    w: u64, lambda: u64, steps: VpSteps, threads: u64, top: [player.VpMode], mut trials: [VpTrial]) needs { std.tasks.Tasks } {
+    let h = (v.height+15)/16
+    let col_chunk = (w+threads-1)/threads
+    let zero = player.VpMotion {}
+    std.tasks.par_for_chunks_mut<VpTrial>(mut trials,strip_rows*col_chunk,|part,mut outputs| {
+        let local = player.VpPos { x:0,y:0,w:1,h:1 }
+        let col_start = part*col_chunk
+        let cols_here = outputs.len()/strip_rows
+        let original_u8 = [0u8;384]
+        let original = [0i16;384]
+        let pred = [0i16;384]
+        for r in 0u64..strip_rows {
+            let row = start_row+r
+            let row_off = r*cols_here
+            for j in 0u64..cols_here {
+                let col = col_start+j
+                let pos = player.VpPos { x:col,y:row,w,h }
+                read_mb_pair(v,data,col*16,row*16,mut original_u8,mut original)
+                let seed = if r > 0 {
+                    let up = outputs[row_off-cols_here+j].best
+                    if up.reference == 1 { up.mv } else { zero }
+                } else if top[col].reference == 1 { top[col].mv[0] } else { zero }
+                let left = if j > 0 && outputs[row_off+j-1].best.reference == 1 { outputs[row_off+j-1].best.mv } else { zero }
+                let tr = if r > 0 {
+                    if j+1 < cols_here && outputs[row_off-cols_here+j+1].best.reference == 1 { outputs[row_off-cols_here+j+1].best.mv } else { zero }
+                } else if col+1 < w && top[col+1].reference == 1 { top[col+1].mv[0] } else { zero }
+                let tl = if r > 0 {
+                    if j > 0 && outputs[row_off-cols_here+j-1].best.reference == 1 { outputs[row_off-cols_here+j-1].best.mv } else { zero }
+                } else if col > 0 && top[col-1].reference == 1 { top[col-1].mv[0] } else { zero }
+                let best = vp_match(original_u8,original,last,golden,pos,lambda,seed,[left,tr,tl])
+                let src = if best.reference == 1 { last } else { golden }
+                let idx = row_off+j
+                for i in 0u64..3 {
+                    let offset = if i == 0 { 0u64 } else { (3+i)*64 }
+                    player.vp8_motion(src,pos,i,best.mv,mut outputs[idx].pixels[offset..])
+                }
+                for i in 0u64..24 {
+                    let vec = std.simd.i16x16.widen_u8(std.simd.u8x16.load(outputs[idx].pixels,i*16))
+                    std.simd.i16x16.store_slice(vec,mut pred,i*16)
+                }
+                let tokens = VpTokens {}
+                for plane in 0u64..3 {
+                    vp_code_plane(original,pred,mut outputs[idx].pixels,local,plane,steps,mut tokens,true)
+                }
+                outputs[idx].tokens = move tokens
+                outputs[idx].best = best
+            }
+        }
+    })
+}
+
+priv fn vp_spatial(original_u8: [u8], mut recon: [u8], pos: player.VpPos, luma: bool,
+    mut pred: [i16], mut mode: player.VpMode) -> u64 {
+    let n = if luma { 16u64 } else { 8u64 }
+    let stride = pos.w*n
+    let best = std.u64.MAX
+    let from = if luma { 0u64 } else { 256u64 }
+    for k in 0u64..4 {
+        let score = 0u64
+        if luma {
+            player.vp8_large(mut recon,pos,0,k)
+            score = sad16_u8(original_u8,16,recon,pos.y*16*stride+pos.x*16,stride,16)
+        } else {
+            for plane in 1u64..3 {
+                player.vp8_large(mut recon,pos,plane,k)
+                let offset = (3+plane)*64*pos.w*pos.h
+                let base = (plane-1)*64
+                score += sad8_u8(original_u8[from+base..],8,recon,offset+pos.y*8*stride+pos.x*8,stride,8)
+            }
+        }
+        if score < best {
+            best = score
+            if luma {
+                mode.mode = k
+                gather_plane(recon,stride,pos.h*16,pos.x*16,pos.y*16,16,mut pred[..256])
+            } else {
+                mode.chroma = k
+                for plane in 1u64..3 {
+                    let offset = (3+plane)*64*pos.w*pos.h
+                    let base = 256+(plane-1)*64
+                    gather_plane(recon[offset..],stride,pos.h*8,pos.x*8,pos.y*8,8,mut pred[base..base+64])
+                }
+            }
+            if best == 0 { break }
+        }
+    }
+    best
+}
+
+priv fn vp_macroblock(v: Video, pixels: [u8], mut recon: [u8], pos: player.VpPos, mut trial: VpTrial,
+    key: bool, steps: VpSteps) -> player.VpMode {
+    let best = trial.best
+    let q = steps.q
+    let cost = q*q/8
+    if key || best.score > 500+16*q+cost {
+        let pred = [0i16;384]
+        let mode = player.VpMode {}
+        let original_u8 = [0u8;384]
+        let original = [0i16;384]
+        read_mb_pair(v,pixels,pos.x*16,pos.y*16,mut original_u8,mut original)
+        let spatial = vp_spatial(original_u8,mut recon,pos,true,mut pred,mut mode)
+        if key || spatial+20+4*q+cost < best.score {
+            if spatial >= 450+q*20+cost*6 { mode.mode = 4 }
+            else {
+                let map = [0u8,2,3,1]
+                mode.blocks = [map[mode.mode];16]
+            }
+            let _ = vp_spatial(original_u8,mut recon,pos,false,mut pred,mut mode)
+            trial.tokens = VpTokens {}
+            if mode.mode == 4 { vp_code_small(original,mut recon,pos,steps,mut mode,mut trial.tokens) }
+            else { vp_code_plane(original,pred,mut recon,pos,0,steps,mut trial.tokens) }
+            for plane in 1u64..3 { vp_code_plane(original,pred,mut recon,pos,plane,steps,mut trial.tokens) }
+            return mode
+        }
+    }
+    let y_stride = pos.w*16
+    let y_start = (pos.y*y_stride+pos.x)*16
+    for row in 0u64..16 {
+        std.simd.u8x16.store(std.simd.u8x16.load(trial.pixels,row*16),mut recon,y_start+row*y_stride)
+    }
+    let c_stride = pos.w*8
+    let c_plane = pos.w*pos.h*64
+    for plane in 1u64..3 {
+        let offset = (3+plane)*64
+        let start = (3+plane)*c_plane+(pos.y*c_stride+pos.x)*8
+        for row in 0u64..8 {
+            std.bytes.store_u64_le_slice(mut recon,start+row*c_stride,std.bytes.load_u64_le(trial.pixels,offset+row*8))
+        }
+    }
+    player.VpMode { reference:best.reference,mv:[best.mv;16] }
+}

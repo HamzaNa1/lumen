@@ -1,10 +1,10 @@
 namespace player
 
-priv fn text_codec(codec: str) -> bool {
-    codec == "tx3g" || codec == "wvtt" || codec == "S_TEXT/UTF8" || ass_codec(codec) || codec == "S_TEXT/WEBVTT" || codec == "D_WEBVTT/SUBTITLES"
+pub fn text_codec(codec: str) -> bool {
+    codec == "tx3g" || codec == "text" || codec == "wvtt" || codec == "S_TEXT/UTF8" || ass_codec(codec) || codec == "S_TEXT/WEBVTT" || codec == "D_WEBVTT/SUBTITLES" || codec == "D_WEBVTT/CAPTIONS"
 }
 
-priv fn ass_codec(codec: str) -> bool {
+pub fn ass_codec(codec: str) -> bool {
     codec == "S_TEXT/ASS" || codec == "S_TEXT/SSA" || codec == "S_ASS" || codec == "S_SSA"
 }
 
@@ -155,21 +155,25 @@ priv fn webvtt_sample(data: [u8]) -> str fails { Error } {
     text
 }
 
-priv fn subtitle_source(codec: str, data: [u8]) -> str fails { Error } {
+pub fn subtitle_source(codec: str, data: [u8]) -> str fails { Error } {
     if data.len() > 262144 { fail .Limit }
     let bytes = data
-    if codec == "tx3g" {
+    if codec == "tx3g" || codec == "text" {
         if data.len() < 2 { fail .Truncated }
         let length = subtitle_word(data,0)
         if length > data.len()-2 { fail .Truncated }
         bytes = data[2..2+length]
     } else if codec == "wvtt" { return webvtt_sample(data)? }
     let text = cue_string(bytes)?
-    if codec == "D_WEBVTT/SUBTITLES" {
+    if codec == "D_WEBVTT/SUBTITLES" || codec == "D_WEBVTT/CAPTIONS" {
         for _ in 0u64..2 {
             let pair = text.split_once("\n") ?? { fail .Malformed }
             text = pair.after
         }
     }
     text
+}
+pub fn plain_caption(codec: str, packet: str) -> str fails { Error } {
+    if packet.len() > 262144 { fail .Limit }
+    caption_dialogue(subtitle_script(codec,[]),packet,0.0,0.0).text
 }

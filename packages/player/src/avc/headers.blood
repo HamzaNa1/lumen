@@ -2,6 +2,11 @@ namespace player
 
 @derive(Copy)
 priv struct Sps {
+    profile: i64 = 0
+    constraints: i64 = 0
+    level: i64 = 0
+    vui_bit: u64 = 0
+    fps: f64 = 0.0
     depth: i64 = 8
     chroma: i64 = 1
     scaling: AvcScaling = AvcScaling {}
@@ -17,6 +22,7 @@ priv struct Sps {
     frame_bits: i64 = 0
     poc_bits: i64 = 0
     refs: i64 = 0
+    gaps: bool = false
     direct8: bool = false
     bypass: bool = false
     full_range: bool = false
@@ -65,14 +71,16 @@ priv fn rbsp(data: [u8]) -> Vec<u8> fails { Error } {
     let zeros = 0u64
     let i = 1u64
     let run = 1u64
+    let zero16 = std.simd.u8x16.splat(0)
     while i < len {
-        if zeros == 0 && i+8 <= len {
-            let word = std.bytes.load_u64_le(data,i)
-            let has_zero = (word-0x0101010101010101u64) & ~word & 0x8080808080808080u64
-            if has_zero == 0 {
-                i += 8
+        if zeros == 0 && i+16 <= len {
+            let mask = std.simd.boolx16.bitmask(std.simd.u8x16.load(data,i) == zero16)
+            if mask == 0 {
+                i += 16
                 continue
             }
+            let skip = mask.trailing_zeros().to_u64()
+            i += skip
         }
         let c = data[i]
         if zeros == 2 && c == 3 {
@@ -106,8 +114,9 @@ priv fn aspect_ratio(mut b: Bits) -> f64 fails { Error } {
 priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     let b = Bits { data }
     let profile = bits(mut b,8)?
-    let _ = bits(mut b,16)?
-    let s = Sps { id: ue(mut b)? }
+    let constraints = bits(mut b,8)?
+    let level = bits(mut b,8)?
+    let s = Sps { profile, constraints, level, id: ue(mut b)? }
     if s.id > 31 { fail .Video }
     if profile != 66 && profile != 77 && profile != 88 {
         s.chroma = ue(mut b)?
@@ -123,7 +132,7 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     else if poc != 2 { fail .Unsupported }
     s.refs = ue(mut b)?
     if s.frame_bits > 16 || s.poc_bits > 16 || s.refs > 16 { fail .Video }
-    let _ = flag(mut b)?
+    s.gaps = flag(mut b)?
     s.mbw = ue(mut b)? + 1
     s.mbh = ue(mut b)? + 1
     s.frame_only = flag(mut b)?
@@ -144,6 +153,7 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
         s.height -= s.top + ue(mut b)?*h
         if s.width <= 0 || s.height <= 0 { fail .Video }
     }
+    s.vui_bit = b.pos
     if flag(mut b)? {
         if flag(mut b)? { s.aspect = aspect_ratio(mut b)? }
         if flag(mut b)? { let _ = flag(mut b)? }
@@ -159,6 +169,11 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
         if flag(mut b)? {
             s.location = ue(mut b)?
             let _ = ue(mut b)?
+        }
+        if flag(mut b)? {
+            let tick = bits(mut b,32)?
+            let scale = bits(mut b,32)?
+            if tick > 0 { s.fps = scale.to_f64()/(tick.to_f64()*2.0) }
         }
     }
     s
@@ -350,4 +365,18 @@ priv fn parse_slice(mut b: Bits, nal: u8, s: Sps, p: Pps) -> Slice fails { Error
         }
     }
     sh
+}
+
+pub struct AvcParameters {
+    bytes: Vec<u8>
+    vui_bit: u64
+    width: u64
+    height: u64
+}
+
+pub fn avc_parameters(nal: [u8]) -> AvcParameters fails { Error } {
+    if nal.is_empty() || nal.len() > 65535 || nal[0]&31 != 7 { fail .Video }
+    let data = rbsp(nal)?
+    let s = parse_sps(data)?
+    AvcParameters { bytes:move data, vui_bit:s.vui_bit, width:s.width.to_u64(), height:s.height.to_u64() }
 }

@@ -5,7 +5,7 @@ priv const QUALITY_CHOICE:str = ".media-player-quality-row"
 priv const ORIGINAL_QUALITY:str = "internal:role=menuitemradio[name=/^Original/]"
 priv const ADAPTIVE_DURATION:u64 = 40
 
-priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u64 = 24) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
+priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u64 = 24, duration:u64 = ADAPTIVE_DURATION) -> Library needs { std.sys.Random,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let movies = new_library(lab,"movies")?
     let args:Vec<str> = ["-f","lavfi","-i","testsrc2=size=1280x720:rate=$fps","-f","lavfi","-i","sine=frequency=440:sample_rate=48000"]
     if original {
@@ -16,7 +16,7 @@ priv fn quality_movie(mut d:pw.Driver, lab:Lab, token:str, original:bool, fps:u6
         for v in ["-c:v","mpeg4","-q:v","4"] { args.push(v.clone()) }
     }
     if original && lab.config.project == "webkit" { for v in ["-c:s","mov_text"] { args.push(v.clone()) } }
-    for v in ["-t","$ADAPTIVE_DURATION","-c:a","aac"] { args.push(v.clone()) }
+    for v in ["-t","$duration","-c:a","aac"] { args.push(v.clone()) }
     let extension = if original && lab.config.project == "webkit" { "mp4" } else { "mkv" }
     ffmpeg(args,std.path.join(movies.path,"Film.$extension"))?
     create_library(mut d,lab,token,movies,"movies")?
@@ -41,25 +41,29 @@ priv fn play_original(mut d:pw.Driver, lab:Lab, token:str, p:pw.Page, movies:Lib
     // WebKit can reset the selected track when it discovers the in-band MP4 subtitles.
     let _ = d.evaluate(p,pw.dom("video track").get("track").assign("mode","\"disabled\""))?
     actual_cues(mut d,p,"Original")?
-    if lab.config.project == "webkit" { return }
     show_options(mut d,p)?
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,ORIGINAL_QUALITY,"Default")?
     d.exact_count(p,"internal:role=menuitemradio[name=/^1080p/]",0)?
     d.visible(p,"internal:role=menuitemradio[name=/^720p/]")?
-    d.routes(p,[pw.Rule {contains:"/master.m3u8",count:1,key:"auto"}])?
+    d.routes(p,[pw.Rule {contains:"/master.m3u8",count:1,key:"auto"},
+        pw.Rule {contains:"p/",suffix:".ts",skip:1,count:2,key:"video"}])?
     d.click(p,"internal:role=menuitemradio[name=/^Auto/]")?
     let playlist = d.hold_request(p,"auto")?
     d.key(p,"ArrowRight")?
     d.release(playlist)?
-    d.routes(p,[])?
     video_blob(mut d,p,true)?
     playing(mut d,p)?
     check(playback_seconds(mut d,p)? >= 10.0,"A seek during the quality change was lost.")?
+    let _ = d.hold_request(p,"video")?
     d.key(p,"ArrowRight")?
+    let jump = d.hold_request(p,"video")?
+    check(jump.path.contains("/360p/"),"Auto upgraded the video while the viewer was waiting for a seek.")?
+    d.release(jump)?
     let end = pw.deadline(pw.TIMEOUT)
     while playback_seconds(mut d,p)? < 20.0 { pending(end,"seek on Auto")? }
     playing(mut d,p)?
+    d.routes(p,[])?
     video_blob(mut d,p,true)?
     actual_cues(mut d,p,"After the seek")?
     show_options(mut d,p)?
@@ -117,7 +121,8 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
     d.click(p,QUALITY_CHOICE)?
     d.contains(p,"internal:role=menuitemradio[name=/^720p/]","May buffer")?
     d.activate(p,"Back to settings")?
-    d.activate(p,"Playback settings")?
+    d.hover(p,QUALITY_CHOICE)?
+    d.mouse_down(p)?
     probe_browser(mut d,p,"stalls")?
     media_rate(mut d,session,lab.origin,-1)?
     let end = pw.deadline(ADAPTIVE_DURATION*1000)
@@ -125,11 +130,11 @@ priv fn auto_quality(mut d:pw.Driver, lab:Lab, p:pw.Page, movies:Library) needs 
         check(video_property(mut d,p,"ended")? != "true","The connection recovered but playback never stepped back up.")?
         pending(end,"the first 720p frame")?
     }
-    show_options(mut d,p)?
     d.text_is(p,QUALITY_DISPLAY,"Auto (720p)")?
     check(d.times(p,"request","GET","p/1.ts") == 1,"Auto replaced the second video segment during recovery.")?
     check(d.evaluate(p,pw.global().get("__lumenStalls"))? == "0","Playback stalled during adaptive recovery.")?
-    d.click(p,QUALITY_CHOICE)?
+    d.mouse_up(p)?
+    d.visible(p,pw.role("menu","Quality"))?
     d.exact_count(p,ORIGINAL_QUALITY,0)?
     d.routes(p,[saving()])?
     d.click(p,"internal:role=menuitemradio[name=/^480p/]")?

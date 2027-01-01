@@ -1,12 +1,12 @@
 namespace player
 
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn avc_six(a: simd<i16,8>, b: simd<i16,8>, c: simd<i16,8>, d: simd<i16,8>, e: simd<i16,8>, f: simd<i16,8>) -> simd<i16,8> {
     (a+f)-(b+e)*std.simd.i16x8.splat(5)+(c+d)*std.simd.i16x8.splat(20)
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
 priv fn avc_taps(data: [i16], at: u64, step: u64, mid: simd<i16,8>) -> simd<i16,8> {
     avc_six(std.simd.i16x8.load_slice(data,at-2*step)-mid,std.simd.i16x8.load_slice(data,at-step)-mid,
@@ -14,14 +14,29 @@ priv fn avc_taps(data: [i16], at: u64, step: u64, mid: simd<i16,8>) -> simd<i16,
         std.simd.i16x8.load_slice(data,at+2*step)-mid,std.simd.i16x8.load_slice(data,at+3*step)-mid)
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
+priv fn avc_taps_raw(data: [i16], at: u64, step: u64) -> simd<i16,8> {
+    avc_six(std.simd.i16x8.load_slice(data,at-2*step),std.simd.i16x8.load_slice(data,at-step),
+        std.simd.i16x8.load_slice(data,at),std.simd.i16x8.load_slice(data,at+step),
+        std.simd.i16x8.load_slice(data,at+2*step),std.simd.i16x8.load_slice(data,at+3*step))
+}
+
+@inline(always)
 @overflow(wrap)
 priv fn avc_half(v: simd<i16,8>, mid: simd<i16,8>) -> simd<i16,8> {
     let val = mid+((v+std.simd.i16x8.splat(16))>>std.simd.i16x8.splat(5))
     std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(val,mid+mid-std.simd.i16x8.splat(1)))
 }
 
-@inline
+@inline(always)
+@overflow(wrap)
+priv fn avc_half8(v: simd<i16,8>) -> simd<i16,8> {
+    let val = (v+std.simd.i16x8.splat(16))>>std.simd.i16x8.splat(5)
+    std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(val,std.simd.i16x8.splat(255)))
+}
+
+@inline(always)
 @overflow(wrap)
 priv fn avc_average(a: simd<i16,8>, b: simd<i16,8>) -> simd<i16,8> {
     (a+b+std.simd.i16x8.splat(1))>>std.simd.i16x8.splat(1)
@@ -43,82 +58,541 @@ priv struct AvcBlock {
     bottom: bool = false
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, col: u64, mut out: [i16]) {
-    // Split each signed first pass into quotient and remainder. Both six-tap sums fit in 16 bits.
-    let high = [0i16;168]
-    let low = [0i16;168]
-    for j in 0u64..b.h+5 {
-        let v = avc_taps(data,at+j*b.stride-2*b.stride,1,mid)
-        std.simd.i16x8.store_slice(v>>std.simd.i16x8.splat(6),mut high,8*j)
-        std.simd.i16x8.store_slice(v&std.simd.i16x8.splat(63),mut low,8*j)
-    }
+priv fn avc_taps_8(data: [i16], at: u64) -> simd<i16,8> {
+    avc_taps_raw(data,at,1)-std.simd.i16x8.splat(4096)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_six16(a: simd<i16,16>, b: simd<i16,16>, c: simd<i16,16>, d: simd<i16,16>, e: simd<i16,16>, f: simd<i16,16>) -> simd<i16,16> {
+    (a+f)-(b+e)*std.simd.i16x16.splat(5)+(c+d)*std.simd.i16x16.splat(20)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_taps_raw16(data: [i16], at: u64) -> simd<i16,16> {
+    let row = data[at-2..at+19]
+    avc_six16(std.simd.i16x16.load_slice(row,0),std.simd.i16x16.load_slice(row,1),
+        std.simd.i16x16.load_slice(row,2),std.simd.i16x16.load_slice(row,3),
+        std.simd.i16x16.load_slice(row,4),std.simd.i16x16.load_slice(row,5))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_half8_16(v: simd<i16,16>) -> simd<i16,16> {
+    let val = (v+std.simd.i16x16.splat(16))>>std.simd.i16x16.splat(5)
+    i16x16_max(std.simd.i16x16.splat(0),i16x16_min(val,std.simd.i16x16.splat(255)))
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_average16(a: simd<i16,16>, b: simd<i16,16>) -> simd<i16,16> {
+    (a+b+std.simd.i16x16.splat(1))>>std.simd.i16x16.splat(1)
+}
+
+// Keep a 6-row sliding window in SIMD registers to avoid stack round-trips and redundant row loads.
+@overflow(wrap)
+priv fn avc_diagonal(data: [i16], at: u64, b: AvcBlock, mid: simd<i16,8>, depth: i64, col: u64, mut out: [i16]) {
+    let s = b.stride
+    let six = std.simd.i16x8.splat(6)
+    let mask = std.simd.i16x8.splat(63)
     let zero = std.simd.i16x8.splat(0)
-    for j in 0u64..b.h {
-        let p = (j+2)*8
-        let v = avc_taps(high,p,8,zero)+(avc_taps(low,p,8,zero)>>std.simd.i16x8.splat(6))
-        let value = mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4))
-        value = std.simd.i16x8.max(zero,std.simd.i16x8.min(value,mid+mid-std.simd.i16x8.splat(1)))
-        if b.fx != 2 {
-            let from = at+j*b.stride+yes(b.fx==3)
-            value = avc_average(value,avc_half(avc_taps(data,from,b.stride,mid),mid))
-        } else if b.fy != 2 {
-            let pos = p+8*yes(b.fy==3)
-            let raw = (std.simd.i16x8.load_slice(high,pos)<<std.simd.i16x8.splat(6))+std.simd.i16x8.load_slice(low,pos)
-            value = avc_average(value,avc_half(raw,mid))
+    let peak = mid+mid-std.simd.i16x8.splat(1)
+    let r0 = if depth == 8 { avc_taps_8(data,at-2*s) } else { avc_taps(data,at-2*s,1,mid) }
+    let r1 = if depth == 8 { avc_taps_8(data,at-s) } else { avc_taps(data,at-s,1,mid) }
+    let r2 = if depth == 8 { avc_taps_8(data,at) } else { avc_taps(data,at,1,mid) }
+    let r3 = if depth == 8 { avc_taps_8(data,at+s) } else { avc_taps(data,at+s,1,mid) }
+    let r4 = if depth == 8 { avc_taps_8(data,at+2*s) } else { avc_taps(data,at+2*s,1,mid) }
+    let h0 = r0>>six; let l0 = r0&mask
+    let h1 = r1>>six; let l1 = r1&mask
+    let h2 = r2>>six; let l2 = r2&mask
+    let h3 = r3>>six; let l3 = r3&mask
+    let h4 = r4>>six; let l4 = r4&mask
+    if b.fx == 2 && b.fy == 2 {
+        if depth == 8 {
+            for j in 0u64..b.h {
+                let r5 = avc_taps_8(data,at+(j+3)*s)
+                let h5 = r5>>six; let l5 = r5&mask
+                let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+                let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+                std.simd.i16x8.store_slice(val,mut out,j*b.w+col)
+                h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+                l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+            }
+            return
         }
-        std.simd.i16x8.store_slice(value,mut out,j*b.w+col)
+        for j in 0u64..b.h {
+            let r5 = avc_taps(data,at+(j+3)*s,1,mid)
+            let h5 = r5>>six; let l5 = r5&mask
+            let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+            let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+            std.simd.i16x8.store_slice(val,mut out,j*b.w+col)
+            h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+            l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        }
+        return
+    }
+    if b.fx == 2 {
+        let bottom = b.fy == 3
+        if depth == 8 {
+            for j in 0u64..b.h {
+                let r5 = avc_taps_8(data,at+(j+3)*s)
+                let h5 = r5>>six; let l5 = r5&mask
+                let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+                let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+                let raw = if bottom { r3 } else { r2 }
+                std.simd.i16x8.store_slice(avc_average(val,avc_half(raw,mid)),mut out,j*b.w+col)
+                r2 = r3; r3 = r4; r4 = r5
+                h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+                l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+            }
+            return
+        }
+        for j in 0u64..b.h {
+            let r5 = avc_taps(data,at+(j+3)*s,1,mid)
+            let h5 = r5>>six; let l5 = r5&mask
+            let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+            let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+            let raw = if bottom { r3 } else { r2 }
+            std.simd.i16x8.store_slice(avc_average(val,avc_half(raw,mid)),mut out,j*b.w+col)
+            r2 = r3; r3 = r4; r4 = r5
+            h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+            l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        }
+        return
+    }
+    let dx = yes(b.fx == 3)
+    if depth == 8 {
+        let v0 = std.simd.i16x8.load_slice(data,at-2*s+dx)
+        let v1 = std.simd.i16x8.load_slice(data,at-s+dx)
+        let v2 = std.simd.i16x8.load_slice(data,at+dx)
+        let v3 = std.simd.i16x8.load_slice(data,at+s+dx)
+        let v4 = std.simd.i16x8.load_slice(data,at+2*s+dx)
+        for j in 0u64..b.h {
+            let row_at = at+(j+3)*s
+            let r5 = avc_taps_8(data,row_at)
+            let h5 = r5>>six; let l5 = r5&mask
+            let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+            let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+            let v5 = std.simd.i16x8.load_slice(data,row_at+dx)
+            let vert = avc_half8(avc_six(v0,v1,v2,v3,v4,v5))
+            std.simd.i16x8.store_slice(avc_average(val,vert),mut out,j*b.w+col)
+            h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+            l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+            v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5
+        }
+        return
+    }
+    let v0 = std.simd.i16x8.load_slice(data,at-2*s+dx)-mid
+    let v1 = std.simd.i16x8.load_slice(data,at-s+dx)-mid
+    let v2 = std.simd.i16x8.load_slice(data,at+dx)-mid
+    let v3 = std.simd.i16x8.load_slice(data,at+s+dx)-mid
+    let v4 = std.simd.i16x8.load_slice(data,at+2*s+dx)-mid
+    for j in 0u64..b.h {
+        let row_at = at+(j+3)*s
+        let r5 = avc_taps(data,row_at,1,mid)
+        let h5 = r5>>six; let l5 = r5&mask
+        let v = avc_six(h0,h1,h2,h3,h4,h5)+(avc_six(l0,l1,l2,l3,l4,l5)>>six)
+        let val = std.simd.i16x8.max(zero,std.simd.i16x8.min(mid+((v+std.simd.i16x8.splat(8))>>std.simd.i16x8.splat(4)),peak))
+        let v5 = std.simd.i16x8.load_slice(data,row_at+dx)-mid
+        let vert = avc_half(avc_six(v0,v1,v2,v3,v4,v5),mid)
+        std.simd.i16x8.store_slice(avc_average(val,vert),mut out,j*b.w+col)
+        h0 = h1; h1 = h2; h2 = h3; h3 = h4; h4 = h5
+        l0 = l1; l1 = l2; l2 = l3; l3 = l4; l4 = l5
+        v0 = v1; v1 = v2; v2 = v3; v3 = v4; v4 = v5
     }
 }
 
 @overflow(wrap)
 priv fn avc_luma(data: [i16], base: u64, b: AvcBlock, depth: i64, mut out: [i16]) {
     let mid = std.simd.i16x8.splat((1i64<<(depth-1)).to_i16())
-    let dx = yes(b.fx == 3)
-    let dy = yes(b.fy == 3)*b.stride
+    let s = b.stride
     let col = 0u64
-    while col < b.w {
-        if b.fx != 0 && b.fy != 0 && (b.fx == 2 || b.fy == 2) {
-            avc_diagonal(data,base+col,b,mid,col,mut out)
-        } else {
+    if b.fx != 0 && b.fy != 0 && (b.fx == 2 || b.fy == 2) {
+        while col < b.w {
+            avc_diagonal(data,base+col,b,mid,depth,col,mut out)
+            col += 8
+        }
+        return
+    }
+    if b.fy == 0 {
+        let dx = yes(b.fx == 3)
+        let half = b.fx == 2
+        if depth == 8 {
+            if b.w == 16 {
+                for y in 0u64..b.h {
+                    let at = base+y*s
+                    let h = avc_half8_16(avc_taps_raw16(data,at))
+                    let value = if half { h } else { avc_average16(h,std.simd.i16x16.load_slice(data,at+dx)) }
+                    std.simd.i16x16.store_slice(value,mut out,y*16)
+                }
+                return
+            }
+            while col < b.w {
+                for y in 0u64..b.h {
+                    let at = base+y*s+col
+                    let h = avc_half8(avc_taps_raw(data,at,1))
+                    let value = if half { h } else { avc_average(h,std.simd.i16x8.load_slice(data,at+dx)) }
+                    std.simd.i16x8.store_slice(value,mut out,y*b.w+col)
+                }
+                col += 8
+            }
+            return
+        }
+        while col < b.w {
             for y in 0u64..b.h {
-                let at = base+y*b.stride+col
-                let h = if b.fx != 0 { avc_half(avc_taps(data,at+dy,1,mid),mid) } else { std.simd.i16x8.splat(0) }
-                let v = if b.fy != 0 { avc_half(avc_taps(data,at+dx,b.stride,mid),mid) } else { std.simd.i16x8.splat(0) }
-                let value = if b.fx == 2 { h } else if b.fy == 2 { v }
-                    else if b.fx == 0 || b.fy == 0 { avc_average(h+v,std.simd.i16x8.load_slice(data,at+dx+dy)) }
-                    else { avc_average(h,v) }
+                let at = base+y*s+col
+                let h = avc_half(avc_taps(data,at,1,mid),mid)
+                let value = if half { h } else { avc_average(h,std.simd.i16x8.load_slice(data,at+dx)) }
                 std.simd.i16x8.store_slice(value,mut out,y*b.w+col)
             }
+            col += 8
+        }
+        return
+    }
+    if b.fx == 0 {
+        let dy_bottom = b.fy == 3
+        let half = b.fy == 2
+        if depth == 8 {
+            if b.w == 16 {
+                let r0 = std.simd.i16x16.load_slice(data,base-2*s)
+                let r1 = std.simd.i16x16.load_slice(data,base-s)
+                let r2 = std.simd.i16x16.load_slice(data,base)
+                let r3 = std.simd.i16x16.load_slice(data,base+s)
+                let r4 = std.simd.i16x16.load_slice(data,base+2*s)
+                for y in 0u64..b.h {
+                    let r5 = std.simd.i16x16.load_slice(data,base+(y+3)*s)
+                    let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
+                    let value = if half { v } else { avc_average16(v,if dy_bottom { r3 } else { r2 }) }
+                    std.simd.i16x16.store_slice(value,mut out,y*16)
+                    r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+                }
+                return
+            }
+            while col < b.w {
+                let at = base+col
+                let r0 = std.simd.i16x8.load_slice(data,at-2*s)
+                let r1 = std.simd.i16x8.load_slice(data,at-s)
+                let r2 = std.simd.i16x8.load_slice(data,at)
+                let r3 = std.simd.i16x8.load_slice(data,at+s)
+                let r4 = std.simd.i16x8.load_slice(data,at+2*s)
+                for y in 0u64..b.h {
+                    let r5 = std.simd.i16x8.load_slice(data,at+(y+3)*s)
+                    let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
+                    let value = if half { v } else { avc_average(v,if dy_bottom { r3 } else { r2 }) }
+                    std.simd.i16x8.store_slice(value,mut out,y*b.w+col)
+                    r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+                }
+                col += 8
+            }
+            return
+        }
+        while col < b.w {
+            let at = base+col
+            let r0 = std.simd.i16x8.load_slice(data,at-2*s)-mid
+            let r1 = std.simd.i16x8.load_slice(data,at-s)-mid
+            let r2 = std.simd.i16x8.load_slice(data,at)-mid
+            let r3 = std.simd.i16x8.load_slice(data,at+s)-mid
+            let r4 = std.simd.i16x8.load_slice(data,at+2*s)-mid
+            for y in 0u64..b.h {
+                let r5 = std.simd.i16x8.load_slice(data,at+(y+3)*s)-mid
+                let v = avc_half(avc_six(r0,r1,r2,r3,r4,r5),mid)
+                let value = if half { v } else { avc_average(v,(if dy_bottom { r3 } else { r2 })+mid) }
+                std.simd.i16x8.store_slice(value,mut out,y*b.w+col)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
+            col += 8
+        }
+        return
+    }
+    let dx = yes(b.fx == 3)
+    let dy = yes(b.fy == 3)*s
+    if depth == 8 {
+        if b.w == 16 {
+            let r0 = std.simd.i16x16.load_slice(data,base-2*s+dx)
+            let r1 = std.simd.i16x16.load_slice(data,base-s+dx)
+            let r2 = std.simd.i16x16.load_slice(data,base+dx)
+            let r3 = std.simd.i16x16.load_slice(data,base+s+dx)
+            let r4 = std.simd.i16x16.load_slice(data,base+2*s+dx)
+            for y in 0u64..b.h {
+                let r5 = std.simd.i16x16.load_slice(data,base+(y+3)*s+dx)
+                let v = avc_half8_16(avc_six16(r0,r1,r2,r3,r4,r5))
+                let h = avc_half8_16(avc_taps_raw16(data,base+y*s+dy))
+                std.simd.i16x16.store_slice(avc_average16(h,v),mut out,y*16)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
+            return
+        }
+        while col < b.w {
+            let at = base+col
+            let r0 = std.simd.i16x8.load_slice(data,at-2*s+dx)
+            let r1 = std.simd.i16x8.load_slice(data,at-s+dx)
+            let r2 = std.simd.i16x8.load_slice(data,at+dx)
+            let r3 = std.simd.i16x8.load_slice(data,at+s+dx)
+            let r4 = std.simd.i16x8.load_slice(data,at+2*s+dx)
+            for y in 0u64..b.h {
+                let r5 = std.simd.i16x8.load_slice(data,at+(y+3)*s+dx)
+                let v = avc_half8(avc_six(r0,r1,r2,r3,r4,r5))
+                let h = avc_half8(avc_taps_raw(data,at+y*s+dy,1))
+                std.simd.i16x8.store_slice(avc_average(h,v),mut out,y*b.w+col)
+                r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
+            }
+            col += 8
+        }
+        return
+    }
+    while col < b.w {
+        let at = base+col
+        let r0 = std.simd.i16x8.load_slice(data,at-2*s+dx)-mid
+        let r1 = std.simd.i16x8.load_slice(data,at-s+dx)-mid
+        let r2 = std.simd.i16x8.load_slice(data,at+dx)-mid
+        let r3 = std.simd.i16x8.load_slice(data,at+s+dx)-mid
+        let r4 = std.simd.i16x8.load_slice(data,at+2*s+dx)-mid
+        for y in 0u64..b.h {
+            let r5 = std.simd.i16x8.load_slice(data,at+(y+3)*s+dx)-mid
+            let v = avc_half(avc_six(r0,r1,r2,r3,r4,r5),mid)
+            let h = avc_half(avc_taps(data,at+y*s+dy,1,mid),mid)
+            std.simd.i16x8.store_slice(avc_average(h,v),mut out,y*b.w+col)
+            r0 = r1; r1 = r2; r2 = r3; r3 = r4; r4 = r5
         }
         col += 8
     }
 }
 
-@inline
+@inline(always)
 @overflow(wrap)
-priv fn avc_chroma_line(data: [i16], pos: u64, dx: u64, left: simd<i16,8>, right: simd<i16,8>) -> simd<i16,8> {
-    let a = std.simd.i16x8.load_slice(data,pos)
-    let b = std.simd.i16x8.load_slice(data,pos+dx)
-    a*left+b*right-std.simd.i16x8.splat(4096)
+priv fn avc_chroma_line(data: [i16], pos: u64, left: simd<i16,8>, right: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.load_slice(data,pos)*left+std.simd.i16x8.load_slice(data,pos+1)*right-std.simd.i16x8.splat(4096)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_chroma_line8(data: [i16], pos: u64, left: simd<i16,8>, right: simd<i16,8>) -> simd<i16,8> {
+    std.simd.i16x8.load_slice(data,pos)*left+std.simd.i16x8.load_slice(data,pos+1)*right
 }
 
 @overflow(wrap)
-priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, mut out: [i16]) {
-    let dx = yes(b.fx != 0)
-    let dy = yes(b.fy != 0)*b.stride
-    let left = std.simd.i16x8.splat((8-b.fx).to_i16())
-    let right = std.simd.i16x8.splat(b.fx.to_i16())
+priv fn avc_chroma(data: [i16], base: u64, b: AvcBlock, depth: i64, mut out: [i16]) {
+    if b.fy == 0 {
+        let left = std.simd.i16x8.splat((8-b.fx).to_i16())
+        let right = std.simd.i16x8.splat(b.fx.to_i16())
+        let four = std.simd.i16x8.splat(4)
+        let three = std.simd.i16x8.splat(3)
+        for y in 0u64..b.h {
+            let row = base+y*b.stride
+            let value = (std.simd.i16x8.load_slice(data,row)*left+std.simd.i16x8.load_slice(data,row+1)*right+four)>>three
+            std.simd.i16x8.store_slice(value,mut out,y*b.w)
+        }
+        return
+    }
     let top = std.simd.i16x8.splat((8-b.fy).to_i16())
     let bottom = std.simd.i16x8.splat(b.fy.to_i16())
-    let first = avc_chroma_line(data,base,dx,left,right)
+    if b.fx == 0 {
+        let four = std.simd.i16x8.splat(4)
+        let three = std.simd.i16x8.splat(3)
+        let first = std.simd.i16x8.load_slice(data,base)
+        for y in 0u64..b.h {
+            let second = std.simd.i16x8.load_slice(data,base+(y+1)*b.stride)
+            std.simd.i16x8.store_slice((first*top+second*bottom+four)>>three,mut out,y*b.w)
+            first = second
+        }
+        return
+    }
+    let left = std.simd.i16x8.splat((8-b.fx).to_i16())
+    let right = std.simd.i16x8.splat(b.fx.to_i16())
+    let round = std.simd.i16x8.splat(32)
+    let six = std.simd.i16x8.splat(6)
+    if depth == 8 {
+        let first = avc_chroma_line8(data,base,left,right)
+        for y in 0u64..b.h {
+            let second = avc_chroma_line8(data,base+(y+1)*b.stride,left,right)
+            // Short partitions overwrite unused lanes on the next row of the 16x16 scratch buffer.
+            std.simd.i16x8.store_slice((first*top+second*bottom+round)>>six,mut out,y*b.w)
+            first = second
+        }
+        return
+    }
+    let first = avc_chroma_line(data,base,left,right)
+    let bias = std.simd.i16x8.splat(512)
     for y in 0u64..b.h {
-        let row = base+y*b.stride
-        if dy == 0 && y > 0 { first = avc_chroma_line(data,row,dx,left,right) }
-        let second = if dy != 0 { avc_chroma_line(data,row+dy,dx,left,right) } else { first }
-        let value = (first*top+second*bottom+std.simd.i16x8.splat(32))>>std.simd.i16x8.splat(6)
-        // Short partitions overwrite unused lanes on the next row of the 16x16 scratch buffer.
-        std.simd.i16x8.store_slice(value+std.simd.i16x8.splat(512),mut out,y*b.w)
+        let second = avc_chroma_line(data,base+(y+1)*b.stride,left,right)
+        std.simd.i16x8.store_slice(((first*top+second*bottom+round)>>six)+bias,mut out,y*b.w)
         first = second
     }
+}
+
+// Adjacent pairs form four independent six-tap sums at even (or odd) column offsets.
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal4(row: [i16], x: u64) -> simd<i32,4> {
+    let a = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x),std.simd.i16x8.from_array([1i16,-5,1,-5,1,-5,1,-5]))
+    let b = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x+2),std.simd.i16x8.splat(20))
+    let c = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,x+4),std.simd.i16x8.from_array([-5i16,1,-5,1,-5,1,-5,1]))
+    (a+b+c+std.simd.i32x4.splat(128*1024+512))>>std.simd.i32x4.splat(10)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal8(row: [i16], x: u64) -> simd<i16,8> {
+    let a = std.simd.i32x4.to_array(avc_diagonal4(row,x-2))
+    let b = std.simd.i32x4.to_array(avc_diagonal4(row,x-1))
+    let v = std.simd.i16x8.from_array([a[0].to_i16(),b[0].to_i16(),a[1].to_i16(),b[1].to_i16(),
+        a[2].to_i16(),b[2].to_i16(),a[3].to_i16(),b[3].to_i16()])
+    std.simd.i16x8.max(std.simd.i16x8.splat(0),std.simd.i16x8.min(v,std.simd.i16x8.splat(255)))
+}
+
+priv fn extend_row(mut line: [i16], w: u64) {
+    line[0] = line[2]
+    line[1] = line[2]
+    for i in w+2..w+5 { line[i] = line[w+1] }
+}
+
+@overflow(wrap)
+priv fn avc_interpolate_rows(src: [i16], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [i16]) {
+    let bias = std.simd.i16x8.splat(4096)
+    for y in row..end {
+        let start = (y-row)*w*3
+        let a = (std.num.max(y,2u64)-2)*w
+        let b = (std.num.max(y,1u64)-1)*w
+        let d = std.num.min(y+1,h-1)*w
+        let e = std.num.min(y+2,h-1)*w
+        let f = std.num.min(y+3,h-1)*w
+        let x = 0u64
+        loop {
+            let c = std.simd.i16x8.load_slice(src,y*w+x)
+            let raw = avc_six(std.simd.i16x8.load_slice(src,a+x),std.simd.i16x8.load_slice(src,b+x),
+                c,std.simd.i16x8.load_slice(src,d+x),
+                std.simd.i16x8.load_slice(src,e+x),std.simd.i16x8.load_slice(src,f+x))
+            std.simd.i16x8.store_slice(avc_half8(raw),mut tile,start+w+x)
+            std.simd.i16x8.store_slice(raw-bias,mut vertical,x+2)
+            std.simd.i16x8.store_slice(c,mut current,x+2)
+            if x+8 == w { break }
+            x = std.num.min(w-8,x+8)
+        }
+        extend_row(mut vertical,w)
+        extend_row(mut current,w)
+        x = 0
+        loop {
+            std.simd.i16x8.store_slice(avc_half8(avc_taps_raw(current,x+2,1)),mut tile,start+x)
+            std.simd.i16x8.store_slice(avc_diagonal8(vertical,x+2),mut tile,start+2*w+x)
+            if x+8 == w { break }
+            x = std.num.min(w-8,x+8)
+        }
+    }
+}
+
+@inline(always)
+priv fn avc_pack_u8_16(v: simd<i16,16>) -> simd<u8,16> {
+    let a = std.simd.i16x16.to_array(v)
+    std.simd.u8x16.from_array([
+        a[0].to_u8(),a[1].to_u8(),a[2].to_u8(),a[3].to_u8(),a[4].to_u8(),a[5].to_u8(),a[6].to_u8(),a[7].to_u8(),
+        a[8].to_u8(),a[9].to_u8(),a[10].to_u8(),a[11].to_u8(),a[12].to_u8(),a[13].to_u8(),a[14].to_u8(),a[15].to_u8()])
+}
+
+@inline(always)
+priv fn avc_pack_u8_pair(lo: simd<i16,8>, hi: simd<i16,8>) -> simd<u8,16> {
+    let a = std.simd.i16x8.to_array(lo)
+    let b = std.simd.i16x8.to_array(hi)
+    std.simd.u8x16.from_array([
+        a[0].to_u8(),a[1].to_u8(),a[2].to_u8(),a[3].to_u8(),a[4].to_u8(),a[5].to_u8(),a[6].to_u8(),a[7].to_u8(),
+        b[0].to_u8(),b[1].to_u8(),b[2].to_u8(),b[3].to_u8(),b[4].to_u8(),b[5].to_u8(),b[6].to_u8(),b[7].to_u8()])
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn avc_diagonal16_u8(data: [i16], at: u64) -> simd<u8,16> {
+    let row = data[at-2..at+19]
+    let six = std.simd.i16x16.splat(6)
+    let mask = std.simd.i16x16.splat(63)
+    let r0 = std.simd.i16x16.load_slice(row,0)
+    let r1 = std.simd.i16x16.load_slice(row,1)
+    let r2 = std.simd.i16x16.load_slice(row,2)
+    let r3 = std.simd.i16x16.load_slice(row,3)
+    let r4 = std.simd.i16x16.load_slice(row,4)
+    let r5 = std.simd.i16x16.load_slice(row,5)
+    let v = avc_six16(r0>>six,r1>>six,r2>>six,r3>>six,r4>>six,r5>>six)
+        +(avc_six16(r0&mask,r1&mask,r2&mask,r3&mask,r4&mask,r5&mask)>>six)
+    let val = std.simd.i16x16.splat(128)+((v+std.simd.i16x16.splat(8))>>std.simd.i16x16.splat(4))
+    avc_pack_u8_16(i16x16_max(std.simd.i16x16.splat(0),i16x16_min(val,std.simd.i16x16.splat(255))))
+}
+
+@overflow(wrap)
+priv fn avc_interpolate_u8_rows(src: [u8], w: u64, h: u64, row: u64, end: u64, mut vertical: [i16], mut current: [i16], mut tile: [u8]) {
+    let bias16 = std.simd.i16x16.splat(4096)
+    for y in row..end {
+        let start = (y-row)*w*3
+        let a = (std.num.max(y,2u64)-2)*w
+        let b = (std.num.max(y,1u64)-1)*w
+        let c0 = y*w
+        let d = std.num.min(y+1,h-1)*w
+        let e = std.num.min(y+2,h-1)*w
+        let f = std.num.min(y+3,h-1)*w
+        let ra = src[a..a+w]
+        let rb = src[b..b+w]
+        let rc = src[c0..c0+w]
+        let rd = src[d..d+w]
+        let re = src[e..e+w]
+        let rf = src[f..f+w]
+        let x = 0u64
+        loop {
+            let c = std.simd.i16x16.widen_u8(std.simd.u8x16.load(rc,x))
+            let raw = avc_six16(
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(ra,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rb,x)),
+                c,
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rd,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(re,x)),
+                std.simd.i16x16.widen_u8(std.simd.u8x16.load(rf,x)))
+            std.simd.u8x16.store(avc_pack_u8_16(avc_half8_16(raw)),mut tile,start+w+x)
+            std.simd.i16x16.store_slice(raw-bias16,mut vertical,x+2)
+            std.simd.i16x16.store_slice(c,mut current,x+2)
+            if x+16 == w { break }
+            x = std.num.min(w-16,x+16)
+        }
+        extend_row(mut vertical,w)
+        extend_row(mut current,w)
+        x = 0
+        loop {
+            let h16 = avc_half8_16(avc_taps_raw16(current,x+2))
+            std.simd.u8x16.store(avc_pack_u8_16(h16),mut tile,start+x)
+            std.simd.u8x16.store(avc_diagonal16_u8(vertical,x+2),mut tile,start+2*w+x)
+            if x+16 == w { break }
+            x = std.num.min(w-16,x+16)
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn avc_interpolate_u8(src: [u8], w: u64, h: u64, row: u64, mut tile: [u8]) {
+    if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
+        tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
+    let end = row+tile.len()/(w*3)
+    if w+5 <= 2048 {
+        let vertical = [0i16;2048]
+        let current = [0i16;2048]
+        avc_interpolate_u8_rows(src,w,h,row,end,mut vertical[..w+5],mut current[..w+5],mut tile)
+        return
+    }
+    let vertical = Vec.filled(w+5,0i16)
+    let current = Vec.filled(w+5,0i16)
+    avc_interpolate_u8_rows(src,w,h,row,end,mut vertical,mut current,mut tile)
+}
+
+// Filtering a whole plane lets each row reuse the vertical tap sums for all three half-pixel positions.
+@overflow(wrap)
+pub fn avc_interpolate(src: [i16], w: u64, h: u64, row: u64, mut tile: [i16]) {
+    if w < 16 || w > 8192 || h < 16 || h > 8192 || w*h > src.len() || row >= h ||
+        tile.len()%(w*3) != 0 || tile.len()/(w*3) > h-row { return }
+    let end = row+tile.len()/(w*3)
+    if w+5 <= 2048 {
+        let vertical = [0i16;2048]
+        let current = [0i16;2048]
+        avc_interpolate_rows(src,w,h,row,end,mut vertical[..w+5],mut current[..w+5],mut tile)
+        return
+    }
+    let vertical = Vec.filled(w+5,0i16)
+    let current = Vec.filled(w+5,0i16)
+    avc_interpolate_rows(src,w,h,row,end,mut vertical,mut current,mut tile)
 }

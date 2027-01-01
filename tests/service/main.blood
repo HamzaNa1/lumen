@@ -91,6 +91,7 @@ priv fn stream_stats() needs { std.sys.Process,std.sys.Clock } fails { wire.Erro
 priv fn diagnostics(version:str) needs { std.sys.Process,std.sys.Clock } fails { wire.Error } {
     let status = ctl(["status"])?
     expect(status.contains("$version (up to date)") && status.contains("Auto-update:  off"),status)?
+    expect(status.contains("Media engine: built-in"),status)?
     let recent = ctl(["logs","--since","10m"])?
     let logs = ctl(["logs","-n","50"])?
     for text in [recent,logs] { expect(text.contains("server_listening") || text.contains("Listening"),text)? }

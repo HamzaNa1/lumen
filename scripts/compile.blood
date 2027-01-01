@@ -5,7 +5,7 @@ priv const HELP: str = """
       server [--dev]         native server and Blood UI web app
       desktop [--dev]        native Blood UI desktop client
       web                    Blood UI web client and media worker
-      image <name>           check the container with read-only filesystems
+      image <name> [vaapi|nvenc <device>]  check a read-only container and media playback
       service                package the current server and systemd control tool
       media audio|colors [dir]  generate and validate playback fixtures
       fixture                isolated test server with an adjustable clock
@@ -38,8 +38,8 @@ priv fn native_command(args: Vec<str>) -> std.sys.Command needs { std.sys.Env } 
 priv fn compile(entry: str, out: str, development: bool) needs { std.sys.Process, std.sys.Env } fails { wire.Error } {
     let path = host.exe(out)
     let args: Vec<str> = ["blood", "build", entry.clone(), if development { "--dev" } else { "--release" }]
-    // Software decoding needs optimized pixel loops even with debug checks enabled.
-    if development && entry == "desktop.main" { args.push("--opt=2") }
+    // Software media processing needs optimized pixel loops even with debug checks enabled.
+    if development && (entry == "desktop.main" || entry == "fixture.main" || entry == "daemon.main") { args.push("--opt=2") }
     args.append_move(["-o",path])
     host.inherit(native_command(args))?
 }
@@ -56,16 +56,17 @@ priv fn wasm(entry: str, name: str) needs { std.sys.Process } fails { wire.Error
     host.run(["wasm-validate", path])?
 }
 
-priv fn http_ready() -> bool needs { std.sys.Fs } {
+priv fn http_ready() -> bool needs { Hash,std.sys.Fs } {
     if !host.file("$NATIVE/liblumen_http.a") { return false }
     let built = std.sys.Fs.read_text("$NATIVE/revision") ?? ""
-    built.trim() == CIVET_REVISION
+    built.trim() == (http_version() ?? { return false })
 }
 
 priv fn server(dev: bool, fixture: bool) needs { std.sys.Env, Hash, std.sys.Random, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
     if !http_ready() { http_library()? }
+    video_headers()?
     if fixture { compile("fixture.main", "out/fixture-server", dev)? }
-    else { compile("server.main", "out/lumen-server", dev)? }
+    else { compile("daemon.main", "out/lumen-server", dev)? }
 }
 
 priv fn web() needs { Hash, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
@@ -92,7 +93,7 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "windows-test" => {
                 test_browser()?
                 windows_executable("installer.main", "out/lumen-installer.exe")?
-                windows_executable("server.main", "out/lumen-server.exe")?
+                windows_executable("daemon.main", "out/lumen-server.exe")?
                 windows_executable("fixture.main", "out/fixture-server.exe")?
                 windows_executable("qa.main", "out/lumen-test.exe")?
                 return
@@ -110,7 +111,7 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "fixture" => { server(true, true)?; return },
             "desktop" => { desktop(dev)?; return },
             "web" => { web()?; return },
-            "http" => { http_library()?; return },
+            "http" => { http_library()?; video_headers()?; va_headers("apps/desktop/main/out")?; return },
             _ => {}
         }
     }
@@ -123,7 +124,11 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
         return
     }
     if cmd == "setup" { setup(args)?; return }
-    if cmd == "image" && args.len() == 2 { smoke_image(args[1])?; return }
+    if cmd == "image" && (args.len() == 2 || args.len() == 4) {
+        let settings = if args.len() == 2 { wire.Transcoding {} } else { image_device(args[2],args[3])? }
+        smoke_image(args[1],move settings)?
+        return
+    }
     if cmd == "version" { versions(args)?; return }
     if cmd == "ci" { ci(args)?; return }
     if cmd == "changes" && args.len() == 1 { changes()?; return }

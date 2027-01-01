@@ -1,8 +1,8 @@
 ARG TARGETARCH
 FROM scratch AS blood-amd64
-ADD --checksum=sha256:0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz /blood.tar.gz
 FROM scratch AS blood-arm64
-ADD --checksum=sha256:68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249 https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-arm64.tar.gz /blood.tar.gz
+ADD --checksum=sha256:657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-arm64.tar.gz /blood.tar.gz
 FROM blood-${TARGETARCH} AS compiler
 
 FROM debian:bookworm-slim AS build
@@ -17,6 +17,10 @@ COPY . .
 RUN blood pkg fetch && blood build build.main --dev -o /usr/local/bin/lumen-build
 # Avoid rotating the default Blood store across overlay layers. Only builds in /src can share this store.
 RUN BLOOD_DB=/tmp/lumen-build-store lumen-build server
+RUN cd apps/server/out && mkdir /gpu-notices \
+    && sed -n '1,/\*\//p' nvEncodeAPI.h > /gpu-notices/nvEncodeAPI \
+    && cd libva-2.17.0/va \
+    && for h in va.h va_enc_h264.h drm/va_drm.h; do sed -n '1,/\*\//p' "$h" || exit 1; done > /gpu-notices/libva
 
 FROM scratch AS app
 COPY --from=build /src/out/lumen-server /bin/lumen-server
@@ -24,6 +28,7 @@ COPY --from=build /src/apps/web/dist /apps/web/dist
 COPY packages/database/drizzle /packages/database/drizzle
 COPY LICENSE /LICENSE
 COPY packages/net/LICENSE.civetweb /licenses/civetweb
+COPY --from=build /gpu-notices/ /licenses/
 
 FROM build AS service
 RUN BLOOD_DB=/tmp/lumen-build-store lumen-build service
@@ -48,7 +53,7 @@ ENV LUMEN_HOST=0.0.0.0 \
     LUMEN_WEB_APP=required \
     NVIDIA_DRIVER_CAPABILITIES=compute,video,utility
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl libssl3 libsqlite3-0 libargon2-1 libcurl4 libuv1 ffmpeg mesa-va-drivers \
+    ca-certificates curl libssl3 libsqlite3-0 libargon2-1 libcurl4 libuv1 libva2 libva-drm2 mesa-va-drivers \
     && if [ "$(dpkg --print-architecture)" = amd64 ]; then apt-get install -y --no-install-recommends intel-media-va-driver; fi \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 lumen \

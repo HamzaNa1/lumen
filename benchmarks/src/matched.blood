@@ -1,0 +1,78 @@
+namespace bench
+
+priv struct Payload {
+    bytes: i64 = 0
+    frames: u64 = 0
+    codec: str
+    main: bool
+    width: i64
+    height: i64
+}
+
+priv fn video_payload(file: str) -> Payload needs { std.sys.Process } fails { wire.Error } {
+    let report = host.capture(["ffprobe","-v","error","-select_streams","V:0","-read_intervals","%+#4096","-show_entries",
+        "stream=codec_name,profile,width,height:packet=size","-of","json","-i",file.clone()])?
+    let streams = wire.elements(wire.field(report,"streams"))
+    if streams.len() != 1 { fail wire.bad("Expected a video track in $file") }
+    let track = streams[0]
+    let payload = Payload { codec:wire.text(track,"codec_name"),main:wire.text(track,"profile") == "Main",
+        width:wire.integer(track,"width"),height:wire.integer(track,"height") }
+    for p in wire.elements(wire.field(report,"packets")) {
+        let n = probe_number(p,"size")
+        if n <= 0 || n > 67108864 || payload.frames >= 1024 { fail wire.bad("Expected a short video sample") }
+        payload.bytes += n
+        payload.frames += 1
+    }
+    if payload.frames == 0 { fail wire.bad("No video packets in $file") }
+    payload
+}
+
+// Match coded video bytes. A segment's transport overhead and the progressive audio track differ.
+priv fn matched_video(source: str, sample: str, threads: u64)
+    needs { std.sys.Fs,std.sys.Clock,std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+    let target = video_payload(sample)?
+    let vp8 = target.codec == "vp8"
+    if !vp8 && target.codec != "h264" { fail wire.bad("Expected H.264 or VP8 output") }
+    if target.width <= 0 || target.height <= 0 || target.width > 8192 || target.height > 8192 ||
+        target.width*target.height > 16777216 { fail wire.bad("Invalid encoded video dimensions") }
+    if video_payload(source)?.frames != target.frames { fail wire.bad("Source and sample must have the same number of pictures") }
+    let path = "$MEDIA_DIR/match-${std.sys.Clock.now()}.mkv"
+    defer { let _ = try std.sys.Fs.remove(path) }
+    let low = if vp8 { 8000i64 } else { 100i64 }
+    let high = if vp8 { 100000000i64 } else { 5100i64 }
+    let best = 0i64
+    let best_size = 0i64
+    let best_data = std.bytes.Bytes.new()
+    let matrix = if vp8 { "bt601" } else { "bt709" }
+    let scale = "scale=${target.width}:${target.height}:out_color_matrix=$matrix:out_range=tv,format=yuv420p"
+    for _ in 0u64..16 {
+        let control = (low+high)/2
+        let args: Vec<str> = ["-i",source.clone(),"-map","0:V:0","-vf",scale.clone(),
+            "-threads","$threads","-g",if target.main { "100000" } else { "48" }]
+        if vp8 {
+            args.append_move(["-c:v","libvpx","-deadline","realtime","-cpu-used","4","-b:v","$control"])
+        } else {
+            args.append_move(["-c:v","libx264","-preset","veryfast","-bf","0","-sc_threshold","0",
+                "-profile:v",if target.main { "main" } else { "baseline" },
+                "-crf",std.text.fmt_f64_fixed(control.to_f64()/100.0,2)])
+        }
+        args.append_move(["-f","matroska"])
+        let attempt = reference(args,threads)?
+        host.write(path,attempt.bytes.view_of())?
+        let result = video_payload(path)?
+        if result.frames != target.frames { fail wire.bad("Reference encoder changed the frame count") }
+        if best == 0 || (result.bytes-target.bytes).abs() < (best_size-target.bytes).abs() {
+            best = control
+            best_size = result.bytes
+            best_data = move attempt.bytes
+        }
+        if (best_size-target.bytes).abs()*200 <= target.bytes { break }
+        if (result.bytes < target.bytes) == vp8 { low = control+1 } else { high = control-1 }
+        if high < low { break }
+    }
+    host.write(path,best_data.view_of())?
+    let option = if vp8 { "libvpx $best bps" } else { "libx264 CRF ${std.text.fmt_f64_fixed(best.to_f64()/100.0,2)}" }
+    host.output("encoder\tframes\tvideo_bytes\tSSIM\tPSNR")
+    host.output("Blood\t${target.frames}\t${target.bytes}\t${metrics(source,sample)?}")
+    host.output("$option\t${target.frames}\t$best_size\t${metrics(source,path)?}")
+}

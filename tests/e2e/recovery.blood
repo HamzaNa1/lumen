@@ -1,12 +1,5 @@
 namespace qa
 
-priv fn hold_media_child(port:str) needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
-    let n = std.num.parse_u64(port) ?? { fail wire.bad("Invalid media fixture listener.") }
-    let stream = tcp(n.to_u16())?
-    defer disconnect(move stream)
-    while receive(mut stream,pw.deadline(pw.TIMEOUT))? {}
-}
-
 priv fn await_provider(source:std.os.Fd, target:str) -> Socket needs { std.sys.Net,std.sys.Poll,std.sys.Clock } fails { wire.Error } {
     let end = pw.deadline(pw.TIMEOUT)
     readable(source,end)?
@@ -21,9 +14,8 @@ priv fn await_provider(source:std.os.Fd, target:str) -> Socket needs { std.sys.N
 priv fn shutdown_probe(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Net,std.sys.Poll,std.sys.Random,db.Native,std.sys.Env,std.sys.Process,std.sys.Clock,std.sys.Fs } fails { wire.Error } {
     let source = listen(0)?
     defer std.sys.Net.close_quiet(move source)
-    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the probe child.") }
-    let exe = std.sys.Process.self_path() ?? { fail wire.bad("Cannot find the probe fixture.") }
-    start(mut lab,["LUMEN_FFPROBE_PATH=$exe","LUMEN_E2E_PROBE_PORT=$port","LUMEN_FFPROBE_TIMEOUT_MS=6000",
+    let port = std.sys.Net.local_port(source) ?? { fail wire.bad("Cannot check the probe listener.") }
+    start(mut lab,["LUMEN_E2E_PROBE_PORT=$port","LUMEN_FFPROBE_TIMEOUT_MS=6000",
         "LUMEN_SHUTDOWN_GRACE_MS=100","LUMEN_MAX_CONCURRENT_REQUESTS=1","LUMEN_TRUSTED_PROXIES=127.0.0.1"])?
     let admin = register(mut d,lab)?
     let movies = new_library(lab,"Movies")?
@@ -31,7 +23,7 @@ priv fn shutdown_probe(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Net,std.sys
     create_library(mut d,lab,admin,movies,"movies")?
     let run = wire.text(post(mut d,lab,admin,"/scans",scan_request(movies,"full"))?,"runId")
     readable(source,pw.deadline(pw.TIMEOUT))?
-    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("No probe process started.") }
+    let fd = std.sys.Net.accept(source) ?? { fail wire.bad("Probe did not enter the fixture.") }
     let peer = Socket {fd:move fd}
     defer disconnect(move peer)
     let pending_login = hold_login(mut d,lab,credentials(ADMIN,uuid()?))?
@@ -48,7 +40,7 @@ priv fn shutdown_probe(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Net,std.sys
         check(response.status == 503,"A draining server accepted an account change (HTTP ${response.status}).")?
     }
     stop(mut lab)?
-    check(!receive(mut peer,end)?,"A probe child outlived its server.")?
+    check(!receive(mut peer,end)?,"A probe outlived its server.")?
     pending(end,"server to shut down before the probe timeout")?
     {
         let conn = connect_database(lab)?

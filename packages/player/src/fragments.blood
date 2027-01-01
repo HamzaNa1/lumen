@@ -101,7 +101,8 @@ priv fn fragment_run(mut t: Track, mut f: Fragment, data: [u8], size: u64, mut t
         let pts = (f.ticks.to_f64()+delta.to_f64())/rate+t.start
         if pts < -60.0 || pts > 31536000.0 { fail .Malformed }
         t.samples.push(Sample {
-            offset: f.next, size: length, pts, duration: duration.to_f64()/rate, key: info&0x10000 == 0
+            offset: f.next, size: length, pts, cts:composition_ticks(delta.to_f64()/rate),
+            duration: duration.to_f64()/rate, key: info&0x10000 == 0
         })
         f.next += length.to_u64()
         f.ticks += duration.to_u64()

@@ -32,6 +32,53 @@ test "MPEG-2 interlaced pictures seek across an open group without losing the pr
             let frame = present(mut p,bytes)?
             assert std.hash.crc32(frame.frame.pixels) == frames[i]
         }
+        for backend in [HardwareInput.Vaapi,HardwareInput.Dxva] {
+            let input = index(bytes)?
+            let decoder = Playback.open_deferred(move input,Selection { audio: 0 })?
+            for frame in [0u64,12,14,9] {
+                decoder.seek(Selection { seconds: (frame.to_f64()+0.01)/24.0, audio: 0 })?
+                let mode = decoder.hardware_mode(backend)
+                assert mode == .Pending
+                let shown = 0u64
+                loop {
+                    match decoder.advance()? {
+                        .End => break
+                        .Index { .. } => fail Error.Malformed
+                        .Read { sample } => {
+                            let data = bytes[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                            for job in decoder.supply_hardware(move data,mode,backend)? {
+                                assert job.format.codec == tag("mp2v") && job.slot < job.format.surfaces
+                                let slices = job.slices.view_of()
+                                assert !slices.is_empty()
+                                if backend == .Vaapi {
+                                    assert job.parameters.len() == 40 && job.scaling.len() == 288 && slices.len()%48 == 0
+                                } else {
+                                    assert job.parameters.len() == 44 && job.scaling.len() == 516 && slices.len()%22 == 0
+                                    assert job.stream.len()%128 == 0
+                                }
+                                mode = .Active { format: job.format }
+                            }
+                        }
+                        .Present { chunk } => {
+                            assert chunk.frame.hardware() && chunk.frame.width == 176 && chunk.frame.height == 144
+                            if shown == 0 {
+                                assert chunk.frame.primaries == 5 && chunk.frame.transfer == 5
+                                let renderer = VideoRenderer.new()
+                                assert chunk.frame.read_surface(RgbBuffer.empty(),2,2,|_,mut rgba| {
+                                    rgba[1] = 255
+                                    true
+                                })
+                                renderer.finish_surface(mut chunk.frame)
+                                let (_,_,colors) = chunk.frame.texture()
+                                assert colors[0] == 0 && colors[1] == 255 && colors[2] == 40
+                            }
+                            shown += 1
+                        }
+                    }
+                }
+                assert shown == 24-frame
+            }
+        }
         assert (try v2_access(mut d,bytes[..87])) is .Err(_)
         assert (try index(bytes[..6])) is .Err(.Truncated)
     }

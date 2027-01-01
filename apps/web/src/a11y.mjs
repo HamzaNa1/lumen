@@ -490,6 +490,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
   let lastHeaderKey = ''
   let lastStatusKey = ''
   let lastPanelsKey = ''
+  const qualityValue = el('span', { className: 'media-player-quality-value' })
 
   function update(s) {
     latest = s
@@ -602,11 +603,12 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
       updateReport(p.infoSections)
     }
 
+    if (qualityValue.textContent !== p.qualityLabel) qualityValue.textContent = p.qualityLabel
     const panelsKey = JSON.stringify({
-      inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality, aq: p.activeQuality,
+      inactive, so: p.settingsOpen, qm: p.qualityMenuOpen, q: p.quality,
       co: s.choiceOpen, sb: p.subtitleBusy, tme: p.trackMemoryError, tw: p.trackWarning, tn: p.trackNotice, su: p.subtitlesUnavailable,
       aid: p.audioId, subid: p.subtitleId, menu: s.menu,
-      label: p.qualityLabel, audio: p.audioOptions, subtitles: p.subtitleOptions,
+      audio: p.audioOptions, subtitles: p.subtitleOptions,
       choices: p.qualityMenuOpen ? p.qualityChoices : p.qualityChoices.length > 0,
       w: watchPanelKey(s),
       dr: p.drawerOpen, dsid: p.drawerSeasonId, seasons: p.drawerOpen ? p.seasons : null,
@@ -645,7 +647,7 @@ function createPlayerMirror(dispatch, focusAfter, scrollTo) {
             onClick: () => dispatch({ kind: 'action', name: 'player-quality-open' }),
           }, [
             el('span', { text: 'Quality' }),
-            el('span', { className: 'media-player-quality-value', text: p.qualityLabel }),
+            qualityValue,
           ]))
           const warning = p.trackWarning || p.trackNotice
           if (warning) panel.appendChild(el('div', { role: p.trackWarning ? 'alert' : 'note', text: warning }))
@@ -726,7 +728,7 @@ function libraryLinks(libraries, dispatch) {
   return (libraries || []).map(l => link(l.name, `/library/${l.id}`, dispatch))
 }
 
-function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
+function renderWorkspaceShell(s, dispatch, vpWidth, focusAfter) {
   const isMobile = vpWidth < 768
   const showNav = !isMobile || !!s.navOpen
   const shell = el('div', { className: 'app-shell', 'data-navigation': String(isMobile && !!s.navOpen) })
@@ -776,6 +778,104 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     ]))
   }
 
+  return shell
+}
+
+function updateHealthPage(page, s) {
+  const h = s.adminHealth || {}
+  const validHealth = Array.isArray(h.folders) && !s.healthError
+  page.querySelector('[data-health-refresh]').disabled = !!s.healthBusy
+  page.querySelector('[data-health-jobs]').hidden = !validHealth
+  const details = page.querySelector('[data-health-details]')
+  details.replaceChildren()
+  if (!validHealth) {
+    if (s.healthError || Object.keys(h).length > 0) {
+      details.appendChild(el('div', { role: 'status', text: 'Server health unavailable' }))
+    }
+  } else {
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Library folders' }, h.folders.map(f => {
+      const status = !f.enabled ? 'Disabled' : f.isAvailable ? 'Available' : fmtRootReason(f.unavailableReason)
+      return el('div', { className: 'folder-row' }, [
+        el('span', { text: f.library || f.libraryName || '' }),
+        el('span', { text: f.path || '' }),
+        el('span', { text: status }),
+      ])
+    })))
+    const sessions = h.playback || h.activePlayback || []
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
+      ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
+      : [el('p', { text: 'No active playback sessions.' })]))
+    const devices = h.devices || h.connectedDevices || []
+    details.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
+      ? devices.map(device => el('div', {}, [
+          el('strong', { text: device.device || device.deviceName }),
+          el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
+          el('span', { text: 'Connected' }),
+        ]))
+      : [el('p', { text: 'No devices connected.' })]))
+  }
+}
+
+function renderLibraryList(s, dispatch, list = el('div', { 'data-admin-libraries': '' })) {
+  const q = (s.libraryFilter || '').trim().toLowerCase()
+  const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
+  const off = Number(s.libraryOffset || 0)
+  const pageLibs = allLibs.slice(off, off + 20)
+  const pageKey = JSON.stringify([off, allLibs.length, pageLibs.map(lib => lib.id)])
+  if (list.pageKey !== pageKey) {
+    list.pageKey = pageKey
+    list.replaceChildren()
+    if (allLibs.length > 20) {
+      list.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
+      list.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
+    }
+  }
+  // A different library's roots can arrive while a folder button is pressed.
+  const cards = list.querySelectorAll('article')
+  for (const [index, lib] of pageLibs.entries()) {
+    const roots = s.libraryRoots?.[lib.id]
+    const rootErr = s.libraryRootsErr?.[lib.id]
+    const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
+    const expanded = s.menu === 'lib-more' && s.menuId === lib.id
+    const cardKey = JSON.stringify([lib.name, lib.isEnabled, roots, rootErr, scan?.status, scan?.summary, expanded])
+    if (cards[index]?.cardKey === cardKey) continue
+    const cardChildren = [
+      el('h2', { text: lib.name }),
+      pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
+        !lib.isEnabled || !roots?.length || scan?.status === 'running'),
+      popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
+        'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(expanded),
+      }),
+    ]
+    if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
+    if (rootErr) {
+      cardChildren.push(el('div', { role: 'alert', text: rootErr }))
+      cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
+    } else if (Array.isArray(roots)) {
+      if (roots.length === 0) {
+        cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
+      } else {
+        for (const rt of roots) {
+          const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
+          cardChildren.push(el('div', { className: 'folder-row' }, [
+            el('span', { text: rt.path || '' }),
+            st ? el('span', { text: st }) : null,
+            pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
+            pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
+          ]))
+        }
+      }
+    }
+    if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
+    const card = el('article', {}, cardChildren)
+    card.cardKey = cardKey
+    if (cards[index]) cards[index].replaceWith(card)
+    else list.appendChild(card)
+  }
+  return list
+}
+
+function renderWorkspacePage(s, dispatch, focusAfter) {
   const page = el('main', { className: 'page' })
   if (s.path === '/') {
     page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Home' })]))
@@ -912,7 +1012,9 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       const isAvail = it.availability !== 'unavailable' && (srcs.length === 0 || srcs.some(x => x.available))
       const ch = s.children?.items || []
       let playLabel = 'Play'
-      let playAction = () => dispatch({ kind: 'action', name: 'play-item', id: it.id })
+      let playAction = ['movie', 'episode', 'track'].includes(it.kind)
+        ? () => dispatch({ kind: 'action', name: 'play-item', id: it.id })
+        : null
       if (it.kind === 'episode') {
         const pos = Number(it.resumePositionSeconds ?? it.watchState?.positionSeconds ?? 0)
         const sn = Number(it.seasonNumber || 0)
@@ -939,7 +1041,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       }
       const actions = el('div', { className: 'details-actions' }, [
         isAvail
-          ? btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
+          ? playAction && btn(playLabel, playAction, { 'data-a11y-key': 'detail-play' })
           : btn('Check again', () => dispatch({ kind: 'action', name: 'refresh-item', id: it.id }), { 'data-a11y-key': 'detail-play' }),
         (s.admin && (it.kind === 'movie' || it.kind === 'show')) || it.watchState?.hiddenFromContinueWatching
           ? popupButton(`More options for ${it.title}`, () => dispatch({ kind: 'menu', name: 'item-more', id: it.id }), {
@@ -986,6 +1088,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Administration' })]))
       page.appendChild(el('p', { text: 'Administrator access required' }))
     } else if (s.path === '/admin/users') {
+      page.usersKey = JSON.stringify(s.adminUsers)
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Users' })]))
       page.appendChild(btn('Add user', () => dispatch({ kind: 'action', name: 'new-user' })))
       const table = el('table', {}, [
@@ -1007,38 +1110,11 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     } else if (s.path === '/admin/health') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Server health' }),
-        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { disabled: !!s.healthBusy }),
+        btn('Refresh', () => dispatch({ kind: 'action', name: 'refresh-health' }), { 'data-health-refresh': '' }),
       ]))
-      page.appendChild(link('View job log', '/admin/jobs', dispatch))
-      const h = s.adminHealth || {}
-      const validHealth = Array.isArray(h.folders) && !s.healthError
-      if (!validHealth) {
-        if (s.healthError || Object.keys(h).length > 0) {
-          page.appendChild(el('div', { role: 'status', text: 'Server health unavailable' }))
-        }
-      } else {
-        const folders = h.folders || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Library folders' }, folders.map(f => {
-          const status = !f.enabled ? 'Disabled' : f.isAvailable ? 'Available' : fmtRootReason(f.unavailableReason)
-          return el('div', { className: 'folder-row' }, [
-            el('span', { text: f.library || f.libraryName || '' }),
-            el('span', { text: f.path || '' }),
-            el('span', { text: status }),
-          ])
-        })))
-        const sessions = h.playback || h.activePlayback || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Active playback' }, sessions.length
-          ? sessions.map(p => el('div', {}, [el('span', { text: `${p.title || ''} ${p.displayName || p.username || ''} ${p.state || ''}` })]))
-          : [el('p', { text: 'No active playback sessions.' })]))
-        const devices = h.devices || h.connectedDevices || []
-        page.appendChild(el('section', { role: 'region', 'aria-label': 'Connected devices' }, devices.length
-          ? devices.map(device => el('div', {}, [
-              el('strong', { text: device.device || device.deviceName }),
-              el('span', { text: [device.viewer || device.displayName || device.username, device.platform].filter(Boolean).join(' · ') }),
-              el('span', { text: 'Connected' }),
-            ]))
-          : [el('p', { text: 'No devices connected.' })]))
-      }
+      page.appendChild(link('View job log', '/admin/jobs', dispatch, { 'data-health-jobs': '' }))
+      page.appendChild(el('div', { 'data-health-details': '' }))
+      updateHealthPage(page, s)
     } else if (s.path === '/admin/jobs') {
       page.appendChild(el('div', { className: 'page-header' }, [
         el('h1', { text: 'Job log' }),
@@ -1077,48 +1153,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     } else {
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Libraries' })]))
       page.appendChild(btn('New library', () => dispatch({ kind: 'action', name: 'new-library' })))
-      const q = (s.libraryFilter || '').trim().toLowerCase()
-      const allLibs = (s.adminLibraries || []).filter(l => !q || (l.name || '').toLowerCase().includes(q))
-      const off = Number(s.libraryOffset || 0)
-      const pageLibs = allLibs.slice(off, off + 20)
-      if (allLibs.length > 20) {
-        page.appendChild(pageAction('Previous libraries', dispatch, 'libs-prev', '', off <= 0))
-        page.appendChild(pageAction('Next libraries', dispatch, 'libs-next', '', off + 20 >= allLibs.length))
-      }
-      for (const lib of pageLibs) {
-        const roots = s.libraryRoots?.[lib.id]
-        const rootErr = s.libraryRootsErr?.[lib.id]
-        const scan = (s.scans || []).find(sc => sc.libraryId === lib.id)
-        const cardChildren = [
-          el('h2', { text: lib.name }),
-          pageAction(scan?.status === 'running' ? 'Scanning…' : 'Scan', dispatch, 'scan-library', lib.id,
-            !lib.isEnabled || !roots?.length || scan?.status === 'running'),
-          popupButton('More options for ' + lib.name, () => dispatch({ kind: 'menu', name: 'lib-more', id: lib.id }), {
-            'data-page-control': 'page:lib-more:' + lib.id, 'aria-haspopup': 'menu', 'aria-expanded': String(s.menu === 'lib-more' && s.menuId === lib.id),
-          }),
-        ]
-        if (scan?.summary) cardChildren.push(el('div', { role: 'status', text: scan.summary }))
-        if (rootErr) {
-          cardChildren.push(el('div', { role: 'alert', text: rootErr }))
-          cardChildren.push(pageAction('Retry', dispatch, 'retry-roots', lib.id))
-        } else if (Array.isArray(roots)) {
-          if (roots.length === 0) {
-            cardChildren.push(pageAction('Choose folder…', dispatch, 'add-root', lib.id, !lib.isEnabled))
-          } else {
-            for (const rt of roots) {
-              const st = rt.isAvailable === false ? fmtRootReason(rt.unavailableReason) : ''
-              cardChildren.push(el('div', { className: 'folder-row' }, [
-                el('span', { text: rt.path || '' }),
-                st ? el('span', { text: st }) : null,
-                pageAction('Change ' + lib.name + ' folder', dispatch, 'replace-root', lib.id + ':' + rt.id),
-                pageAction('Remove ' + rt.path, dispatch, 'remove-root', lib.id + ':' + rt.id, roots.length <= 1),
-              ]))
-            }
-          }
-        }
-        if (roots?.length) cardChildren.push(pageAction('Add another folder', dispatch, 'add-root', lib.id, !lib.isEnabled))
-        page.appendChild(el('article', {}, cardChildren))
-      }
+      page.appendChild(renderLibraryList(s, dispatch))
     }
   }
 
@@ -1144,8 +1179,7 @@ function renderWorkspaceMirror(s, dispatch, vpWidth, focusAfter) {
     ]))
   }
 
-  shell.appendChild(page)
-  return shell
+  return page
 }
 
 function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
@@ -1156,6 +1190,19 @@ function pendingSettings(dlg, value, loadingLabel, retryAction, dispatch) {
     dlg.appendChild(el('div', { role: 'status', text: loadingLabel }))
   }
   return dlg
+}
+
+function updateEncoderTest(dlg, tc) {
+  const test = dlg.querySelector('[data-a11y-key="action:test-encoder"]')
+  if (test) {
+    test.disabled = tc.saving || tc.testRunning
+    const result = dlg.querySelector('[data-encoder-result]')
+    result.hidden = !tc.testMessage
+    result.setAttribute('role', tc.testFailed ? 'alert' : 'status')
+    if (result.textContent !== tc.testMessage) result.textContent = tc.testMessage
+  }
+  dlg.querySelector('[data-a11y-key="save:transcoding"]').disabled =
+    (!tc.dirty && !tc.saveError) || tc.saving || tc.saveBlocked
 }
 
 function renderDialogMirror(root, s, dispatch, focusAfter) {
@@ -1253,6 +1300,13 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
         disabled: !!tc.saving,
       }))
       dlg.appendChild(makeSelect('Video encoder', tc.encoderOptions, tc.encoder || 'cpu', s.choiceOpen === 'tc_encoder', 'tc_encoder', dispatch, !!tc.saving, focusAfter))
+      if (tc.encoderWarning) dlg.appendChild(el('div', { role: 'alert', text: tc.encoderWarning }))
+      if (tc.encoderTest) {
+        dlg.appendChild(btn('Test encoder', () => dispatch({ kind: 'action', name: 'test-encoder' }), {
+          'data-a11y-key': 'action:test-encoder',
+        }))
+        dlg.appendChild(el('div', { 'data-encoder-result': '' }))
+      }
       dlg.appendChild(btn('Allow software video encoding', () => dispatch({ kind: 'toggle', name: 'tc_sw' }), {
         role: 'switch',
         'data-a11y-key': 'toggle:tc_sw',
@@ -1272,8 +1326,8 @@ function renderDialogMirror(root, s, dispatch, focusAfter) {
       }, [btn(tc.saveError ? 'Retry' : 'Save transcoding settings', null, {
         type: 'submit',
         'data-a11y-key': 'save:transcoding',
-        disabled: (!tc.dirty && !tc.saveError) || !!tc.saving,
       })]))
+      updateEncoderTest(dlg, tc)
     }
   } else if (s.dialog === 'user') {
     const ue = s.userEdit || {}
@@ -1602,8 +1656,10 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   let lastGeometry = ''
   let lastGridIds = []
   let lastGridKey = ''
+  let lastShellKey = ''
   let lastMatchKey = ''
   let lastMatchTab = ''
+  let lastEncoderKey = ''
   let autoLoadedCursor = ''
 
   function focusAfter(key) {
@@ -1615,6 +1671,15 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
   }
 
   function updateDialog(state) {
+    const tc = state.dialog === 'settings' && state.category === 'Transcoding' && state.transcoding
+    // A test can finish between pointerdown and click on Save, Discard or a switch.
+    const encoderKey = tc?.loaded && tc.encoderTest && JSON.stringify([state.admin, state.capabilities?.transcoding,
+      state.choiceOpen, { ...tc, testRunning: null, testMessage: null, testFailed: null, saveBlocked: null }])
+    if (encoderKey && encoderKey === lastEncoderKey) {
+      updateEncoderTest(semanticOver, tc)
+      return
+    }
+    lastEncoderKey = encoderKey
     const match = state.dialog === 'item' ? state.match : null
     const key = match && JSON.stringify(match)
     if (key && key === lastMatchKey) return
@@ -1657,6 +1722,19 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
 
   function tryPatchPageInPlace(state, vpWidth) {
     if (mode !== 'workspace') return false
+    if (state.admin && state.path === '/admin') {
+      renderLibraryList(state, dispatch, semanticBase.querySelector('[data-admin-libraries]'))
+      return true
+    }
+    if (state.admin && state.path === '/admin/users') {
+      // Home can finish loading between pressing and releasing Edit.
+      return semanticBase.querySelector('main.page').usersKey === JSON.stringify(state.adminUsers)
+    }
+    if (state.admin && state.path === '/admin/health') {
+      // A periodic refresh can finish while the job log link is pressed.
+      updateHealthPage(semanticBase.querySelector('main.page'), state)
+      return true
+    }
     const home = state.path === '/'
     if (!home && state.path !== '/search' && state.section !== 'library') return false
     const items = state.listing?.items || []
@@ -1840,18 +1918,31 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     } else {
       // Reusing the grid is safe only while the surrounding controls stay the same.
       const lib = state.section === 'library' && state.libraries?.find(l => l.id === state.library)
-      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.menu, state.choiceOpen, state.dialog, state.navOpen, state.query, state.username, state.error, state.listing?.genres, lib?.kind === 'music', state.capabilities, state.admin])
-      if (gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
+      const shellKey = JSON.stringify([vpWidth < 768, state.navOpen, state.admin, state.capabilities,
+        state.username, state.serverName, state.menu, keyPayload.watch])
+      const keepShell = mode === 'workspace' && shellKey === lastShellKey
+      const gridKey = JSON.stringify([vpWidth, state.path, state.browse, state.choiceOpen, state.dialog,
+        state.query, state.error, state.listing?.genres, lib?.kind === 'music',
+        state.failedVisibilityId, state.undoItemId, state.stale])
+      if (keepShell && librariesChanged) updateLibraryLinks(state.libraries)
+      if (keepShell && gridKey === lastGridKey && tryPatchPageInPlace(state, vpWidth)) {
         if (librariesChanged) {
           const heading = semanticBase.querySelector('.page-header h1')
           if (heading && lib?.name && heading.textContent !== lib.name) heading.textContent = lib.name
-          updateLibraryLinks(state.libraries)
         }
       } else {
         mode = 'workspace'
         playerMirror = null
         autoLoadedCursor = ''
-        semanticBase.replaceChildren(renderWorkspaceMirror(state, dispatch, vpWidth, focusAfter))
+        // A Home response can arrive between pointerdown and pointerup on a navigation link.
+        const page = renderWorkspacePage(state, dispatch, focusAfter)
+        if (keepShell) semanticBase.querySelector('main.page').replaceWith(page)
+        else {
+          const shell = renderWorkspaceShell(state, dispatch, vpWidth, focusAfter)
+          shell.appendChild(page)
+          semanticBase.replaceChildren(shell)
+          lastShellKey = shellKey
+        }
         lastGridKey = gridKey
         const grid = semanticBase.querySelector('.media-grid')
         const items = state.listing?.items || []

@@ -1,0 +1,184 @@
+namespace bench
+
+// Keep mutations reproducible across platforms and compiler versions.
+@overflow(wrap)
+priv fn draw(mut seed: u64) -> u64 {
+    seed = seed*6364136223846793005u64+1442695040888963407u64
+    seed>>16
+}
+
+priv fn mutate(mut input: Vec<u8>, mut seed: u64, step: u64) {
+    if input.is_empty() { return }
+    let count = 1+draw(mut seed)%8
+    for _ in 0u64..count {
+        let n = if step%3 == 0 { std.num.min(1024u64,input.len()) } else { input.len() }
+        let at = draw(mut seed)%n
+        match draw(mut seed)%4 {
+            0 => input[at] ^= 1u8<<(draw(mut seed)%8).to_u8()
+            1 => input[at] = (draw(mut seed)&255).to_u8()
+            mode => {
+                let end = std.num.min(input.len(),at+1+draw(mut seed)%8)
+                for i in at..end { input[i] = if mode == 2 { 255 } else { 0 } }
+            }
+        }
+    }
+    if step%4 == 0 { input.truncate(draw(mut seed)%input.len()) }
+}
+
+priv fn corpus(extra: [str]) -> (Vec<str>,Vec<Vec<u8>>) needs { std.sys.Fs } fails { wire.Error } {
+    let files: Vec<str> = []
+    let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
+    for entry in entries {
+        if entry.kind == .File && !entry.name.ends_with(".json") { files.push("tests/fixtures/${entry.name}") }
+    }
+    for path in extra { files.push(path.clone()) }
+    files.sort()
+    let inputs: Vec<Vec<u8>> = []
+    inputs.reserve(files.len())
+    for path in files { inputs.push(std.sys.Fs.read(path) ?? { fail wire.internal("Cannot read $path") }) }
+    if inputs.is_empty() { fail wire.bad("No fixtures") }
+    (move files,move inputs)
+}
+
+priv fn fuzz_probes(extra: [str]) needs { std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let (files,inputs) = corpus(extra)?
+    let accepted = 0u64
+    for i in 0u64..65536 {
+        let seed = i+1
+        let k = draw(mut seed)%inputs.len()
+        let input = inputs[k].clone()
+        mutate(mut input,mut seed,i)
+        let result = try encode.probe(input.len(),|at,n| {
+            std.bytes.Bytes.from_vec(input[at..at+n].to_vec())
+        },|| false,2097152)
+        if (move result) is .Ok(info) {
+            if info.read > 2097152 || info.streams.len() > 64 || info.chapters.len() > 4096 {
+                fail wire.bad("Limit exceeded on ${files[k]} mutation $i")
+            }
+            accepted += 1
+        }
+    }
+    host.output("65536 mutations of ${inputs.len()} files\t$accepted valid headers\t${65536-accepted} rejected")
+}
+
+priv fn fuzz_outputs() needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let tracks = std.sys.Fs.read("tests/fixtures/tracks.mkv") ?? { fail wire.internal("Missing subtitle fixture") }
+    let script = std.sys.Fs.read("tests/fixtures/typeset.mkv") ?? { fail wire.internal("Missing ASS fixture") }
+    let png = std.sys.Fs.read("tests/fixtures/still.png") ?? { fail wire.internal("Missing PNG fixture") }
+    let webp = std.sys.Fs.read("tests/fixtures/still.webp") ?? { fail wire.internal("Missing WebP fixture") }
+    let original = image.decode(png,image.Caps.default()) ?? { fail wire.internal("Invalid PNG fixture") }
+    let jpeg = image.jpeg_encode_420(original,88) ?? { fail wire.internal("Cannot generate JPEG") }
+    let valid = 0u64
+    let images = 0u64
+    for i in 0u64..50000 {
+        let seed = i+177
+        let file = if i&1 == 0 { tracks.clone() } else { script.clone() }
+        mutate(mut file,mut seed,i)
+        let format = match i%3 { 0 => "vtt", 1 => "srt", _ => "ass" }
+        let captions = try encode.extract_subtitle(file.len(),if i&1 == 0 { 3 } else { 1 },format,|at,n| {
+            std.bytes.Bytes.from_vec(file[at..at+n].to_vec())
+        },|| false,1048576)
+        if (move captions) is .Ok(bytes) {
+            if bytes.len() > 1048576 { fail wire.bad("Subtitle limit exceeded on mutation $i") }
+            valid += 1
+        }
+        let (raster,mime) = match i%3 {
+            0 => (jpeg.clone(),"image/jpeg")
+            1 => (png.clone(),"image/png")
+            _ => (webp.clone(),"image/webp")
+        }
+        mutate(mut raster,mut seed,i)
+        let output = try encode.artwork(raster,mime,64,|| false)
+        if (move output) is .Ok(bytes) {
+            if bytes.len() > encode.MAX_ARTWORK { fail wire.bad("Image limit exceeded on mutation $i") }
+            images += 1
+        }
+    }
+    host.output("50000 subtitle mutations\t$valid decoded\n50000 artwork mutations\t$images decoded")
+}
+
+priv fn mutated_conversion(input: [u8], i: u64) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
+    let at = if i%5 == 0 { 0.0 } else { (i%37).to_f64()/40.0 }
+    let choice = player.Selection { seconds:at,video:i%3 != 1,audio:if i%3 == 2 { 0 } else { 1 } }
+    let polls = 0u64
+    let src = encode.Source.open(input.len(),choice,|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+        || { polls += 1; polls > 4096 },at+4.0,0.0,true)?
+    let .Some(chunk) = src.next(|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+        || { polls += 1; polls > 4096 })? else { return 0 }
+    let item = move chunk
+    let bytes = 0u64
+    if item.frame.width > 0 {
+        let v = encode.Video { width:128,height:72,main:i%3 == 0 }
+        let scaler = encode.Scaler.new()
+        let yuv = scaler.frame_from(mut src,mut item.frame,v,1,|| false,i&1 != 0)?
+        if i&1 == 0 {
+            let avc = encode.H264.new(v,1)?
+            bytes += avc.picture(yuv,|| false)?.len()
+        } else {
+            let vp8 = encode.Vp8.new(v,1)?
+            bytes += vp8.picture(yuv,|| false)?.len()
+        }
+    }
+    if !item.audio.samples.is_empty() {
+        let position = (at*48000.0).round().to_u64()
+        let stereo = encode.Resampler.new(position)
+        stereo.add(item.audio,item.start)?
+        let pcm: Vec<f32> = []
+        stereo.read(position+2048,true,mut pcm)?
+        if i&1 == 0 {
+            let aac = encode.Aac.new()?
+            bytes += aac.packet(pcm[..2048],pcm[2048..])?.len()
+        } else {
+            let opus = encode.Opus.new()?
+            bytes += opus.packet(pcm[..1920])?.len()
+        }
+    }
+    bytes
+}
+
+priv fn mutated_remux(input: [u8]) -> u64 needs { std.tasks.Tasks } fails { player.Error } {
+    let copy = encode.Conversion { video:.Copy,audio:.Copy }
+    let polls = 0u64
+    let mux = encode.Progressive.open(input.len(),copy,|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+        || { polls += 1; polls > 4096 })?
+    let total = 0u64
+    for _ in 0u64..4096 {
+        let next = mux.next(|pos,n| { std.bytes.Bytes.from_vec(input[pos..pos+n].to_vec()) },
+            || { polls += 1; polls > 4096 })?
+        match move next {
+            .Chunk { bytes } => {
+                total += bytes.len()
+                if total > 16777216 { return total }
+            }
+            .More => continue,
+            .End => return total,
+            .Device | .DeviceBatch => fail .Unsupported,
+        }
+    }
+    fail .Limit
+}
+
+priv fn fuzz_decode(args: [str]) needs { std.tasks.Tasks,std.sys.Fs,std.sys.Stdio } fails { wire.Error } {
+    let first = if args.is_empty() { 0u64 } else { std.num.parse_u64(args[0]) ?? { fail wire.bad("Invalid start") } }
+    let n = if args.len() < 2 { 65536u64 } else { std.num.parse_u64(args[1]) ?? { fail wire.bad("Invalid count") } }
+    if n == 0 || n > 1000000 || first > 4294967295 { fail wire.bad("Invalid mutation range") }
+    let (files,inputs) = corpus([])?
+    let outputs = 0u64
+    let remuxed = 0u64
+    for i in first..first+n {
+        let seed = i+1
+        let k = draw(mut seed)%inputs.len()
+        if n == 1 || i%4096 == 0 { host.output("mutation $i  ${files[k]}") }
+        let input = inputs[k].clone()
+        mutate(mut input,mut seed,i)
+        if (try mutated_conversion(input,i)) is .Ok(bytes) && bytes > 0 {
+            if bytes > 1048576 { fail wire.bad("Excess output on ${files[k]} mutation $i") }
+            outputs += 1
+        }
+        if (try mutated_remux(input)) is .Ok(bytes) && bytes > 0 {
+            if bytes > 16777216 { fail wire.bad("Excess remux output on ${files[k]} mutation $i") }
+            remuxed += 1
+        }
+    }
+    host.output("$n mutated inputs\t$outputs produced encoded packets\t$remuxed remuxed")
+}

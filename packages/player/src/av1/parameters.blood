@@ -29,6 +29,8 @@ priv struct A1Header {
     id: i64 = 0
     hint: i64 = 0
     primary: u64 = 9
+    primary_ref: u8 = 7
+    ref_slots: [u8;7] = [0;7]
     refresh: u64 = 255
     refs: [u64;8] = [9;8]
     hints: [i64;8] = [0;8]
@@ -51,16 +53,19 @@ priv struct A1Header {
     y: [u64;65] = [0;65]
     nx: u64 = 0
     ny: u64 = 0
+    uniform: bool = false
     tile_bits: i64 = 0
     tile_bytes: u64 = 0
     context: u64 = 0
     base: i64 = 0
     dc: [i64;3] = [0;3]
     ac: [i64;3] = [0;3]
+    use_qm: bool = false
     qm: [u64;3] = [15;3]
     seg: A1Segments = A1Segments {}
     segments: bool = false
     update_map: bool = false
+    update_data: bool = false
     predict: bool = false
     delta_q: i64 = 0
     delta_lf: i64 = 0
@@ -70,6 +75,7 @@ priv struct A1Header {
     level: [i64;4] = [0;4]
     sharpness: i64 = 0
     use_delta: bool = false
+    update_delta: bool = false
     delta: [i64;10] = [1,0,0,0,-1,0,-1,-1,0,0]
     damping: i64 = 3
     cdef_bits: u64 = 0
@@ -127,6 +133,7 @@ priv fn a1_tile_info(mut b: Bits, mut h: A1Header) fails { Error } {
     let min_cols = a1_log(max_w,(h.cols+sb-1)/sb)
     let min_total = std.num.max(min_cols,a1_log(max_w*(576/sb),area))
     let uniform = flag(mut b)?
+    h.uniform = uniform
     h.nx = a1_tile_axis(mut b,mut h.x,h.cols,sb,max_w,uniform,min_cols)?
     let log = a1_log(1,h.nx)
     let widest = 1u64
@@ -157,7 +164,8 @@ priv fn a1_quantization(mut b: Bits, mut h: A1Header) fails { Error } {
         h.dc[2] = if separate { a1_delta(mut b)? } else { h.dc[1] }
         h.ac[2] = if separate { a1_delta(mut b)? } else { h.ac[1] }
     }
-    if flag(mut b)? {
+    h.use_qm = flag(mut b)?
+    if h.use_qm {
         h.qm[0] = bits(mut b,4)?.to_u64()
         h.qm[1] = bits(mut b,4)?.to_u64()
         h.qm[2] = if h.s.separate { bits(mut b,4)?.to_u64() } else { h.qm[1] }
@@ -168,6 +176,7 @@ priv fn a1_quantization(mut b: Bits, mut h: A1Header) fails { Error } {
         h.update_map = h.primary == 9 || flag(mut b)?
         h.predict = h.primary != 9 && h.update_map && flag(mut b)?
         change = h.primary == 9 || flag(mut b)?
+        h.update_data = change
     }
     if change {
         h.seg = A1Segments {}
@@ -214,7 +223,8 @@ priv fn a1_filters(mut b: Bits, mut h: A1Header) fails { Error } {
         }
         h.sharpness = bits(mut b,3)?
         h.use_delta = flag(mut b)?
-        if h.use_delta && flag(mut b)? {
+        h.update_delta = h.use_delta && flag(mut b)?
+        if h.update_delta {
             for i in 0u64..10 {
                 if flag(mut b)? { h.delta[i] = signed_bits(mut b,7)? }
             }

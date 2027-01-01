@@ -53,3 +53,5 @@ apps/desktop/native/vendor
 **/*.sh
 **/package-lock.json
 packages/database/drizzle/**/snapshot.json
+
+!apps/server/native/*.h

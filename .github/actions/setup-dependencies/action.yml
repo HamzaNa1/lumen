@@ -14,6 +14,15 @@ runs:
       if: inputs.legacy == 'true'
       with:
         bun-version: 1.4.5
+    - name: Reuse checked native source archives
+      if: runner.os == 'Linux' && github.event_name == 'pull_request'
+      uses: actions/cache@v4
+      with:
+        path: |
+          packages/net/out/civetweb-*.tar.gz
+          apps/server/out/libva-*.tar.gz
+          apps/server/out/nvEncodeAPI.h
+        key: lumen-native-sources-${{ hashFiles('scripts/dependencies.blood') }}
     - name: Reuse Linux build packages across pull request jobs
       if: runner.os == 'Linux' && github.event_name == 'pull_request'
       uses: actions/cache@v4
@@ -27,7 +36,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/lumen-apt"
         sudo apt-get -o Acquire::Retries=3 update
         sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/lumen-apt" install -y --no-install-recommends \
-          clang-19 lld-19 wabt patchelf build-essential ffmpeg libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
+          clang-19 lld-19 wabt patchelf build-essential libssl-dev libsqlite3-dev libargon2-dev libcurl4-openssl-dev libuv1-dev
         echo "/usr/lib/llvm-19/bin" >> "$GITHUB_PATH"
     - name: Install Apple Silicon build dependencies
       if: runner.os == 'macOS'
@@ -38,15 +47,15 @@ runs:
         echo "/opt/homebrew/opt/lld/bin" >> "$GITHUB_PATH"
         echo "CPATH=/opt/homebrew/opt/openssl@3/include:/opt/homebrew/opt/curl/include:/opt/homebrew/include" >> "$GITHUB_ENV"
         echo "LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib:/opt/homebrew/opt/curl/lib:/opt/homebrew/opt/sqlite/lib:/opt/homebrew/lib" >> "$GITHUB_ENV"
-    - name: Verify the Blood 0.0.25 distribution
+    - name: Verify the Blood 0.0.28 distribution
       if: runner.os != 'Windows'
       shell: bash
       env:
         HOST: ${{ runner.os == 'macOS' && 'macos-arm64' || runner.arch == 'ARM64' && 'linux-arm64' || 'linux-x86_64' }}
-        SHA: ${{ runner.os == 'macOS' && 'd480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566' || runner.arch == 'ARM64' && '68a0dd09f4386ee8a39c4120857e015fc94afa1830ca98341bb7a0fb294b2249' || '0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84' }}
+        SHA: ${{ runner.os == 'macOS' && '67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1' || runner.arch == 'ARM64' && '657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce' || '6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b' }}
       working-directory: ${{ runner.temp }}
       run: |
-        curl --fail --location --retry 3 --proto '=https' --output blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-$HOST.tar.gz"
+        curl --fail --location --retry 3 --proto '=https' --output blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$HOST.tar.gz"
         echo "$SHA  blood.tar.gz" | shasum -a 256 -c -
         mkdir blood
         tar -xzf blood.tar.gz -C blood

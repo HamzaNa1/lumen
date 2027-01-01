@@ -21,8 +21,8 @@ priv struct Sound {
 }
 
 priv fn sound_capacity(first: Sound) -> u64 {
-    // At most 50 ms of interleaved PCM per chunk, plus rounding at either timestamp.
-    ((first.rate+19)/20+2)*first.channels*2
+    // A 50 ms chunk can gain one overlap plus timestamp rounding.
+    ((first.rate*(50+player.TEMPO_OVERLAP_MS)+999)/1000+2)*first.channels*2
 }
 
 priv fn same_format(a: Sound, b: Sound) -> bool {
@@ -46,20 +46,27 @@ priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, timing: std.s
     }
 }
 
+@derive(Copy)
 priv struct SoundClock {
     generation: u64 = 0
     epoch: u64 = 1
     active: bool = false
     stereo: bool = false
+    tempo: player.Tempo = player.Tempo {}
 }
 
 priv fn pump_sound(
     mut pl: NativePlayer, mut clock: SoundClock,
     commands: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>
 ) {
-    while timing.try_recv() is .Ok(sample) {
+    while timing.try_recv() is .Ok(tick) {
+        let sample = tick
         if sample.epoch != clock.epoch || clock.generation != pl.generation { continue }
         if pl.device.waiting { pl.last_ns = 0 }
+        if sample.stamp != 0 && !sample.waiting && !sample.failed {
+            sample.position = clock.tempo.media_time(sample.position,pl.sound_end,pl.speed)
+            sample.speed = pl.speed
+        }
         pl.device = sample
     }
     let audible = !pl.silent && !pl.paused && !pl.muted && pl.volume > 0.0 && !pl.item_id.is_empty() && !pl.audio_codec.is_empty()
@@ -107,7 +114,11 @@ priv fn pump_sound(
                 until = more.end
             }
         }
+        let tempo = clock.tempo
+        cmd.start -= tempo.removed
+        tempo.adjust(mut cmd.data,cmd.rate,cmd.channels,pl.speed)
         if commands.try_send(move cmd) is .Err(_) { break }
+        clock.tempo = tempo
         pl.sound_end = until
         if first {
             pl.device = DeviceTime { waiting: true, stamp: pl.last_ns }
@@ -122,12 +133,12 @@ test "a late UI frame keeps adjacent PCM intact and only an explicit pause disca
     defer std.sync.Channel.release(move sink)
     defer std.sync.Channel.release(move timing)
     let clock = SoundClock { active: true }
-    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, buffered_end: 0.08 }
+    let pl = NativePlayer { item_id: "clip", audio_codec: "mp4a", sound_end: 0.04, position: 0.043, decoded_end: 0.08 }
     let audio = player.Audio { rate: 48000, channels: 2, samples: Vec.filled(3840,0.5f32) }
     pl.queued.push(player.Chunk { start: 0.04, end: 0.08, audio: move audio })
     pump_sound(mut pl,mut clock,sink,timing)
     assert sink.len() == 1
-    pl.position = pl.buffered_end
+    pl.position = pl.decoded_end
     pl.buffering = true
     pump_sound(mut pl,mut clock,sink,timing)
     assert sink.len() == 2
@@ -155,7 +166,7 @@ test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
     let clock = SoundClock {}
     let pl = NativePlayer {
         item_id: "clip", audio_codec: "dtsc", video_codec: "avc1", duration: 0.4,
-        buffered_end: 0.04, last_ns: 1000000000
+        decoded_end: 0.04, last_ns: 1000000000
     }
     for i in 0u64..10 {
         let start = i.to_f64()*0.04
@@ -165,7 +176,7 @@ test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
     }
     assert sink.try_recv()?.data.len() == 7680
     pl.device = DeviceTime { epoch: clock.epoch, stamp: pl.last_ns }
-    pl.buffered_end = 0.4
+    pl.decoded_end = 0.4
     advance_clock(mut pl,1100000000)
     pump_sound(mut pl,mut clock,sink,timing)
     assert pl.position == 0.04 && pl.head == 1
@@ -176,4 +187,50 @@ test "a late batch of pictures cannot skip a whole chunk of unsubmitted audio" {
     assert resumed.initial && resumed.start == 0.04
     std.sync.Channel.close(sink)
     std.sync.Channel.close(timing)
+}
+
+test "watch corrections change the presentation clock and preserve stereo pitch on the same device" {
+    provide { std.sys.Host } {
+        let sink = std.sync.Channel.new<Sound>(6)
+        let timing = std.sync.Channel.new<DeviceTime>(1)
+        defer std.sync.Channel.release(move sink)
+        defer std.sync.Channel.release(move timing)
+        let clock = SoundClock { active: true }
+        let pl = NativePlayer { item_id: "clip", session_id: "ours", audio_codec: "mp4a", sound_end: 1.0, position: 1.0 }
+        let profile = Profile { dir: "" }
+        let conn = ActiveConnection { origin: "", token: "" }
+        let audio = player.Audio { rate: 48000, channels: 2 }
+        for i in 0u64..2400 {
+            let v = (0.5*(6.283185307179586*(i%120).to_f64()/120.0).sin()).to_f32()
+            audio.samples.push(v)
+            audio.samples.push(-v)
+        }
+        let original = audio.pcm(0,100.0,false)
+        let device = 1.0
+        for speed in [1.01f64,0.99,1.0] {
+            pl.control(mut profile,conn,"speed","{\"session\":\"ours\",\"speed\":$speed}")
+            pl.control(mut profile,conn,"speed",r#"{"session":"stale","speed":0.995}"#)
+            pl.control(mut profile,conn,"speed",r#"{"session":"ours","speed":2}"#)
+            pl.device = DeviceTime {}
+            assert (play_time(pl,1000000000,1000000000)-pl.position-speed).abs() < 0.000001
+            let before = device
+            for _ in 0u64..80 {
+                let start = pl.position
+                pl.queued = [player.Chunk { start, end: start+0.05, audio: audio.clone() }]
+                pump_sound(mut pl,mut clock,sink,timing)
+                let cmd = sink.try_recv()?
+                assert cmd.epoch == clock.epoch && cmd.data.len() <= sound_capacity(cmd)
+                assert (cmd.start-device).abs() < 0.000001
+                for i in 0u64..cmd.data.len() { assert cmd.data[i] == original[i%480] }
+                device += cmd.data.len().to_f64()/192000.0
+                pl.position = pl.sound_end
+            }
+            assert (device-before-4.0/speed).abs() < 0.006
+            publish_time(timing,DeviceTime { epoch: clock.epoch, stamp: 1000000000, position: device })
+            pump_sound(mut pl,mut clock,sink,timing)
+            assert (pl.device.position-pl.position).abs() < 0.006
+        }
+        std.sync.Channel.close(sink)
+        std.sync.Channel.close(timing)
+    }
 }

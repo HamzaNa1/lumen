@@ -1,13 +1,16 @@
 namespace player
 
+priv const VP_KEY_LUMA: [u8;4] = [145,156,163,128]
+priv const VP_KEY_CHROMA: [u8;3] = [142,114,183]
+
 @derive(Copy, Eq)
-priv struct VpMotion {
+pub struct VpMotion {
     x: i32 = 0
     y: i32 = 0
 }
 
 @derive(Copy)
-priv struct VpMode {
+pub struct VpMode {
     reference: u64 = 0
     mode: u64 = 0
     chroma: u64 = 0
@@ -16,7 +19,7 @@ priv struct VpMode {
 }
 
 @derive(Copy)
-priv struct VpPos {
+pub struct VpPos {
     x: u64
     y: u64
     w: u64
@@ -44,7 +47,7 @@ priv fn vp_y_mode(mut r: BoolReader, p: [u8], key: bool) -> u64 fails { Error } 
 }
 
 priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, left: VpMode) -> VpMode fails { Error } {
-    let y = if key { vp_y_mode(mut r,[145u8,156,163,128],true)? } else { vp_y_mode(mut r,p.y,false)? }
+    let y = if key { vp_y_mode(mut r,VP_KEY_LUMA,true)? } else { vp_y_mode(mut r,p.y,false)? }
     let m = VpMode { mode: y }
     if y == 4 {
         for i in 0u64..16 {
@@ -58,7 +61,7 @@ priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, le
         let map: [u8;4] = [0,2,3,1]
         m.blocks = [map[y];16]
     }
-    let uv: [u8;3] = if key { [142,114,183] } else { p.uv }
+    let uv: [u8;3] = if key { VP_KEY_CHROMA } else { p.uv }
     while m.chroma < 3 && boolean(mut r,uv[m.chroma])? { m.chroma += 1 }
     m
 }
@@ -121,6 +124,23 @@ priv fn vp_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top: VpMo
 priv fn vp_inter_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top: VpMode, left: VpMode, corner: VpMode) -> VpMode fails { Error } {
     let reference = if !boolean(mut r,h.last_prob)? { 1u64 } else if !boolean(mut r,h.gold_prob)? { 2u64 } else { 3u64 }
     let m = VpMode { reference }
+    let ctx = vp_context(a,top,left,corner,reference,h.bias)
+    while m.mode < 4 && boolean(mut r,ctx.prob[m.mode])? { m.mode += 1 }
+    if m.mode <= 2 { m.mv = [ctx.candidates[m.mode];16] }
+    else if m.mode == 3 { m.mv = [vp_vector(mut r,p,ctx.best)?;16] }
+    else { vp_split(mut r,p,ctx.best,top,left,mut m)? }
+    m
+}
+
+@derive(Copy)
+pub struct VpContext {
+    prob: [u8;4]
+    candidates: [VpMotion;3]
+    best: VpMotion
+}
+
+pub fn vp_context(a: VpPos, top: VpMode, left: VpMode, corner: VpMode, reference: u64,
+    bias: [bool;4] = [false;4]) -> VpContext {
     let counts = [0u64;4]
     let candidates = [VpMotion {};4]
     let used = 0u64
@@ -133,7 +153,7 @@ priv fn vp_inter_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top
         if neighbor.mode == 4 { split += weight }
         let v = neighbor.mv[15]
         if v == empty { counts[0] += weight; continue }
-        if h.bias[reference] != h.bias[neighbor.reference] { v.x = -v.x; v.y = -v.y }
+        if bias[reference] != bias[neighbor.reference] { v.x = -v.x; v.y = -v.y }
         if v != candidates[used] { used += 1; candidates[used] = v }
         counts[used] += weight
     }
@@ -148,12 +168,9 @@ priv fn vp_inter_modes(mut r: BoolReader, h: VpHeader, p: VpProbs, a: VpPos, top
         candidates[2] = v
     }
     let prob: [[u8;4];6] = [[7,1,1,143],[14,18,14,107],[135,64,57,68],[60,56,128,65],[159,134,128,34],[234,188,128,28]]
-    while m.mode < 4 && boolean(mut r,prob[counts[m.mode]][m.mode])? { m.mode += 1 }
-    if m.mode <= 2 { m.mv = [vp_bound(candidates[m.mode],a);16] }
-    else {
-        let best = if counts[1] >= counts[0] { vp_bound(candidates[1],a) } else { empty }
-        if m.mode == 3 { m.mv = [vp_vector(mut r,p,best)?;16] }
-        else { vp_split(mut r,p,best,top,left,mut m)? }
+    let near = vp_bound(candidates[1],a)
+    VpContext {
+        prob:[prob[counts[0]][0],prob[counts[1]][1],prob[counts[2]][2],prob[counts[3]][3]],
+        candidates:[empty,near,vp_bound(candidates[2],a)],best:if counts[1] >= counts[0] { near } else { empty }
     }
-    m
 }

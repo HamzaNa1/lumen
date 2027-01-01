@@ -1,0 +1,309 @@
+namespace desktop
+
+priv const BUFFER_SECONDS: f64 = 60.0
+
+// Each page holds one or more aligned MiB. Charge partial blocks in full.
+priv struct PageUse {
+    keep: [bool;512] = [false;512]
+    blocks: u64 = 0
+    last: u64 = 0
+}
+
+priv struct Direct {
+    playback: player.Playback
+    input: MediaInput
+    error: Option<player.Error> = .None
+}
+
+@derive(Copy)
+priv enum FetchRequest {
+    Ahead
+    Demand { offset: u64, size: u64 }
+}
+
+priv enum PacketSource {
+    Direct { requests: std.sync.Channel<FetchRequest>, replies: std.sync.Channel<Result<Vec<u8>,wire.Error>> }
+    Piece { selection: player.Selection }
+}
+
+priv fn release_packets(move packets: PacketSource) {
+    match move packets {
+        .Direct { requests, replies } => {
+            std.sync.Channel.release(move requests)
+            std.sync.Channel.release(move replies)
+        }
+        .Piece { .. } => {}
+    }
+}
+
+priv fn missing_page(input: MediaInput, offset: u64, size: u64, mut used: PageUse) -> Option<u64> {
+    if size == 0 { return .None }
+    if offset > input.size || size > input.size-offset { return .Some(input.size) }
+    let at = offset-offset%BLOCK
+    while at < offset+size {
+        if used.last >= input.pages.len() || !page_covers(input.pages[used.last],at) {
+            used.last = input.pages.find_index(|page| page_covers(page,at)) ?? { return .Some(at) }
+        }
+        let page = input.pages[used.last]
+        let blocks = page_blocks(page)
+        if !used.keep[used.last] {
+            used.keep[used.last] = true
+            used.blocks += blocks
+        }
+        at = page.offset+blocks*BLOCK
+    }
+    .None
+}
+
+priv fn resident(input: MediaInput, offset: u64, size: u64) -> bool {
+    let used = PageUse {}
+    missing_page(input,offset,size,mut used) is .None
+}
+
+priv fn advance_resident(mut playback: player.Playback, input: MediaInput) -> player.Step needs { std.tasks.Tasks } fails { player.Error } {
+    playback.advance_cached(|s| resident(input,s.offset,s.size.to_u64()))?
+}
+
+priv fn plan_page(mut playback: player.Playback, input: MediaInput, mut used: PageUse) -> player.ReadAhead fails { player.Error } {
+    playback.read_ahead(BUFFER_SECONDS,|offset,size| missing_page(input,offset,size,mut used) is .None,
+        |offset,size| copy_resident(input,offset,size) ?? [])?
+}
+
+// A minute of high-bitrate video can exceed the server's request burst. Combine
+// adjacent reads up to about 250 ms of transfer or four seconds of media.
+priv fn ahead_blocks(input: MediaInput, start: u64, duration: f64) -> u64 {
+    if !input.file.path.is_empty() || input.network <= 0 || duration <= 0.0 { return 1 }
+    let link = std.num.clamp(input.network.to_u64()/(32*BLOCK),1u64,16u64)
+    let media = std.num.clamp(4.0*input.size.to_f64()/duration/BLOCK.to_f64(),1.0,16.0).ceil().to_u64()
+    let blocks = std.num.min(link,media)
+    for page in input.pages {
+        if page.offset > start { blocks = std.num.min(blocks,(page.offset-start)/BLOCK) }
+    }
+    blocks
+}
+
+// A backwards seek fills a hole before the buffered range. Evicting its first
+// page would turn the next packet into another miss, all the way to the end.
+priv fn reserve_page(mut input: MediaInput, used: PageUse, start: u64, wanted: u64) -> u64 {
+    let blocks = 0u64
+    for page in input.pages { blocks += page_blocks(page) }
+    if blocks+wanted <= input.cache_blocks { return wanted }
+    let keep = used.keep
+    while blocks+wanted > input.cache_blocks {
+        let n = input.pages.len()
+        let victim = n
+        let furthest = 0u64
+        for i in 0u64..n {
+            if keep[i] { continue }
+            let at = input.pages[i].offset
+            let distance = if at > start { at-start } else { start-at }
+            if victim == n || distance > furthest {
+                victim = i
+                furthest = distance
+            }
+        }
+        if victim == n { break }
+        input.pages.swap(victim,n-1)
+        keep[victim] = keep[n-1]
+        let old = input.pages.pop() ?? { return 0 }
+        blocks -= page_blocks(old)
+    }
+    std.num.min(wanted,keep.len()-blocks)
+}
+
+priv fn next_page(mut state: Direct) -> Option<(u64,u64)> {
+    if state.error is .Some(_) { return .None }
+    let used = PageUse {}
+    let ahead = plan_page(mut state.playback,state.input,mut used) catch { e => {
+        state.error = .Some(e)
+        return .None
+    } }
+    report_buffer(state.input.transfer,ahead.end)
+    // Keep room for the largest buffered window plus the original index cache.
+    let window = std.num.min(used.keep.len(),used.blocks+INPUT_BLOCKS)
+    state.input.cache_blocks = std.num.max(state.input.cache_blocks,window)
+    let start = missing_page(state.input,ahead.offset,ahead.size,mut used) ?? { return .None }
+    if start >= state.input.size { return .None }
+    let wanted = ahead_blocks(state.input,start,state.playback.duration)
+    let blocks = reserve_page(mut state.input,used,start,wanted)
+    if blocks == 0 { return .None }
+    .Some((start,blocks))
+}
+
+// Only the reader performs I/O. It releases the lock during each speculative
+// transfer so the decoder can drain every resident packet on a slow connection.
+priv fn read_worker(state: std.sync.Mutex<Direct>, packets: PacketSource)
+    needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } {
+    let .Direct { requests, replies } = packets else { return }
+    let source = state.with(|mut x| MediaInput {
+        transfer: x.input.transfer, url: x.input.url.clone(), pin: x.input.pin.clone(), size: x.input.size,
+        revision: x.input.revision.clone(), file: x.input.file.clone()
+    })
+    let blocked = false
+    loop {
+        let req = requests.recv() ?? { break }
+        match req {
+            .Demand { offset, size } => {
+                let data = state.with(|mut x| try read_range(mut x.input,offset,size))
+                if replies.send(move data) is .Err(_) { break }
+                blocked = false
+            }
+            .Ahead => {
+                while !blocked && !requests.is_closed() && requests.len() == 0 {
+                    let (start,blocks) = state.with(|mut x| next_page(mut x)) ?? { break }
+                    // A speculative failure shouldn't interrupt resident playback.
+                    // Wait for a demand read to establish that the source is available.
+                    let page = fetch_page(mut source,start,blocks) ?? { blocked = true; break }
+                    state.with(|mut x| {
+                        x.input.pages.push(move page)
+                        x.input.network = source.network
+                    })
+                }
+            }
+        }
+    }
+}
+
+// GPU references cannot back a software picture. Decode again from the sync sample
+// for the first chunk we haven't sent, keeping the index and cached network ranges.
+priv fn software_resume(
+    state: std.sync.Mutex<Direct>, mut device: VideoDevice, next: player.Selection,
+    output: std.sync.Channel<Decoded>, generation: u64, reason: str
+) needs { VideoHost, std.tasks.Tasks } fails { wire.Error } {
+    release_video(mut device)
+    let result = state.with(|mut x| try x.playback.seek(next))
+    if result is .Err(e) { fail playback_error(e) }
+    let _ = output.send(Decoded { generation, event: .SoftwareVideo { reason: reason.clone() } })
+}
+
+priv fn decode_packets(
+    request: DecodeRequest, state: std.sync.Mutex<Direct>, commands: std.sync.Channel<DecodeRequest>,
+    output: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>,
+    packets: PacketSource, mut device: VideoDevice
+) needs { VideoHost, std.tasks.Tasks } fails { wire.Error } {
+    let refill = 0.0
+    let next = match packets { .Piece { selection } => selection, .Direct { .. } => request.select }
+    loop {
+        if commands.is_closed() || commands.len() > 0 { return }
+        let (step,network) = state.with(|mut x| {
+            while free_yuv.try_recv() is .Ok(buf) { x.playback.recycle_samples(move buf) }
+            let step: Result<player.Step,player.Error> = if x.error is .Some(e) { .Err(e) } else { try advance_resident(mut x.playback,x.input) }
+            (move step,x.input.network)
+        })
+        let event = match move step {
+            .Ok(s) => move s
+            .Err(e) => {
+                if device.mode == .Software || e != .Video { fail playback_error(e) }
+                software_resume(state,mut device,next,output,request.generation,"${video_backend()} picture missing")?
+                continue
+            }
+        }
+        let (offset,size) = match move event {
+            .Index { offset, size } => (offset,size)
+            .Read { sample } => (sample.offset,sample.size.to_u64())
+            .Present { chunk } => {
+                if chunk.frame.hardware() {
+                    let target = sizes.with(|mut size| size)
+                    if request.generation < target.generation { return }
+                    if !read_picture(mut device,mut chunk.frame,take_rgb(free_rgb),target) {
+                        software_resume(state,mut device,next,output,request.generation,"${video_backend()} transfer failed")?
+                        continue
+                    }
+                }
+                if chunk.end >= refill && packets is .Direct { requests, .. } {
+                    let _ = requests.try_send(.Ahead)
+                    refill = chunk.end+0.5
+                }
+                next.seconds = chunk.end
+                next.step = 0
+                if !send_chunk(request,move chunk,network,output) { return }
+                continue
+            }
+            .End => {
+                if packets is .Direct { .. } {
+                    let _ = output.send(Decoded { generation: request.generation, event: .End })
+                }
+                return
+            }
+        }
+        let bytes = state.with(|mut x| copy_resident(x.input,offset,size))
+        let packet = match move bytes {
+            .Some(data) => move data
+            .None => {
+                let .Direct { requests, replies } = packets else { fail wire.bad("Truncated adaptive piece.") }
+                if requests.send(.Demand { offset, size }) is .Err(_) { return }
+                let result = replies.recv() ?? { return }
+                // Demand can interrupt read-ahead. A paused queue may fill before the next half-second tick.
+                refill = 0.0
+                match move result { .Ok(b) => move b, .Err(e) => fail e }
+            }
+        }
+        let supplied = state.with(|mut x| try x.playback.supply_hardware(move packet,device.mode,video_input()))
+        match move supplied {
+            .Ok(jobs) => {
+                for job in jobs {
+                    if !submit_picture(mut device,job) {
+                        let reason = if device.handle == 0 { "${video_backend()} unavailable" } else { "${video_backend()} rejected frame" }
+                        software_resume(state,mut device,next,output,request.generation,reason)?
+                        break
+                    }
+                }
+            }
+            .Err(e) => {
+                if device.mode == .Software { fail playback_error(e) }
+                software_resume(state,mut device,next,output,request.generation,"${video_backend()} unsupported stream")?
+            }
+        }
+    }
+}
+
+test "read ahead retains every page of a split packet and stops at the byte limit" {
+    let used = PageUse {}
+    let limit = used.keep.len()
+    let input = MediaInput { transfer: 0, url: "", pin: "", size: (limit+1)*BLOCK }
+    for i in 0u64..limit {
+        assert reserve_page(mut input,used,i*BLOCK,1) == 1
+        input.pages.push(Page { offset: i*BLOCK, bytes: [0] })
+        assert missing_page(input,i*BLOCK,1,mut used) is .None
+    }
+    assert reserve_page(mut input,used,limit*BLOCK,1) == 0
+    assert missing_page(input,limit*BLOCK-1,2,mut used) == .Some(limit*BLOCK)
+    assert missing_page(input,std.u64.MAX,1,mut used) == .Some(input.size)
+    used = PageUse {}
+    input.pages.swap(1,limit-1)
+    assert missing_page(input,BLOCK-1,2,mut used) is .None
+    assert reserve_page(mut input,used,limit*BLOCK,4) == 4
+    assert input.pages.len() == INPUT_BLOCKS-4 && resident(input,BLOCK-1,2) && !resident(input,2*BLOCK,1)
+}
+
+test "a seek inside a multi-block range reuses every resident byte" {
+    let input = MediaInput { transfer: 0, url: "", pin: "", size: 3*BLOCK+3 }
+    input.pages.push(Page { offset: BLOCK, bytes: Vec.filled(2*BLOCK,7u8) })
+    input.pages.push(Page { offset: 3*BLOCK, bytes: [8,9,10] })
+    let marks = PageUse {}
+    assert missing_page(input,2*BLOCK,BLOCK+3,mut marks) is .None
+    assert missing_page(input,BLOCK+1,2*BLOCK,mut marks) is .None && marks.blocks == 3
+    assert resident(input,2*BLOCK,BLOCK+3)
+    assert copy_resident(input,3*BLOCK-1,4) == .Some([7u8,8,9,10])
+    assert !resident(input,BLOCK-1,2)
+
+    let back = MediaInput { transfer: 0, url: "media", pin: "", size: (INPUT_BLOCKS+2)*BLOCK }
+    for i in 2u64..INPUT_BLOCKS+2 {
+        back.pages.push(Page { offset: i*BLOCK, bytes: [1] })
+    }
+    let used = PageUse {}
+    assert missing_page(back,BLOCK,1,mut used) == .Some(BLOCK)
+    assert reserve_page(mut back,used,BLOCK,1) == 1
+    assert resident(back,2*BLOCK,1) && !resident(back,(INPUT_BLOCKS+1)*BLOCK,1)
+}
+
+test "read ahead groups ranges on a fast network without fetching past cached data" {
+    let input = MediaInput { transfer: 0, url: "", pin: "", size: 120*BLOCK, network: 8000000 }
+    assert ahead_blocks(input,4*BLOCK,80.0) == 1
+    input.network = 500000000
+    assert ahead_blocks(input,4*BLOCK,80.0) == 6
+    input.pages.push(Page { offset: 7*BLOCK, bytes: [1] })
+    assert ahead_blocks(input,4*BLOCK,80.0) == 3
+    assert ahead_blocks(input,8*BLOCK,80.0) == 6
+}

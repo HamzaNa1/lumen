@@ -24,7 +24,7 @@ priv fn status() needs { std.sys.Fs,std.sys.Stdio,std.sys.Process } fails { wire
         let result = if prop(update,"Result") == "success" { "succeeded" } else { "failed, see sudo lumenctl logs --update" }
         host.output("Last check:   $result ($timestamp)")
     }
-    host.output("FFmpeg:       ${encoders()}")
+    host.output("Media engine: built-in")
 }
 
 priv fn backup(args:Vec<str>) needs { std.sys.Fs,std.sys.Process } fails { wire.Error } {

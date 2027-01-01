@@ -1,41 +1,67 @@
 namespace server
 
-test "ffprobe reads the shipped fixture and enforces the output cap" {
-    provide { net.Http,std.sys.Host } {
-        let path = "tests/fixtures/playback.mp4"
-        let probe = ffprobe("ffprobe",path,15000,1048576,Shutdown {})?
-        assert probe.duration > 0 && !probe.streams.is_empty()
-        assert (try ffprobe("ffprobe",path,15000,128,Shutdown {})).is_err()
-    }
-}
-
-test "attached pictures, duplicate chapters and bad intervals stay out of playback" {
-    let media = parse_probe(r#"{"format":{"duration":"83.685"},"streams":[{"index":0,"codec_type":"video","disposition":{"attached_pic":1}},{"index":1,"codec_type":"audio","sample_rate":"44100"}],"chapters":[{"start_time":"1","end_time":"2"},{"start_time":"1","end_time":"3"},{"start_time":"5","end_time":"4"}]}"#)?
-    assert media.duration == 83685 && media.streams.len() == 1
-    assert media.streams[0].selected && media.streams[0].rate == "44100"
-    assert media.chapters.len() == 1 && media.chapters[0].start == 1000
+priv fn verify_segment(bytes: [u8]) needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.argv_command(["ffmpeg","-v","error","-xerror","-i","pipe:0","-f","null","-"])
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    cmd.timeout_ns = 15000000000
+    let child = std.sys.spawn_stdin(cmd)?
+    child.write_all(bytes) catch { e => { child.abort(); fail e } }
+    assert std.sys.PipeChild.close_exit(move child)? == .Code(0)
 }
 
 test "the browser decodes the final audio and video segments when the sound lasts ten milliseconds longer" {
-    provide { net.Http,std.sys.Host } {
-        let media = Media {session:"",user:"",device:"",track:"",source:"",library:"",size:0,modified:0,
-            path:"tests/fixtures/playback.mp4",mime:"video/mp4"}
-        let probe = ffprobe("ffprobe",media.path,15000,1048576,Shutdown {})?
+    provide { std.tasks.PoolTasks,std.sys.Host } {
+        let path = "tests/fixtures/playback.mp4"
+        let probe = probe_source(path,|| false)?
         let index = wire.piece_count(probe.duration)-1
         let duration = wire.piece_duration(probe.duration,index)
+        let start = (index*wire.PIECE_MS).to_u64()
+        let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let size = std.sys.Fs.stat_fd(fd)?.len
         assert index == 5 && duration == 10
         for audio in [false,true] {
-            let level = if audio { wire.Quality {height:0,kbps:192} } else { wire.Quality {height:360,kbps:800} }
-            let args = segment_arguments(media,wire.Transcoding {},"",level,0,index,probe.duration)
-            let joined = std.text.join(args," ")
-            assert joined.contains(if audio { "-to 20.010" } else { "-to 20.250" })
-            assert joined.contains("-frames:v 1") == !audio
-            let data = capture("ffmpeg",move args,15000,262144,"",Shutdown {})?
+            let data = if audio {
+                encode.audio_segment(size,0,start,duration.to_u64(),|at,n| { media_range(fd,at,n) },|| false)?
+            } else {
+                let piece = encode.VideoSegment.open(size,start,probe.duration.to_u64(),360,800000,0,
+                    |at,n| { media_range(fd,at,n) },|| false)?
+                let mux = encode.Transport.video()
+                assert !piece.write(mut mux,|at,n| { media_range(fd,at,n) },|| false)?
+                encode.Transport.finish(move mux)?
+            }
             let spec = stream.Segment {index,duration,audio,width:640,height:360}
             let fragment = stream.fragment(data.view_of(),spec)?
-            let decoder: Vec<str> = ["-v","error","-xerror","-i","pipe:0","-f","null","-"]
-            let _ = capture("ffmpeg",move decoder,15000,65536,fragment.view_of(),Shutdown {})?
+            let movie = player.index(fragment.view_of())?
+            assert movie.tracks.len() == 1 && movie.tracks[0].samples.len() == 1
+            verify_segment(data.view_of())?
+            verify_segment(fragment.view_of())?
             assert (try stream.fragment(data.view_range(0,data.len()-1),spec)).is_err()
+        }
+    }
+}
+
+test "MXF and RealMedia probes skip payloads after reading the stream headers" {
+    provide { db.Native, std.sys.Host } {
+        let home = std.path.join(std.sys.temp_dir(),"lumen-${db.uuid()?}")
+        std.sys.Fs.make_dir_all(home)?
+        defer { std.sys.Fs.remove_tree(home) ?? () }
+        for ext in ["mxf","rm"] {
+            let video = if ext == "mxf" { "mpeg2video" } else { "rv20" }
+            let audio = if ext == "mxf" { "pcm_s24le" } else { "ac3" }
+            let path = "$home/media.$ext"
+            let cmd = std.sys.argv_command(["ffmpeg","-v","error","-nostdin","-f","lavfi","-i","testsrc2=s=352x288:r=25",
+                "-f","lavfi","-i","sine=sample_rate=48000","-t","2","-c:v",video.clone(),"-c:a",audio.clone(),"-ac","2",path.clone()])
+            cmd.timeout_ns = 15000000000
+            assert std.sys.Process.run_status(cmd)?.status == .Code(0)
+            let info = probe_source(path,|| false,98304)?
+            assert info.read < std.sys.Fs.stat(path)?.len
+            assert info.duration >= 2000 && info.duration < 2040
+            assert info.streams.len() == 2 && info.streams[0].codec == video && info.streams[1].codec == audio
+            assert info.streams[0].width == 352 && info.streams[0].height == 288
+            assert info.streams[1].channels == 2 && info.streams[1].rate == 48000
+            assert (try probe_source(path,|| false,16)).is_err()
         }
     }
 }

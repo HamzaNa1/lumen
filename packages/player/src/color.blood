@@ -15,7 +15,7 @@ priv struct ColorOutput {
     container: VideoSignal = VideoSignal {}
     signal: VideoSignal = VideoSignal {}
     input_limit: i32 = 1020
-    channel: Vec<[i32;4]> = []
+    extra_bits: i64 = 0
     channel_r: Vec<simd<i32,4>> = []
     channel_g: Vec<simd<i32,4>> = []
     channel_b: Vec<simd<i32,4>> = []
@@ -95,10 +95,16 @@ priv fn source_light(x: f64, transfer: i64) -> f64 {
     }
 }
 
-priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
-    if s == out.signal { return }
+priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal, depth: i64 = 8) {
+    let hdr = s.transfer == 16 || s.transfer == 18
+    // Keep two fractional bits through the HDR transfer curve. Full range uses all source codes.
+    let extra = if hdr && depth > 8 { 2i64 } else { 0i64 }
+    let peak = if extra != 0 && s.range == 2 { 4096i64-(1i64<<(12-std.num.min(12i64,depth))) } else { 1020i64<<extra }
+    let limit = if hdr { peak.to_i32() } else { 2040i32 }
+    if s == out.signal && limit == out.input_limit { return }
     out.signal = s
-    out.channel.clear()
+    out.extra_bits = extra
+    out.input_limit = limit
     out.channel_r.clear()
     out.channel_g.clear()
     out.channel_b.clear()
@@ -106,9 +112,8 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
         s.transfer != 13 && s.transfer != 16 && s.transfer != 18 { return }
     let matrix = gamut_matrix(s.primaries)
     // Superwhite SDR components can contribute to in-gamut colors after conversion.
-    out.input_limit = if s.transfer == 16 || s.transfer == 18 { 1020i32 } else { 2040i32 }
     for i in 0u64..out.input_limit.to_u64()+1 {
-        let v = source_light(i.to_f64()/1020.0,s.transfer)
+        let v = source_light(i.to_f64()/peak.to_f64(),s.transfer)
         for j in 0u64..3 {
             let channel = [0i32;4]
             for k in 0u64..3 { channel[k] = (matrix[k*3+j]*v*4194304.0).round().to_i32() }
@@ -116,7 +121,6 @@ priv fn prepare_colors(mut out: ColorOutput, s: VideoSignal) {
             if j == 0 { out.channel_r.push(vec) }
             else if j == 1 { out.channel_g.push(vec) }
             else { out.channel_b.push(vec) }
-            out.channel.push(channel)
         }
     }
     // More points near black, where a single code value spans much less linear light.
@@ -151,10 +155,19 @@ priv fn color_index(value: i64, depth: i64, limit: i32) -> u64 {
 }
 
 @inline(always)
+priv fn hdr_word(colors: ColorOutput, r: u64, g: u64, b: u64) -> u32 {
+    if colors.extra_bits == 0 { return (r|(g<<10)|(b<<20)).to_u32() }
+    let rr = std.num.min(1023u64,(r+2)>>2)
+    let gg = std.num.min(1023u64,(g+2)>>2)
+    let bb = std.num.min(1023u64,(b+2)>>2)
+    (rr|(gg<<10)|(bb<<20)).to_u32()
+}
+
+@inline(always)
 priv fn managed_yuv(colors: ColorOutput, y: i64, r: i64, g: i64, b: i64, depth: i64, mut hdr: Vec<u8>, dst: u64) -> u64 {
-    let rr = color_index(y+r,depth,colors.input_limit)
-    let gg = color_index(y+g,depth,colors.input_limit)
-    let bb = color_index(y+b,depth,colors.input_limit)
-    if !hdr.is_empty() { std.bytes.store_u32_le(mut hdr.items,dst,(rr|(gg<<10)|(bb<<20)).to_u32()) }
+    let rr = color_index(y+r,depth-colors.extra_bits,colors.input_limit)
+    let gg = color_index(y+g,depth-colors.extra_bits,colors.input_limit)
+    let bb = color_index(y+b,depth-colors.extra_bits,colors.input_limit)
+    if !hdr.is_empty() { std.bytes.store_u32_le(mut hdr.items,dst,hdr_word(colors,rr,gg,bb)) }
     gamut_pixel(colors,rr,gg,bb)
 }

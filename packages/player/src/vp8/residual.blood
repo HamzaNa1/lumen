@@ -1,6 +1,6 @@
 namespace player
 
-priv const VP8_CAT_PROB: [u8;26] = [
+pub const VP8_CAT_PROB: [u8;26] = [
     159,165,145,173,148,140,176,155,140,135,180,157,141,134,130,254,254,243,230,196,177,153,140,133,130,129
 ]
 
@@ -21,7 +21,7 @@ priv fn vp_magnitude(mut r: BoolReader, probs: [u8], base: u64) -> i32 fails { E
     value+3+(1i32<<category.to_i32())
 }
 
-priv const VP8_BAND: [u64;16] = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
+pub const VP8_BAND: [u64;16] = [0,1,2,3,6,4,5,6,6,6,6,6,6,6,6,7]
 
 @inline(always)
 @overflow(wrap)
@@ -49,7 +49,7 @@ priv fn vp_coeffs(mut r: BoolReader, probs: [u8], kind: u64, context: u64, dc: i
 
 @inline
 @overflow(wrap)
-priv fn vp_walsh(mut v: [i32]) {
+pub fn vp_walsh(mut v: [i32]) {
     for i in 0u64..4 {
         let a = v[i]; let b = v[i+4]; let c = v[i+8]; let d = v[i+12]
         v[i] = a+b+c+d
@@ -69,7 +69,7 @@ priv fn vp_walsh(mut v: [i32]) {
 
 @inline
 @overflow(wrap)
-priv fn vp_idct4_into(v: [i32], mut out: [i16], dst: u64) {
+pub fn vp_idct4_into(v: [i32], mut out: [i16], dst: u64) {
     let t = [0i32;16]
     for i in 0u64..4 {
         let a = v[i]; let b = v[i+4]; let c = v[i+8]; let d = v[i+12]

@@ -63,7 +63,7 @@ priv fn browser_case(mut d:pw.Driver, mut lab:Lab, name:str) needs { db.Native,s
     if name == "many-libraries" { many_libraries(mut d,lab)?; return }
     if name == "library" { browser_library(mut d,lab)?; return }
     if name == "search" { browser_search(mut d,lab)?; return }
-    if name == "health" { browser_health(mut d,lab)?; return }
+    if name == "health" { browser_health(mut d,mut lab)?; return }
     if name == "availability" { browser_availability(mut d,lab)?; return }
     if name == "preferences" || name == "transcoding" { browser_settings(mut d,lab,name)?; return }
     if name == "report" { browser_report(mut d,lab)?; return }

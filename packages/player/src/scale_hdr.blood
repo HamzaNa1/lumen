@@ -9,7 +9,10 @@ priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
     let w = frame.width
     let h = frame.height
     let colors = ColorOutput {}
-    prepare_colors(mut colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
+    prepare_colors(mut colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer,
+        range: if frame.full_range { 2i64 } else { 1i64 } },frame.depth)
+    let value_shift = std.simd.i32x4.splat(12-colors.extra_bits.to_i32())
+    let value_bias = std.simd.i32x4.splat(2048i32>>colors.extra_bits.to_i32())
     let bright = Vec.filled(12289,0i32)
     for i in 64u64..bright.len() { bright[i] = (255.0*(i.to_f64()/64.0).pow(1.0/2.4)).round().to_i32() }
     let pixels = Vec.filled(w*h*scale*scale*4,0u8)
@@ -26,9 +29,9 @@ priv fn enlarge_hdr(frame: Frame, scale: u64) -> Vec<u8> {
             coeff[j] = std.simd.i32x4.splat(weights[phase][j].to_i32())
         }
         for x in 0u64..w {
-            let code = bias
+            let code = value_bias
             for j in 0u64..7 { code += hdr_input(std.bytes.load_u32_le(frame.hdr_codes,4*(lines[j]+x)))*coeff[j] }
-            let v = std.simd.i32x4.to_array(std.simd.i32x4.clamp(code>>shift,0,1020))
+            let v = std.simd.i32x4.to_array(std.simd.i32x4.clamp(code>>value_shift,0,colors.input_limit))
             let light = std.simd.i32x4.to_array(gamut_light(colors,v[0].to_u64(),v[1].to_u64(),v[2].to_u64()))
             for j in 0u64..3 {
                 let value = std.num.max(0i32,light[j]).to_u64()

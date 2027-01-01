@@ -164,6 +164,41 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let pendingVol = null
   let pendingVolUntil = 0
 
+  let screenLock = null
+  let requestingScreen = false
+  let screenWanted = false
+
+  async function keepScreenOn(playing) {
+    screenWanted = playing && !document.hidden
+    if (!screenWanted) {
+      const held = screenLock
+      screenLock = null
+      if (held) held.release().catch(() => {})
+      return
+    }
+    if (!navigator.wakeLock || requestingScreen || (screenLock && !screenLock.released)) return
+    requestingScreen = true
+    try {
+      const lock = await navigator.wakeLock.request('screen')
+      // Permission may arrive after pause, navigation or a switch to another tab.
+      if (screenWanted) screenLock = lock
+      else lock.release().catch(() => {})
+    } catch {
+      // The browser can decline a request under battery or permission constraints.
+    } finally {
+      requestingScreen = false
+    }
+  }
+
+  function syncScreen() {
+    const v = videoEl
+    keepScreenOn(!!current && !!v && !v.paused && !v.ended && !v.error)
+  }
+
+  document.addEventListener('visibilitychange', syncScreen)
+  window.addEventListener('pagehide', () => keepScreenOn(false))
+  window.addEventListener('pageshow', syncScreen)
+
   // MSE Adaptive state
   let adaptiveState = null
 
@@ -173,6 +208,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   }
 
   function teardownVideo() {
+    keepScreenOn(false)
     clearTimers()
     cleanupAdaptive()
     clearSubtitleTracks(videoEl)
@@ -331,7 +367,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     if (waitingAt !== null) {
       // WebKit can advance after a seek without ever leaving HAVE_CURRENT_DATA.
       if (event?.type === 'seeking') waitingAt = rawPos
-      if (event?.type === 'timeupdate' && !videoEl.seeking && rawPos > waitingAt) waitingAt = null
+      if (!videoEl.seeking && rawPos > waitingAt) waitingAt = null
       if (event?.type === 'seeked' && !videoEl.seeking && videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
         const complete = rawDur > 0 && bufferedRanges.some(r => r.start <= position && r.end >= offset + rawDur - 0.5)
         if (complete || videoEl.readyState >= videoEl.HAVE_FUTURE_DATA) waitingAt = null
@@ -346,6 +382,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         bufferedRanges,
         buffering: waitingAt !== null || (!firstFrameReady && videoEl.readyState < videoEl.HAVE_FUTURE_DATA && !videoEl.paused),
         paused: videoEl.paused,
+        seeking: videoEl.seeking,
       }),
     })
   }
@@ -660,19 +697,23 @@ export function createWebMediaController(videoHost, deliverEvent) {
         const loading = st.currentRendition || st.renditions[0]
         let best = st.renditions[0]
         for (const r of st.renditions) {
-          const headroom = r.height > loading.height ? 0.7 : 0.9
+          const upgrade = r.height > loading.height
+          // A fast transfer says nothing about encode time. Resume an unbuffered seek before upgrading.
+          if (upgrade && !st.lastVideoRenditionId) break
+          const headroom = upgrade ? 0.7 : 0.9
           if (r.bandwidth <= st.throughputBps * headroom) best = r
         }
         return best
       }
 
       const fetchAndAppendVideo = async (segIdx, rend) => {
-        const resp = await fetch(`${baseAdaptive}/${rend.id}/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
-        if (!resp.ok || st.stopped) throw new Error(`Segment HTTP ${resp.status}`)
+        const { signal } = st.abort
+        const resp = await fetch(`${baseAdaptive}/${rend.id}/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal })
+        if (!resp.ok || signal.aborted) throw new Error(`Segment HTTP ${resp.status}`)
         // The server can spend seconds encoding before the first byte. Only measure the transfer.
         const t0 = performance.now()
         const buf = await resp.arrayBuffer()
-        if (st.stopped) return
+        if (signal.aborted) return
         if (buf.byteLength >= 16000) {
           const sample = buf.byteLength * 8000 / Math.max(1, performance.now() - t0)
           const blend = (previous, halfLife) => {
@@ -692,8 +733,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
           audio: false,
           initialize: needInit,
         })
-        if (st.stopped) return
+        if (signal.aborted) return
         await appendBuf(st.vSb, frag)
+        if (signal.aborted) return
         st.lastVideoRenditionId = rend.id
         st.videoSegQuality.set(segIdx, rend.height)
         st.currentRendition = rend
@@ -703,10 +745,11 @@ export function createWebMediaController(videoHost, deliverEvent) {
 
       const fetchAndAppendAudio = async (segIdx) => {
         if (!st.aSb) return
-        const resp = await fetch(`${baseAdaptive}/audio/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal: st.abort.signal })
-        if (!resp.ok || st.stopped) throw new Error(`Audio segment HTTP ${resp.status}`)
+        const { signal } = st.abort
+        const resp = await fetch(`${baseAdaptive}/audio/${segIdx}.ts${qStr}`, { credentials: 'same-origin', signal })
+        if (!resp.ok || signal.aborted) throw new Error(`Audio segment HTTP ${resp.status}`)
         const buf = await resp.arrayBuffer()
-        if (st.stopped) return
+        if (signal.aborted) return
         const frag = await transmux(buf, {
           index: segIdx,
           duration: 4000,
@@ -715,9 +758,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
           audio: true,
           initialize: !st.audioInitialized,
         })
-        if (st.stopped) return
+        if (signal.aborted) return
         await appendBuf(st.aSb, frag)
-        st.audioInitialized = true
+        if (!signal.aborted) st.audioInitialized = true
       }
 
       // Honor seeks made while the playlist and worker were loading. Prime video before audio.
@@ -732,17 +775,16 @@ export function createWebMediaController(videoHost, deliverEvent) {
         st.nextAudioSeg++
       }
       if (st.stopped) return
-      let seekEpoch = 0
       const pump = async () => {
         if (st.stopped || st.pumping) return
         st.pumping = true
-        const epoch = seekEpoch
+        const { signal } = st.abort
         try {
           // Finish the buffered video's audio before spending a request on a quality upgrade.
           if (st.hasAudio && st.nextAudioSeg < st.nextVideoSeg) {
             const idx = st.nextAudioSeg
             await fetchAndAppendAudio(idx)
-            if (epoch === seekEpoch) st.nextAudioSeg = idx + 1
+            if (!signal.aborted) st.nextAudioSeg = idx + 1
             return
           }
           const curTime = v.currentTime || 0
@@ -759,7 +801,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
           if (st.nextVideoSeg < wantAhead) {
             const idx = st.nextVideoSeg
             await fetchAndAppendVideo(idx, targetRend)
-            if (epoch === seekEpoch) st.nextVideoSeg = idx + 1
+            if (!signal.aborted) st.nextVideoSeg = idx + 1
           } else if (st.nextVideoSeg >= st.totalSegs && (!st.hasAudio || st.nextAudioSeg >= st.totalSegs)) {
             if (ms.readyState === 'open') { try { ms.endOfStream() } catch {} }
           }
@@ -767,7 +809,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
           // Aborted or transient error
         } finally {
           st.pumping = false
-          if (!st.stopped && epoch !== seekEpoch) pump()
+          if (!st.stopped && signal.aborted) pump()
         }
       }
 
@@ -779,7 +821,8 @@ export function createWebMediaController(videoHost, deliverEvent) {
         }
         try { v.currentTime = sec } catch {}
         if (!alreadyBuffered) {
-          seekEpoch++
+          st.abort.abort()
+          st.abort = new AbortController()
           st.nextVideoSeg = seg
           st.nextAudioSeg = seg
           st.lastVideoRenditionId = ''
@@ -828,6 +871,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const v = document.createElement('video')
     v.playsInline = true
     v.preload = 'auto'
+    for (const name of ['play', 'pause', 'ended', 'emptied', 'error']) {
+      v.addEventListener(name, () => { if (v === videoEl) syncScreen() })
+    }
     v.setAttribute('referrerpolicy', 'no-referrer')
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
@@ -920,6 +966,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
 
       if (method === 'start') {
+        keepScreenOn(false)
         clearTimers()
         cleanupAdaptive()
         const p = JSON.parse(body || '{}')
@@ -932,6 +979,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         activeSubtitleId = p.initialSubtitleId || ''
         prevSubtitleId = activeSubtitleId
         const v = videoEl || createVideoElement()
+        if (v.playbackRate !== 1) v.playbackRate = 1
         pendingVol = null
         if (typeof p.muted === 'boolean' || typeof p.volume === 'number') setVolume(v, p)
 
@@ -979,7 +1027,19 @@ export function createWebMediaController(videoHost, deliverEvent) {
 
       if (!videoEl) return
 
-      if (method === 'pause') {
+      if (method === 'speed') {
+        const { session, speed } = JSON.parse(body)
+        if (!session || session !== current?.sessionId || !Number.isFinite(speed) || speed < 0.99 || speed > 1.01) return
+        const v = videoEl
+        const playback = current
+        playback.watchSpeed = speed
+        // Let this UI frame finish before the browser refills its audio queue.
+        queueMicrotask(() => {
+          if (v !== videoEl || playback !== current || playback.watchSpeed !== speed || v.playbackRate === speed) return
+          if (!v.preservesPitch) v.preservesPitch = true
+          v.playbackRate = speed
+        })
+      } else if (method === 'pause') {
         if (resume) {
           resume.paused = body === 'true'
           return

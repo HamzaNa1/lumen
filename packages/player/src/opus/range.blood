@@ -36,15 +36,17 @@ priv fn o_normalize(mut r: OpusRange) {
 @inline
 priv fn o_tell(r: OpusRange) -> i64 { r.bits-ilog(r.span.to_u64()).to_i64() }
 
-priv fn o_fraction(r: OpusRange) -> i64 {
-    let lg = ilog(r.span.to_u64()).to_i64()
-    let x = r.span>>(lg-16)
+priv fn o_fraction(r: OpusRange) -> i64 { opus_fraction(r.span,r.bits) }
+
+pub fn opus_fraction(span: i64, bits: i64) -> i64 {
+    let lg = ilog(span.to_u64()).to_i64()
+    let x = span>>(lg-16)
     for _ in 0u64..3 {
         x = (x*x)>>15
         lg = 2*lg+(x>>16)
         x >>= x>>16
     }
-    8*r.bits-lg
+    8*bits-lg
 }
 
 @inline

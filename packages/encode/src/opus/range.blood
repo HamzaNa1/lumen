@@ -1,0 +1,99 @@
+namespace encode
+
+// RFC 6716 section 5.1. The range-coded prefix and the low-bit-first suffix share the last byte.
+priv struct OpusWriter {
+    low: i64 = 0
+    span: i64 = 2147483648
+    bits: i64 = 33
+    front: Vec<u8> = []
+    tail: Vec<u8> = []
+    occupied: u64 = 0
+}
+
+@inline(always)
+priv fn opus_tell(r: OpusWriter) -> i64 { r.bits-(64-r.span.to_u64().leading_zeros()).to_i64() }
+
+@inline
+priv fn opus_used(r: OpusWriter) -> i64 { player.opus_fraction(r.span,r.bits) }
+
+priv fn opus_byte(mut r: OpusWriter, value: i64) {
+    if value >= 256 {
+        let i = r.front.len()
+        while i > 0 {
+            i -= 1
+            if r.front[i] < 255 { r.front[i] += 1; break }
+            r.front[i] = 0
+        }
+    }
+    r.front.push((value&255).to_u8())
+}
+
+@inline
+priv fn opus_code(mut r: OpusWriter, lo: i64, hi: i64, total: i64) {
+    let unit = r.span/total
+    if lo > 0 {
+        r.low += r.span-unit*(total-lo)
+        r.span = unit*(hi-lo)
+    } else { r.span -= unit*(total-hi) }
+    while r.span <= 8388608 {
+        opus_byte(mut r,r.low>>23)
+        r.low = (r.low<<8)&0x7fffffff
+        r.span <<= 8
+        r.bits += 8
+    }
+}
+
+@inline(always)
+priv fn opus_bit(mut r: OpusWriter, value: bool, log: i64) {
+    let total = 1i64<<log
+    if value { opus_code(mut r,total-1,total,total) }
+    else { opus_code(mut r,0,total-1,total) }
+}
+
+priv fn opus_raw(mut r: OpusWriter, value: i64, bits: i64) {
+    let left = bits.to_u64()
+    let x = value
+    while left > 0 {
+        let used = r.occupied%8
+        let n = std.num.min(8-used,left)
+        if used == 0 { r.tail.push(0) }
+        let byte = r.tail.len()-1
+        r.tail[byte] |= ((x&((1i64<<n.to_i64())-1))<<used.to_i64()).to_u8()
+        r.occupied += n
+        left -= n
+        x >>= n.to_i64()
+    }
+    r.bits += bits
+}
+
+priv fn opus_integer(mut r: OpusWriter, value: i64, count: i64) {
+    if count <= 1 { return }
+    let shift = std.num.max(0i64,(64-(count-1).to_u64().leading_zeros()).to_i64()-8)
+    let top = ((count-1)>>shift)+1
+    let symbol = value>>shift
+    opus_code(mut r,symbol,symbol+1,top)
+    opus_raw(mut r,value,shift)
+}
+
+priv fn opus_finish(mut r: OpusWriter, size: u64) -> std.bytes.Bytes fails { player.Error } {
+    let n = 32-(64-r.span.to_u64().leading_zeros()).to_i64()
+    let width = 1i64<<(31-n)
+    let end = (r.low+width-1)&(-width)
+    if end+width > r.low+r.span {
+        n += 1
+        width >>= 1
+        end = (r.low+width-1)&(-width)
+    }
+    if r.front.len()*8+n.to_u64()+r.occupied > size*8 { fail .Limit }
+    while n > 0 {
+        opus_byte(mut r,end>>23)
+        end = (end<<8)&0x7fffffff
+        n -= 8
+    }
+    r.front.resize_u8(size,0)
+    for i in 0u64..r.tail.len() { r.front[size-i-1] |= r.tail[i] }
+    let out = std.bytes.Bytes.with_capacity(size+1)
+    out.push_byte(0xfc)
+    out.push_bytes(r.front)
+    move out
+}

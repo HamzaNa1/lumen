@@ -1,0 +1,86 @@
+namespace player
+
+@derive(Copy)
+pub struct YuvPlane {
+    offset: u64
+    stride: u64
+    width: u64
+    height: u64
+}
+
+@derive(Copy)
+pub struct Yuv {
+    bytes: [u8]
+    wide: [i16]
+    planes: [YuvPlane;3]
+    depth: i64
+    full: bool
+    matrix: i64
+    transfer: i64
+}
+
+priv fn yuv_from_slices(frame: Frame, bytes: [u8], wide: [i16]) -> Option<Yuv> from { bytes, wide } {
+    if wide.is_empty() && bytes.is_empty() { return .None }
+    let s = frame.source
+    let y = YuvPlane { offset:s.top*s.stride+s.left,stride:s.stride,width:frame.width,height:frame.height }
+    let (a,pitch,gap) = if s.sub_y == 0 { (s.u_offset,s.c_stride,s.v_offset-s.u_offset) }
+        else { chroma_layout(s.stride,s.rows,s.left,s.top,s.alternating) }
+    let u = YuvPlane { offset:a,stride:pitch,width:(y.width+1)/2,height:if s.sub_y == 0 { y.height } else { (y.height+1)/2 } }
+    let v = u
+    v.offset += gap
+    let planes = [y,u,v]
+    let length = if wide.is_empty() { bytes.len() } else { wide.len() }
+    for plane in planes {
+        if plane.height == 0 || plane.width == 0 || plane.offset+(plane.height-1)*plane.stride+plane.width > length { return .None }
+    }
+    let full = s.signal.range == 2
+    let matrix = s.signal.matrix
+    .Some(Yuv { planes,bytes,wide,depth:frame.depth,full,matrix,transfer:s.signal.transfer })
+}
+
+// The views borrow a deferred frame. Its reference storage can go back to the decoder
+// as soon as the destination has consumed all three planes.
+pub fn Frame.yuv(frame: Frame) -> Option<Yuv> {
+    yuv_from_slices(frame,frame.source.bytes.view_of(),frame.source.samples.view_of())
+}
+
+priv fn reference_samples(v: VideoDecoder, ref: u64) -> [i16] fails { Error } {
+    match v {
+        .H264 { decoder } => {
+            for pic in decoder.refs {
+                if pic.display_id == ref { return pic.yuv.view_of() }
+            }
+            fail .Video
+        }
+        .H265 { decoder } => {
+            for pic in decoder.dpb {
+                if pic.display_id == ref { return pic.yuv.view_of() }
+            }
+            fail .Video
+        }
+        .Vp9Video { decoder } => {
+            if ref > decoder.pictures.len() { fail .Video }
+            decoder.pictures[ref-1].pixels.view_of()
+        }
+        .Av1Video { decoder } => {
+            if ref > decoder.pictures.len() { fail .Video }
+            decoder.pictures[ref-1].pixels.view_of()
+        }
+        _ => fail .Video
+    }
+}
+
+pub fn Playback.yuv(p: Playback, frame: Frame) -> Option<Yuv> from { p, frame } fails { Error } {
+    let source = frame.source
+    let ref = source.reference
+    if ref == 0 { return frame.yuv() }
+    if source.pending_samples != 0 {
+        return yuv_from_slices(frame,source.bytes.view_of(),reference_samples(p.v,ref)?)
+    }
+    yuv_from_slices(frame,anchor_pixels(p.v,ref)?,source.samples.view_of())
+}
+
+pub fn Frame.take_video_buffer(mut frame: Frame) -> VideoBuffer {
+    let s = std.mem.replace(mut frame.source,PlanarSource {})
+    video_buffer(move s)
+}

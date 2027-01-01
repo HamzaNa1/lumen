@@ -479,7 +479,7 @@ pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
         }
         "nearby" => {
             a.set_field("server_address", id.clone())
-            submit_discover(mut a, id)
+            submit_discover(mut a, id, true)
             true
         }
         "activate-account" => {
@@ -535,13 +535,13 @@ pub fn handle_account_action(mut a: App, name: str, id: str) -> bool {
     }
 }
 
-pub fn submit_discover(mut a: App, origin: str) {
+pub fn submit_discover(mut a: App, origin: str, nearby: bool = false) {
     if a.waiting("account", "discover") { return }
     let trimmed = origin.trim()
     if trimmed.is_empty() { a.form_error = "Enter a server address."; return }
     a.form_error = ""
     a.server = trimmed.clone()
-    let _ = a.send_local("account", "discover", "POST", "/local/discover", "{\"origin\":${wire.quote(trimmed)}}")
+    let _ = a.send_local("account", "discover", "POST", "/local/discover", "{\"origin\":${wire.quote(trimmed)},\"nearby\":$nearby}")
 }
 
 @overflow(wrap)

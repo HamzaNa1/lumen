@@ -1,0 +1,135 @@
+namespace player
+
+priv fn mp4_language(media: [u8], mdhd: [u8]) -> str {
+    let extended = child(media,"elng") ?? media[..0]
+    if extended.len() > 4 { return label(extended[4..]) }
+    let at = if mdhd[0] == 1 { 32u64 } else { 20u64 }
+    if mdhd.len() < at+2 { return "" }
+    let code = std.bytes.load_u16_be(mdhd,at)
+    if code < 0x400 {
+        // QuickTime language IDs precede ISO-639 packing in ISO BMFF.
+        return match code {
+            0 => "eng",1 => "fra",2 => "deu",3 => "ita",4 => "nld",5 => "swe",6 => "spa",7 => "dan",
+            8 => "por",9 => "nor",10 => "heb",11 => "jpn",12 => "ara",13 => "fin",14 => "ell",
+            15 => "isl",16 => "mlt",17 => "tur",18 => "hrv",19 | 33 => "zho",20 => "urd",21 => "hin",
+            22 => "tha",23 => "kor",24 => "lit",25 => "pol",26 => "hun",27 => "est",28 => "lav",
+            29 => "sme",30 => "fao",31 => "fas",32 => "rus", _ => ""
+        }
+    }
+    if code&0x8000 != 0 { return "" }
+    let result = ""
+    for i in [10u16,5,0] {
+        let c = ((code>>i)&31).to_u8()
+        if c < 1 || c > 26 { return "" }
+        result.push_byte(c+96)
+    }
+    result
+}
+
+priv fn mp4_labels(mut t: Track, trak: [u8], media: [u8], handler: [u8], head: [u8]) fails { Error } {
+    t.metadata.language = mp4_language(media,head)
+    t.metadata.title = label(child(child(trak,"udta")?,"name")?)
+    if t.metadata.title.is_empty() && handler.len() > 24 {
+        let data = handler[24..]
+        let name = label(if data[0].to_u64() == data.len()-1 { data[1..] } else { data })
+        match name {
+            "VideoHandler" | "SoundHandler" | "SubtitleHandler" | "TextHandler" | "Core Media Video" | "Core Media Audio" => {}
+            _ => t.metadata.title = name.clone()
+        }
+    }
+}
+
+priv fn mp4_extensions(mut t: Track, boxes: [u8]) fails { Error } {
+    let bitrate = child(boxes,"btrt")?
+    if bitrate.len() >= 12 { t.metadata.bitrate = std.bytes.load_u32_be(bitrate,8).to_u64() }
+    if t.kind != .Video { return }
+    let f = child(boxes,"fiel")?
+    if !f.is_empty() { t.metadata.video.interlaced = f[0] == 2 }
+    for key in ["dvcC","dvvC","dvwC"] { dolby_config(mut t.metadata.video,child(boxes,key)?) }
+    let vpc = child(boxes,"vpcC")?
+    if t.codec == "vp09" && vpc.len() >= 10 {
+        t.metadata.video.profile = "Profile ${vpc[4]}"
+        t.metadata.video.level = vpc[5].to_i64()
+        t.metadata.video.bits = (vpc[6]>>4).to_i64()
+        t.metadata.video.transfer = vpc[8].to_i64()
+    }
+}
+
+priv fn sample_span(stbl: [u8], rate: u64, duration: f64) -> f64 fails { Error } {
+    let times = table(stbl,"stts",8)?
+    let ticks = 0.0
+    for i in 0u64..times.len()/8 {
+        ticks += std.bytes.load_u32_be(times,i*8).to_f64()*std.bytes.load_u32_be(times,i*8+4).to_f64()
+    }
+    if ticks > 0.0 { ticks/rate.to_f64() } else { duration }
+}
+
+// Read the summary tables without allocating a Sample for every audio and video packet.
+priv fn mp4_summary(mut t: Track, stbl: [u8], duration: f64, total: u64) fails { Error } {
+    let sizes = full(stbl,"stsz",12)?
+    let fixed = std.bytes.load_u32_be(sizes,4)
+    let count = std.bytes.load_u32_be(sizes,8).to_u64()
+    if count == 0 { return }
+    if fixed == 0 && sizes.len() != 12+count*4 { fail .Malformed }
+    t.metadata.attached = count == 1 && (t.codec == "jpeg" || t.codec == "png ")
+    if duration > 0.0 && duration <= 31536000.0 {
+        t.frame_duration = duration/count.to_f64()
+        let bytes = fixed.to_u64()*count
+        if fixed == 0 {
+            for i in 0u64..count { bytes += std.bytes.load_u32_be(sizes,12+4*i).to_u64() }
+        }
+        if bytes > total { fail .Truncated }
+        if bytes > 0 { t.metadata.bitrate = std.num.min(9007199254740991.0,bytes.to_f64()*8.0/duration).to_u64() }
+    }
+    if !t.needs_preview() { return }
+    let narrow = table(stbl,"stco",4)?
+    let wide = table(stbl,"co64",8)?
+    let offset = if !narrow.is_empty() { std.bytes.load_u32_be(narrow,0).to_u64() }
+        else if !wide.is_empty() { std.bytes.load_u64_be(wide,0) } else { fail .Malformed }
+    let size = if fixed > 0 { fixed } else { std.bytes.load_u32_be(sizes,12) }
+    if offset > total || size.to_u64() > total-offset { fail .Truncated }
+    t.samples.push(Sample { offset,size,pts:0.0,duration:t.frame_duration,key:true })
+}
+
+priv fn mp4_chapters(mut m: Movie, moov: [u8]) fails { Error } {
+    let pos = 0u64
+    while pos < moov.len() {
+        let box = atom(moov[pos..],moov.len()-pos)?
+        if box.kind == tag("trak") {
+            let refs = child(moov[pos+box.head..pos+box.size],"tref")?
+            let track = child(refs,"chap")?
+            if track.len() >= 4 { m.chapter_track = std.bytes.load_u32_be(track,0).to_u64(); break }
+        }
+        pos += box.size
+    }
+    let data = child(child(moov,"udta")?,"chpl")?
+    if data.is_empty() { return }
+    pos = if data[0] == 0 { 4u64 } else { 8u64 }
+    if data.len() <= pos { fail .Truncated }
+    let count = data[pos].to_u64()
+    pos += 1
+    for _ in 0u64..count {
+        if pos+9 > data.len() { fail .Truncated }
+        let ticks = std.bytes.load_u64_be(data,pos)
+        let n = data[pos+8].to_u64()
+        pos += 9
+        if n > data.len()-pos { fail .Truncated }
+        m.chapters.push(Chapter { start:(ticks/10000).to_i64(), title:label(data[pos..pos+n]) })
+        pos += n
+    }
+}
+// The movie duration can round a tick beyond the last presented sample.
+priv fn presentation_duration(edts: [u8], scale: u64, duration: f64) -> f64 fails { Error } {
+    let list = child(edts,"elst")?
+    if list.len() < 8 { return duration }
+    let count = std.bytes.load_u32_be(list,4).to_u64()
+    let width = if list[0] == 1 { 20u64 } else { 12u64 }
+    if count > 2 || count*width+8 > list.len() { fail .Malformed }
+    let sum = 0.0
+    for i in 0u64..count {
+        let at = i*width+8
+        let n = if width == 20 { std.bytes.load_u64_be(list,at) } else { std.bytes.load_u32_be(list,at).to_u64() }
+        sum += n.to_f64()
+    }
+    if sum == 0.0 { duration } else { sum/scale.to_f64() }
+}

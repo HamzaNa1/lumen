@@ -60,6 +60,7 @@ priv struct HCtb {
 }
 
 priv struct HPicture {
+    surface_slot: u64 = 0
     alternating: bool = false
     display_id: u64 = 0
     tags: Vec<u32> = []

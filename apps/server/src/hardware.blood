@@ -1,0 +1,326 @@
+namespace server
+
+@derive(Copy)
+@repr(C)
+priv struct DeviceConfig {
+    width: u32
+    height: u32
+    rate: u32
+    divisor: u32
+    bitrate: u32
+    gop: u32
+    main: u32
+    level: u32
+}
+
+priv shareable extern service VideoDevices {
+    fn warm(va: i32, device: std.ffi.CStr) = "lumen_video_warm"
+    fn open(config: DeviceConfig, va: i32, device: std.ffi.CStr) -> u64 = "lumen_video_open"
+    fn submit(handle: u64, frame: u32, src: [u8], sps: [u8], pps: [u8]) -> i32 = "lumen_video_submit"
+    fn receive(handle: u64, mut dst: [u8]) -> i32 = "lumen_video_receive"
+    fn close(handle: u64) = "lumen_video_close"
+}
+
+priv fn warm_device(backend: str, gpu: str) needs { VideoDevices } {
+    if backend != "vaapi" { return }
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(gpu)) is .Ok(name) {
+            VideoDevices.warm(1,name)
+        }
+    }
+}
+
+priv struct DeviceEncoder {
+    handle: u64
+    format: encode.Video
+    headers: encode.Headers
+    packet: Vec<u8>
+    position: u64 = 0
+}
+
+priv fn open_device(v: encode.Video, backend: str, gpu: str) -> DeviceEncoder needs { VideoDevices } fails { wire.Error } {
+    let unavailable = service_unavailable("The selected $backend encoder is unavailable")
+    if !v.valid() || (backend != "vaapi" && backend != "nvenc") { fail unavailable }
+    let params = DeviceConfig {
+        width:v.width.to_u32(), height:v.height.to_u32(), rate:v.rate.to_u32(), divisor:v.divisor.to_u32(),
+        bitrate:v.bitrate.to_u32(), gop:v.gop.to_u32(), main:if v.main {1} else {0}, level:v.level().to_u32()
+    }
+    let headers = encode.avc_headers(v,v.main) ?? { fail unavailable }
+    let handle = provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(gpu) ?? { fail unavailable }
+        VideoDevices.open(params,if backend == "vaapi" {1} else {0},name)
+    }
+    if handle == 0 { fail unavailable }
+    let cap = std.num.min(16777216u64,v.width*v.height+262144)
+    DeviceEncoder { handle,format:v,headers,packet:Vec.filled(cap,0u8) }
+}
+
+priv fn submit_device(mut device: Option<DeviceEncoder>, format: encode.Video, backend: str, gpu: str, pixels: [u8])
+    needs { VideoDevices } fails { wire.Error } {
+    if device is .None { device = .Some(open_device(format,backend,gpu)?) }
+    let .Some(e) = device else { fail service_unavailable("Hardware encoding failed") }
+    if e.position > 4294967295 { fail service_unavailable("Conversion exceeds limits") }
+    if VideoDevices.submit(e.handle,e.position.to_u32(),pixels,e.headers.sps.view_of(),e.headers.pps.view_of()) != 0 {
+        fail service_unavailable("Hardware encoding failed")
+    }
+}
+
+priv fn receive_device(mut device: Option<DeviceEncoder>) -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+    let .Some(e) = std.mem.replace(mut device,.None) else { fail service_unavailable("Hardware encoding failed") }
+    let handle = e.handle
+    errdefer VideoDevices.close(handle)
+    let size = e.packet.len()
+    let n = VideoDevices.receive(handle,mut e.packet.items.slice_mut(0,size))
+    if n <= 0 || n.to_u64() > size { fail service_unavailable("Hardware encoding failed") }
+    let key = e.position%e.format.gop == 0
+    e.position += 1
+    let packet = encode.device_picture(e.format,e.packet.view_of()[0..n.to_u64()],key) ?? {
+        fail service_unavailable("Invalid hardware encoder output")
+    }
+    device = .Some(move e)
+    packet
+}
+
+priv struct VaapiJob {
+    pixels: Vec<u8>
+    pts: u64
+    key: bool
+    repeated: bool
+}
+
+priv struct VaapiSegmentDone {
+    mux: encode.Transport = encode.Transport.video()
+    error: Option<wire.Error> = .None
+}
+
+priv fn submit_device_one(mut e: DeviceEncoder, pixels: [u8]) needs { VideoDevices } fails { wire.Error } {
+    if e.position > 4294967295 { fail service_unavailable("Conversion exceeds limits") }
+    if VideoDevices.submit(e.handle,e.position.to_u32(),pixels,e.headers.sps.view_of(),e.headers.pps.view_of()) != 0 {
+        fail service_unavailable("Hardware encoding failed")
+    }
+    e.position += 1
+}
+
+priv fn receive_device_one(mut e: DeviceEncoder, frame_pos: u64) -> std.bytes.Bytes needs { VideoDevices } fails { wire.Error } {
+    let size = e.packet.len()
+    let n = VideoDevices.receive(e.handle,mut e.packet.items.slice_mut(0,size))
+    if n <= 0 || n.to_u64() > size { fail service_unavailable("Hardware encoding failed") }
+    let key = frame_pos%e.format.gop == 0
+    encode.device_picture(e.format,e.packet.view_of()[0..n.to_u64()],key) ?? {
+        fail service_unavailable("Invalid hardware encoder output")
+    }
+}
+
+priv const VAAPI_DEPTH: u64 = 4
+
+@derive(Copy)
+priv struct VaapiInFlight {
+    pts: u64 = 0
+    key: bool = false
+    pos: u64 = 0
+}
+
+priv fn run_vaapi_segment(format: encode.Video, gpu: str, jobs: std.sync.Channel<VaapiJob>,
+    free: std.sync.Channel<Vec<u8>>, failed: std.sync.Atomic<u64>) -> VaapiSegmentDone needs { VideoDevices } {
+    let encoder = open_device(format,"vaapi",gpu) catch {
+        e => {
+            failed.store(1,.Release)
+            std.sync.Channel.close(jobs)
+            std.sync.Channel.close(free)
+            return VaapiSegmentDone { error:.Some(e) }
+        }
+    }
+    let handle = encoder.handle
+    defer VideoDevices.close(handle)
+    let mux = encode.Transport.video()
+    let prev: Vec<u8> = []
+    let ring = [VaapiInFlight {};4]
+    let head = 0u64
+    let count = 0u64
+    while (try jobs.recv()) is .Ok(job) {
+        if !job.repeated {
+            let old = std.mem.replace(mut prev,move job.pixels)
+            if !old.is_empty() { let _ = free.send(move old) }
+        }
+        let pos = encoder.position
+        submit_device_one(mut encoder,prev.view_of()) catch {
+            e => {
+                failed.store(1,.Release)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                return VaapiSegmentDone { error:.Some(e) }
+            }
+        }
+        ring[(head+count)%VAAPI_DEPTH] = VaapiInFlight { pts:job.pts,key:job.key,pos }
+        count += 1
+        if count >= VAAPI_DEPTH {
+            let ready = ring[head]
+            head = (head+1)%VAAPI_DEPTH
+            count -= 1
+            let packet = receive_device_one(mut encoder,ready.pos) catch {
+                e => {
+                    failed.store(1,.Release)
+                    std.sync.Channel.close(jobs)
+                    std.sync.Channel.close(free)
+                    return VaapiSegmentDone { error:.Some(e) }
+                }
+            }
+            mux.write(packet.view_of(),ready.pts,ready.key) ?? {
+                failed.store(1,.Release)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                return VaapiSegmentDone { error:.Some(service_unavailable("Invalid encoded video")) }
+            }
+        }
+    }
+    while count > 0 {
+        let ready = ring[head]
+        head = (head+1)%VAAPI_DEPTH
+        count -= 1
+        let packet = receive_device_one(mut encoder,ready.pos) catch {
+            e => {
+                failed.store(1,.Release)
+                std.sync.Channel.close(jobs)
+                std.sync.Channel.close(free)
+                return VaapiSegmentDone { error:.Some(e) }
+            }
+        }
+        mux.write(packet.view_of(),ready.pts,ready.key) ?? {
+            failed.store(1,.Release)
+            std.sync.Channel.close(jobs)
+            std.sync.Channel.close(free)
+            return VaapiSegmentDone { error:.Some(service_unavailable("Invalid encoded video")) }
+        }
+    }
+    VaapiSegmentDone { mux:move mux }
+}
+
+priv struct DeviceBatchWork {
+    encoder: DeviceEncoder
+    frames: Vec<Vec<u8>>
+}
+
+priv struct DeviceBatchDone {
+    encoder: Option<DeviceEncoder> = .None
+    frames: Vec<Vec<u8>> = []
+    packets: Vec<std.bytes.Bytes> = []
+    error: Option<wire.Error> = .None
+}
+
+priv fn run_vaapi_batch(pending: std.sync.Channel<DeviceBatchWork>) -> DeviceBatchDone needs { VideoDevices } {
+    let .Ok(work) = (try pending.recv()) else {
+        return DeviceBatchDone { error:.Some(service_unavailable("Hardware encoding failed")) }
+    }
+    let encoder = move work.encoder
+    let frames = move work.frames
+    let handle = encoder.handle
+    let packets: Vec<std.bytes.Bytes> = Vec.with_capacity(frames.len())
+    let ring = [0u64;4]
+    let head = 0u64
+    let count = 0u64
+    for i in 0u64..frames.len() {
+        let pos = encoder.position
+        submit_device_one(mut encoder,frames[i].view_of()) catch {
+            e => {
+                VideoDevices.close(handle)
+                return DeviceBatchDone { frames:move frames,error:.Some(e) }
+            }
+        }
+        ring[(head+count)%VAAPI_DEPTH] = pos
+        count += 1
+        if count >= VAAPI_DEPTH {
+            let prev_pos = ring[head]
+            head = (head+1)%VAAPI_DEPTH
+            count -= 1
+            let packet = receive_device_one(mut encoder,prev_pos) catch {
+                e => {
+                    VideoDevices.close(handle)
+                    return DeviceBatchDone { frames:move frames,error:.Some(e) }
+                }
+            }
+            packets.push(move packet)
+        }
+    }
+    while count > 0 {
+        let last_pos = ring[head]
+        head = (head+1)%VAAPI_DEPTH
+        count -= 1
+        let packet = receive_device_one(mut encoder,last_pos) catch {
+            e => {
+                VideoDevices.close(handle)
+                return DeviceBatchDone { frames:move frames,error:.Some(e) }
+            }
+        }
+        packets.push(move packet)
+    }
+    DeviceBatchDone { encoder:.Some(move encoder),frames:move frames,packets:move packets }
+}
+
+// Overlap a bounded batch of VAAPI frames with decoding and scaling the next batch on the CPU.
+priv fn encode_vaapi_batch<T>(mut device: Option<DeviceEncoder>, format: encode.Video, gpu: str,
+    move frames: Vec<Vec<u8>>, advance: () -> Result<T,wire.Error>) -> (Vec<std.bytes.Bytes>,Vec<Vec<u8>>,T)
+    needs { VideoDevices,std.tasks.Tasks } fails { wire.Error } {
+    if device is .None { device = .Some(open_device(format,"vaapi",gpu)?) }
+    let .Some(encoder) = std.mem.replace(mut device,.None) else { fail service_unavailable("Hardware encoding failed") }
+    let pending = std.sync.Channel.new<DeviceBatchWork>(1)
+    defer std.sync.Channel.release(move pending)
+    let _ = pending.send(DeviceBatchWork { encoder:move encoder,frames:move frames })
+    let (done,advanced) = scope {
+        let task = fork { run_vaapi_batch(pending) }
+        let next = advance()
+        (std.tasks.Task.join_ok(move task),move next)
+    }
+    device = move done.encoder
+    if move done.error is .Some(e) { fail e }
+    let more = match move advanced { .Ok(v) => move v, .Err(e) => fail e }
+    (move done.packets,move done.frames,move more)
+}
+
+test "unavailable hardware fails before streaming without opening arbitrary device paths" {
+    provide { VideoDevices } {
+        let v = encode.Video { width:640,height:360 }
+        for (kind,name) in [("nvenc","65535"),("vaapi","/dev/dri/renderD65535"),("vaapi","/dev/null")] {
+            assert (try open_device(v,kind,name)).is_err()
+        }
+    }
+}
+
+priv fn test_device(r: net.Request, settings: wire.Transcoding, gpu: str, mut work: MediaWork)
+    needs { net.Http,VideoDevices,std.tasks.Tasks,std.sys.Clock } fails { wire.Error } {
+    let claim = shared(r,|mut state| {
+        let job = Encoder { connection:r.conn,session:"test-encoder",user:"" }
+        claim_encoder(mut state,move job,settings,"h264")
+    })
+    if claim.error == "waiting" { fail service_unavailable("Another encoder test is in progress.") }
+    if !claim.error.is_empty() { fail service_unavailable(claim.error) }
+    defer finish_encoder(r)
+    for main in [true,false] {
+        let device: Option<DeviceEncoder> = .None
+        defer { if device is .Some(encoder) { VideoDevices.close(encoder.handle) } }
+        let sample = encode.encoder_sample(main,|v,pixels| {
+            submit_device(mut device,v,settings.encoder,gpu,pixels) ?? { return std.bytes.Bytes.new() }
+            receive_device(mut device) ?? std.bytes.Bytes.new()
+        },|| poll_media(mut work,r)) ?? std.bytes.Bytes.new()
+        let ok = !sample.is_empty() && (encode.check_sample(sample,|| poll_media(mut work,r)) ?? false)
+        if poll_media(mut work,r) { fail service_unavailable("Encoder test interrupted. Try again.") }
+        if !ok {
+            let name = if settings.encoder == "vaapi" { "VAAPI failed on $gpu" } else { "NVENC failed on GPU $gpu" }
+            fail service_unavailable("$name. Check the device, driver and server permissions.")
+        }
+    }
+}
+
+priv fn test_encoder(r: net.Request, conn: db.Connection) -> net.Response
+    needs { net.Http,db.Native,VideoDevices,std.tasks.Tasks,std.sys.Clock } fails { wire.Error } {
+    let candidate = wire.encoder_test(r.json(4096)?)?
+    if std.os.target() != std.os.Os.Linux { fail wire.bad("Hardware encoding requires a Linux server") }
+    let settings = transcoding(conn)?
+    settings.enabled = true
+    settings.encoder = candidate.encoder.clone()
+    let work = media_work(10)
+    for gpu in candidate.gpus {
+        settings.gpus = [gpu.clone()]
+        test_device(r,settings,gpu,mut work)?
+    }
+    net.json(std.json.encode(candidate))
+}

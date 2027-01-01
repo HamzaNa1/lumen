@@ -1,0 +1,124 @@
+namespace encode
+
+priv fn convert_fixture(data: [u8], settings: Conversion, ahead: bool = true) -> std.bytes.Bytes
+    needs { std.tasks.Tasks } fails { player.Error } {
+    let mux = Progressive.open(data.len(),settings,|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+    let out = std.bytes.Bytes.new()
+    let device: Option<H264> = .None
+    let chunks = 0u64
+    loop {
+        match mux.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? {
+            .Chunk { bytes } => {
+                out.push_bytes(bytes.view_of())
+                chunks += 1
+                if chunks == 2 && settings.video != .None && settings.video != .Copy {
+                    let start = player.index(out.view_of())?
+                    let .Some(v) = start.track_index(.Video,1) else { fail player.Error.Malformed }
+                    let .Some(a) = start.track_index(.Audio,1) else { fail player.Error.Malformed }
+                    let frames = start.tracks[v].samples
+                    assert !frames.is_empty() && frames[0].key && !start.tracks[a].samples.is_empty()
+                    assert frames[frames.len()-1].pts-frames[0].pts < 0.25
+                }
+            }
+            .More => continue,
+            .End => break,
+            .Device => {
+                let encoder = std.mem.replace(mut device,.None) ?? H264.new(mux.format,settings.threads)?
+                let packet = encoder.picture(mux.pixels(),|| false)?
+                if ahead {
+                    mux.prepare_next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+                    assert (try mux.next(|_,_| { std.bytes.Bytes.new() },|| false)).is_err()
+                }
+                mux.accept(packet.view_of())?
+                assert (try mux.accept(packet.view_of())).is_err()
+                device = .Some(move encoder)
+            }
+            .DeviceBatch => {
+                let encoder = std.mem.replace(mut device,.None) ?? H264.new(mux.format,settings.threads)?
+                let frames = mux.take_device_batch()
+                let packets: Vec<std.bytes.Bytes> = Vec.with_capacity(frames.len())
+                for frame in frames { packets.push(encoder.picture(frame.view_of(),|| false)?) }
+                mux.prepare_batch(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+                if mux.accept_device_batch(packets.view_of(),move frames)? is .Some(bytes) {
+                    out.push_bytes(bytes.view_of())
+                    chunks += 1
+                }
+                device = .Some(move encoder)
+            }
+        }
+    }
+    assert chunks >= 2
+    move out
+}
+
+test "progressive MP4 retains B-frame composition, audio time bases and independent copy choices" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion.mp4","motion.m2ts","motion.flv"] {
+            let input = std.sys.Fs.read("tests/fixtures/$name")?
+            let original = player.index(input)?
+            for (video,audio) in [(PictureCodec.Copy,SoundCodec.Copy),(.Copy,.Aac),(.Avc,.Copy),(.Avc,.Aac),(.Device,.Aac)] {
+                let bytes = convert_fixture(input,Conversion { video,audio,threads:2 })?
+                let movie = player.index(bytes.view_of())?
+                assert movie.tracks.len() == 2 && movie.tracks[0].samples.len() == 24
+                assert (movie.duration-original.duration).abs() < 0.025
+                let t = movie.tracks[0]
+                for i in 0u64..24 {
+                    let source = original.tracks[0]
+                    let expected = if video == .Copy { i } else { source.decode_index(i) }
+                    assert (t.samples[i].pts-source.samples[expected].pts).abs() < 0.00002
+                    if video == .Copy && name == "motion.mp4" {
+                        let a = source.samples[i]
+                        let b = t.samples[i]
+                        assert input[a.offset..a.offset+a.size.to_u64()] == bytes.view_of()[b.offset..b.offset+b.size.to_u64()]
+                    }
+                    if video != .Copy && i > 0 {
+                        let previous = t.samples[i-1]
+                        assert (previous.pts+previous.duration-t.samples[i].pts).abs() < 0.5/90000.0
+                    }
+                }
+                let s = movie.tracks[1]
+                let expected = (original.duration*s.rate.to_f64()/1024.0).round().to_i64()
+                assert s.kind == .Audio && (s.samples.len().to_i64()-expected).abs() <= 1
+                if audio == .Copy { assert s.rate == original.tracks[1].rate }
+                else { assert s.rate == 48000 && s.channels == 2 }
+            }
+        }
+        for name in ["balance.m4a","bands.m4a","single-rate.m4a","playback.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let source = player.index(data)?
+            let .Some(lane) = source.track_index(.Audio,1) else { fail player.Error.Malformed }
+            let original = source.tracks[lane]
+            let copy = convert_fixture(data,Conversion { video:.None,audio:.Copy })?
+            let output = player.index(copy.view_of())?
+            let sound = output.tracks[0]
+            assert sound.samples.len() == original.samples.len()
+            for i in 0u64..original.samples.len() {
+                let a = original.samples[i]
+                let b = sound.samples[i]
+                assert (a.pts-b.pts).abs() < 0.5/original.rate.to_f64()
+                assert data[a.offset..a.offset+a.size.to_u64()] == copy.view_of()[b.offset..b.offset+b.size.to_u64()]
+            }
+        }
+        let input = std.sys.Fs.read("tests/fixtures/playback.mp4")?
+        let bytes = convert_fixture(input,Conversion { video:.None,audio:.Aac,start:18.25 })?
+        let movie = player.index(bytes.view_of())?
+        assert movie.tracks.len() == 1 && movie.tracks[0].kind == .Audio && (movie.duration-1.76).abs() < 0.02
+        for (video,audio) in [(PictureCodec.Avc,SoundCodec.Aac),(.Vp8,.Opus),(.Device,.Aac)] {
+            let settings = Conversion { video,audio,start:17.5,threads:2 }
+            let result = convert_fixture(input,settings)?
+            if video == .Device {
+                assert result.view_of() == convert_fixture(input,settings,false)?.view_of()
+                let batched = Conversion { video,audio,start:17.5,threads:2,device_batch:true }
+                assert result.view_of() == convert_fixture(input,batched)?.view_of()
+            }
+            let film = player.index(result.view_of())?
+            let .Some(lane) = film.track_index(.Video,1) else { fail player.Error.Malformed }
+            let frames = film.tracks[lane].samples
+            assert frames.len() == 60
+            for i in 0u64..frames.len() {
+                assert frames[i].key == (i%48 == 0)
+                assert (frames[i].pts-i.to_f64()/24.0).abs() < 0.001
+            }
+        }
+    }
+}

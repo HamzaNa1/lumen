@@ -109,9 +109,12 @@ priv fn matroska_display(mut t: Track, video: [u8]) fails { Error } {
     t.layout = layout
 }
 
+priv fn cropped(layout: DisplayLayout) -> bool {
+    layout.left != 0 || layout.right != 0 || layout.top != 0 || layout.bottom != 0
+}
+
 priv fn remap_pixels(layout: DisplayLayout) -> bool {
-    layout.left != 0 || layout.right != 0 || layout.top != 0 || layout.bottom != 0 ||
-        layout.flip_x || layout.flip_y || layout.transpose
+    cropped(layout) || layout.flip_x || layout.flip_y || layout.transpose
 }
 
 priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
@@ -119,17 +122,30 @@ priv fn display_frame(mut frame: Frame, layout: DisplayLayout) fails { Error } {
     if layout.aspect > 0.0 { frame.pixel_aspect = layout.aspect }
     if layout.left >= frame.width || layout.right >= frame.width-layout.left ||
         layout.top >= frame.height || layout.bottom >= frame.height-layout.top { fail .Video }
+    if !remap_pixels(layout) { return }
+    if frame.hardware() {
+        frame.transform = layout
+        return
+    }
+    if frame.pixels.len() != frame.width*frame.height*4 { fail .Video }
+    orient_picture(mut frame,layout)
+}
+
+priv fn orient_picture(mut frame: Frame, layout: DisplayLayout) {
     let w = frame.width-layout.left-layout.right
     let h = frame.height-layout.top-layout.bottom
-    if !remap_pixels(layout) { return }
-    if frame.pixels.len() != frame.width*frame.height*4 { fail .Video }
-    let dw = if layout.transpose { h } else { w }
-    let dh = if layout.transpose { w } else { h }
-    frame.pixels = mapped_pixels(frame.pixels,frame.width,w,h,layout)
-    if !frame.hdr_codes.is_empty() { frame.hdr_codes = mapped_pixels(frame.hdr_codes,frame.width,w,h,layout) }
+    if frame.texture_width != 0 {
+        let tw = frame.texture_width
+        let th = frame.texture_height
+        frame.expanded = mapped_pixels(frame.expanded,tw,tw,th,layout)
+        if layout.transpose { frame.texture_width = th; frame.texture_height = tw }
+    } else {
+        frame.pixels = mapped_pixels(frame.pixels,frame.width,w,h,layout)
+        if !frame.hdr_codes.is_empty() { frame.hdr_codes = mapped_pixels(frame.hdr_codes,frame.width,w,h,layout) }
+    }
     if layout.transpose { frame.pixel_aspect = 1.0/frame.pixel_aspect }
-    frame.width = dw
-    frame.height = dh
+    frame.width = if layout.transpose { h } else { w }
+    frame.height = if layout.transpose { w } else { h }
 }
 
 priv fn mapped_pixels(source: [u8], stride: u64, w: u64, h: u64, layout: DisplayLayout) -> Vec<u8> {

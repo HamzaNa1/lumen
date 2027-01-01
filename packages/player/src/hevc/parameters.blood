@@ -65,19 +65,27 @@ priv fn h_initial(mut cfg: HConfig) fails { Error } {
     }
 }
 
+priv fn h_parameter_sets(mut config: HConfig, bytes: [u8]) fails { Error } {
+    let pos = 0u64
+    while pos < bytes.len() {
+        // A probe may end partway through the first slice. Only read the preceding headers.
+        if bytes.len()-pos <= config.length { break }
+        let kind = (bytes[pos+config.length]>>1)&63
+        if kind <= 31 { break }
+        let n = nal_length(bytes,pos,config.length)?
+        pos += config.length
+        if n < 2 { fail .Truncated }
+        if kind == 33 || kind == 34 { h_parameter(mut config,kind,bytes[pos..pos+n])? }
+        pos += n
+    }
+    h_initial(mut config)?
+}
+
 priv fn h_config(data: [u8]) -> HConfig fails { Error } {
     let config = HConfig {}
     if data.len() >= 7 && data[0] == 0 {
         let bytes = annex_packet(data)?
-        let pos = 0u64
-        while pos < bytes.len() {
-            let n = nal_length(bytes,pos,4)?
-            pos += 4
-            let kind = (bytes[pos]>>1)&63
-            if kind == 33 || kind == 34 { h_parameter(mut config,kind,bytes[pos..pos+n])? }
-            pos += n
-        }
-        h_initial(mut config)?
+        h_parameter_sets(mut config,bytes)?
         if config.s.id < 0 { fail .Video }
         return config
     }

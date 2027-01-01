@@ -8,6 +8,9 @@ on:
       artifact-prefix:
         type: string
         default: pr-package
+      windows-artifact:
+        description: Windows binaries already built by the calling workflow.
+        type: string
       release-certificate:
         description: Sign the macOS app with the release certificate instead of ad hoc.
         type: boolean
@@ -53,7 +56,7 @@ jobs:
         with:
           arch: ${{ matrix.arch }}
   windows:
-    if: inputs.product == 'all' || inputs.product == 'desktop'
+    if: (inputs.product == 'all' || inputs.product == 'desktop') && inputs.windows-artifact == ''
     uses: ./.github/workflows/windows-build.yml
     with:
       artifact: windows-package
@@ -61,6 +64,7 @@ jobs:
   desktop:
     name: Desktop / ${{ matrix.runner }}
     needs: windows
+    if: ${{ !cancelled() && (needs.windows.result == 'success' || inputs.windows-artifact != '') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -72,7 +76,7 @@ jobs:
       - uses: actions/download-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: windows-package
+          name: ${{ inputs.windows-artifact || needs.windows.outputs.artifact }}
       - uses: ./.github/actions/setup-dependencies
       - if: runner.os != 'Windows'
         run: out/lumen-build desktop

@@ -61,19 +61,6 @@ priv fn url(public_address:bool) -> str needs { std.sys.Fs,std.sys.Process } {
     "http://$address:$port"
 }
 
-priv fn has(name:str) -> bool needs { std.sys.Process } {
-    (try host.capture(["which",name.clone()])).is_ok()
-}
-
-priv fn encoders() -> str needs { std.sys.Process } {
-    let data = host.capture(["ffmpeg","-hide_banner","-encoders"]) ?? { return "missing" }
-    let missing:Vec<str> = []
-    for codec in ["libx264","libvpx","aac","libopus"] {
-        if !data.contains(" $codec ") { missing.push(codec.clone()) }
-    }
-    if missing.is_empty() { "ok" } else { "lacks ${std.text.join(missing,", ")}" }
-}
-
 priv fn require_root() needs { std.sys.Process } fails { wire.Error } {
     if host.capture(["id","-u"])? != "0" { fail wire.bad("Run lumenctl as root, for example with sudo.") }
 }

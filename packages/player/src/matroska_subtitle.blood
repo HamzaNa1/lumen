@@ -1,0 +1,62 @@
+namespace player
+
+@derive(Copy)
+priv struct SubtitleIndex {
+    lane: u64 = MAX_TRACKS
+    end: u64 = 0
+    block: Option<Sample> = .None
+    duration: f64 = 0.0
+}
+
+priv fn subtitle_lane(m: Movie) -> u64 fails { Error } {
+    for i in 0u64..m.tracks.len() {
+        let t = m.tracks[i]
+        if t.kind == .Subtitle && t.ordinal(i).to_i64() == m.subtitle && text_codec(t.codec) { return i }
+    }
+    fail .Unsupported
+}
+
+// A BlockGroup can put BlockDuration on either side of Block. Walk children by offset so
+// extracting text never needs to read a video packet, even when it uses a block group.
+priv fn subtitle_element(mut m: Movie, el: Element, data: [u8]) -> u64 fails { Error } {
+    let next = m.offset+el.end
+    let lane = m.mkv.text.lane
+    if lane >= m.tracks.len() { fail .Malformed }
+    if m.mkv.text.end > 0 && next > m.mkv.text.end { fail .Truncated }
+    if el.id == 0xa0 {
+        if m.mkv.text.end != 0 || el.header == el.end { fail .Malformed }
+        m.mkv.text.end = next
+        return m.offset+el.header
+    }
+    let bytes = data[el.header..std.num.min(el.end,data.len())]
+    if el.id == 0xa1 || el.id == 0xa3 {
+        let track = vint(bytes,false)?
+        if track.value == m.tracks[lane].id {
+            let at = track.width+3
+            if at > bytes.len() || el.end-el.header < at { fail .Truncated }
+            if bytes[at-1]&6 != 0 || m.mkv.text.block.is_some() { fail .Unsupported }
+            let n = el.end-el.header-at
+            if n > 262144 { fail .Limit }
+            let rel = std.bytes.load_u16_be(bytes,track.width).to_i64()
+            if rel >= 32768 { rel -= 65536 }
+            let pts = (m.mkv.timestamp+rel.to_f64())*m.mkv.scale-m.tracks[lane].delay
+            if pts < -60.0 || pts > 31536000.0 { fail .Malformed }
+            m.mkv.text.block = .Some(Sample { offset:m.offset+el.header+at,size:n.to_u32(),pts,
+                duration:m.tracks[lane].frame_duration,key:true })
+        }
+    } else if el.id == 0x9b {
+        m.mkv.text.duration = ebml_uint(bytes)?.to_f64()*m.mkv.scale
+        if m.mkv.text.duration > 31536000.0 { fail .Malformed }
+    }
+    if next == m.mkv.text.end || m.mkv.text.end == 0 {
+        if m.mkv.text.block is .Some(block) {
+            let sample = block
+            if m.sample_count >= 262144 { fail .Limit }
+            if m.mkv.text.duration > 0.0 { sample.duration = m.mkv.text.duration }
+            m.tracks[lane].samples.push(sample)
+            m.sample_count += 1
+        }
+        m.mkv.text = SubtitleIndex { lane }
+    }
+    next
+}

@@ -442,7 +442,7 @@ test "job limit steppers keep focus in the field and obey its bounds" {
         assert a.encoding.threads == expected
         assert w.focused() == field
     }
-    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 3 } }
+    let select = ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: 3 } }
     assert w.edit_field_with(mut a, field, select, draw, on_msg)
     w.input_with(mut a, .Commit { text: "998" }, draw, on_msg)
     assert a.encoding.threads == "998"
@@ -507,7 +507,7 @@ test "free space controls share arrow steps and recover from invalid numbers" {
     assert a.dl_draft.free_percent == 67
     let _ = w.step_with(a, mut sh, ui.OutlineText {}, download_controls)
     w.input_with(mut a, .Focus { id: field }, download_controls, on_msg)
-    let select = ui.FieldChange { operation: .Select, selection: ui.FieldSelection { anchor: 0, caret: 2 } }
+    let select = ui.FieldChange { operation: .Select, selection: ui.doc.Selection { anchor: 0, caret: 2 } }
     assert w.edit_field_with(mut a, field, select, download_controls, on_msg)
     let r = w.rect_of(field) ?? { assert false; return }
     let x = r.x + r.w - 16.0
@@ -562,12 +562,12 @@ test "desktop secret fields mask graphemes and edit the selected range" {
     let pass = w.slab.v.fields[1]
     assert pass.value_len == "•••".len().to_u32()
     w.input_with(mut a, .Focus { id: pass.id }, draw, on_msg)
-    let selection = ui.FieldSelection { anchor: 3, caret: 6 }
+    let selection = ui.doc.Selection { anchor: 3, caret: 6 }
     assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Paste, selection, text: "é" }, draw, on_msg)
     assert a.field("password") == "aéb"
     step_app(mut w, a)
     let caret = w.slab.v.fields[1].selection
-    assert caret.caret == 6 && caret.empty()
+    assert caret.caret == 6 && caret.is_empty()
     assert w.edit_field_with(mut a, pass.id, ui.FieldChange { operation: .Backspace, selection: caret }, draw, on_msg)
     assert a.field("password") == "ab"
 }
@@ -1017,7 +1017,7 @@ test "idle watch sessions ping, reconnect after lost replies and stop after repl
     a.now_ms += wire.WATCH_HEARTBEAT_MS
     dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id }))
     let next = a.take_commands()
-    assert next.any(|c| c.kind == "watch" && wire.text(c.body, "type") == "ping")
+    assert next.any(|c| c.kind == "watch" && wire.text(wire.field(c.body, "action"), "type") == "ping")
     assert next.any(|c| c.kind == "timer.set" && c.id == id)
     a.now_ms += wire.WATCH_TIMEOUT_MS
     dispatch_msg(mut w, mut a, .Host(HostEvent { kind: "timer", id }))
@@ -1048,11 +1048,11 @@ test "a player reports ready once per watch group revision that is waiting for i
         }
         handle_watch_message(mut a, held)
         let sent = a.take_commands()
-        assert sent.len() == 1 && wire.text(sent[0].body, "type") == "ready" && wire.integer(sent[0].body, "revision") == 4
+        assert sent.len() == 1 && wire.text(wire.field(sent[0].body, "action"), "type") == "ready" && wire.integer(wire.field(sent[0].body, "action"), "revision") == 4
         handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":5,"playback":{"itemId":"movie","paused":true,"waitingFor":["other"]}}}"#)
         assert a.take_commands().is_empty()
         handle_watch_message(mut a, r#"{"type":"state","group":{"id":"g","revision":6,"playback":{"itemId":"movie","paused":true,"waitingFor":["me"]}}}"#)
-        assert a.take_commands().any(|c| wire.text(c.body, "type") == "ready" && wire.integer(c.body, "revision") == 6)
+        assert a.take_commands().any(|c| wire.text(wire.field(c.body, "action"), "type") == "ready" && wire.integer(wire.field(c.body, "action"), "revision") == 6)
     }
 }
 
@@ -1063,13 +1063,159 @@ test "media events share the latest buffer at the watch group's reporting interv
     let sample = r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":10}],"paused":true}"#
     a.wall_ms = 10000
     handle_web_media_event(mut a, "time", sample)
-    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && client.real(c.body, "aheadSeconds") == 8.0)
+    assert a.take_commands().any(|c| wire.text(wire.field(c.body, "action"), "type") == "buffer" && client.real(wire.field(c.body, "action"), "aheadSeconds") == 8.0)
     a.wall_ms += wire.BUFFER_REPORT_MS - 1
     handle_web_media_event(mut a, "time", sample)
     assert a.take_commands().is_empty()
     a.wall_ms += 1
     handle_web_media_event(mut a, "time", r#"{"position":2,"duration":20,"bufferedRanges":[{"start":0,"end":20}],"paused":true}"#)
-    assert a.take_commands().any(|c| wire.text(c.body, "type") == "buffer" && wire.flag(c.body, "toEnd"))
+    assert a.take_commands().any(|c| wire.text(wire.field(c.body, "action"), "type") == "buffer" && wire.flag(wire.field(c.body, "action"), "toEnd"))
+}
+
+priv fn group_sample(mut a: App, ms: i64, position: f64, buffering: bool = false) {
+    a.now_ms = ms
+    a.wall_ms = ms+3000
+    if a.desktop {
+        apply_desktop_player_state(mut a, "{\"sessionId\":\"s\",\"positionSeconds\":$position,\"buffering\":$buffering}")
+    } else {
+        handle_web_media_event(mut a, "time", "{\"position\":$position,\"buffering\":$buffering}")
+    }
+}
+
+test "watch groups correct sustained drift locally and release the player on stalls or leave" {
+    let group = r#"{"type":"state","group":{"id":"g","revision":7,"playback":{"itemId":"movie","title":"Film","positionSeconds":3,"updatedAtMs":5000,"paused":false}}}"#
+    for desktop in [false,true] {
+        let a = App.new(desktop)
+        a.player.id = "movie"
+        a.player.session_id = "s"
+        a.player.ready = true
+        a.player.paused = false
+        a.player.position = 7.0
+        a.watch.connected = true
+        a.now_ms = 6000
+        a.wall_ms = 9000
+        handle_watch_message(mut a,group)
+        group_sample(mut a,6000,6.6)
+        group_sample(mut a,7000,7.6)
+        handle_watch_message(mut a,group)
+        assert a.take_commands().is_empty()
+        group_sample(mut a,7500,8.1)
+        let fast = a.take_commands()
+        assert fast.len() == 1 && fast[0].method == "speed" && wire.text(fast[0].body,"session") == "s" && client.real(fast[0].body,"speed") == 1.01
+        assert playback_info_json(a).contains("Catching up (1.010×)") && a.watch.drift_ms == 400
+        group_sample(mut a,7750,8.35)
+        assert a.take_commands().is_empty()
+        group_sample(mut a,8000,8.89)
+        if desktop {
+            assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 1.004)
+        } else {
+            assert a.watch.speed == 1.01 && a.take_commands().is_empty()
+        }
+        group_sample(mut a,8250,9.21)
+        assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 1.0)
+        assert playback_info_json(a).contains("In sync")
+        group_sample(mut a,8500,9.9)
+        group_sample(mut a,9500,10.9)
+        group_sample(mut a,10000,11.4)
+        assert playback_info_json(a).contains("Easing back (0.990×)") && a.watch.drift_ms == -400
+        assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 0.99)
+        if !desktop {
+            group_sample(mut a,10170,11.4)
+            group_sample(mut a,10180,11.4,true)
+            assert a.watch.speed == 0.99 && a.take_commands().is_empty()
+        }
+        group_sample(mut a,10250,11.65,true)
+        assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 1.0)
+        assert a.watch.catchup_seeks == 0
+        group_sample(mut a,10500,10.5)
+        let commands = a.take_commands()
+        assert commands.len() == 1 && commands[0].method == "seek" && a.player.position == 11.5 && a.watch.catchup_seeks == 1
+        group_sample(mut a,11000,11.7)
+        group_sample(mut a,12000,12.7)
+        group_sample(mut a,12500,13.2)
+        assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 1.01)
+        let _ = handle_watch_action(mut a,"watch-leave","")
+        assert a.take_commands().any(|c| c.method == "speed" && client.real(c.body,"speed") == 1.0)
+        handle_watch_message(mut a,group)
+        group_sample(mut a,13000,0.0)
+        assert !in_watch_group(a) && a.watch.catchup_seeks == 0 && a.take_commands().is_empty()
+    }
+}
+
+test "a pending watch seek wins over older replies and group heartbeats" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.player.session_id = "s"
+    a.player.ready = true
+    a.player.paused = true
+    a.watch.connected = true
+    a.now_ms = 100
+    a.wall_ms = 9000
+    handle_watch_message(mut a,r#"{"type":"state","group":{"id":"g","revision":2,"playback":{"itemId":"movie","title":"Film","positionSeconds":0,"updatedAtMs":9000,"paused":true}}}"#)
+    apply_seek(mut a,5.0)
+    let first = a.watch.actions.playback.clone()
+    apply_seek(mut a,10.0)
+    let latest = a.watch.actions.playback.clone()
+    let sent = a.take_commands()
+    assert first != latest && wire.uuid(first) && wire.uuid(latest)
+    assert sent.any(|c| c.kind == "watch" && wire.text(c.body,"requestId") == latest && client.real(wire.field(c.body,"action"),"positionSeconds") == 10.0)
+    let old = r#"{"type":"state","group":{"id":"g","revision":3,"playback":{"itemId":"movie","title":"Film","positionSeconds":5,"updatedAtMs":9000,"paused":true}}}"#
+    handle_watch_message(mut a,old)
+    handle_watch_message(mut a,"{\"type\":\"reply\",\"requestId\":\"$first\"}")
+    handle_web_media_event(mut a,"time",r#"{"position":10,"paused":true}"#)
+    assert a.player.position == 10.0 && a.take_commands().is_empty()
+    handle_watch_message(mut a,r#"{"type":"state","group":{"id":"g","revision":4,"playback":{"itemId":"movie","title":"Film","positionSeconds":10,"updatedAtMs":9000,"paused":true}}}"#)
+    handle_watch_message(mut a,"{\"type\":\"reply\",\"requestId\":\"$latest\"}")
+    handle_watch_message(mut a,old)
+    assert wire.integer(a.watch.active_json,"revision") == 4
+    assert a.watch.catchup_seeks == 0 && a.player.position == 10.0 && a.take_commands().is_empty()
+    handle_watch_message(mut a,r#"{"type":"state","group":{"id":"g","revision":5,"playback":{"itemId":"movie","title":"Film","positionSeconds":11,"updatedAtMs":9000,"paused":true}}}"#)
+    assert a.take_commands().any(|c| c.method == "seek" && (std.num.parse_f64(c.body) ?? 0.0) == 11.0)
+    assert a.watch.catchup_seeks == 0 && a.player.position == 11.0
+}
+
+test "a group seek received while loading lands before readiness and never counts as catch-up" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.player.session_id = "s"
+    a.player.paused = true
+    a.player.position = 2.0
+    a.watch = WatchState { connected: true, member_id: "me" }
+    a.now_ms = 100
+    a.wall_ms = 9000
+    let hold = r#"{"type":"state","group":{"id":"g","revision":7,"playback":{"itemId":"movie","title":"Film","positionSeconds":3,"updatedAtMs":9000,"paused":true,"waitingFor":["me"]}}}"#
+    handle_watch_message(mut a,hold)
+    assert a.take_commands().is_empty()
+    handle_web_media_event(mut a,"ready","")
+    handle_web_media_event(mut a,"time",r#"{"position":2,"paused":true}"#)
+    let commands = a.take_commands()
+    assert commands.len() == 1 && commands[0].method == "seek" && a.player.position == 3.0
+    handle_watch_message(mut a,hold)
+    handle_web_media_event(mut a,"time",r#"{"position":3,"paused":true,"seeking":true}"#)
+    assert a.take_commands().is_empty()
+    handle_web_media_event(mut a,"time",r#"{"position":3,"paused":true}"#)
+    let ready = a.take_commands()
+    assert ready.len() == 1 && wire.text(wire.field(ready[0].body,"action"),"type") == "ready"
+    assert a.watch.catchup_seeks == 0
+}
+
+test "watch drift uses elapsed time even when the computer clock changes" {
+    let a = App.new(false)
+    a.player.id = "movie"
+    a.player.session_id = "s"
+    a.player.ready = true
+    a.player.paused = false
+    a.player.position = 3.05
+    a.watch.connected = true
+    a.now_ms = 300
+    a.wall_ms = 8000
+    handle_watch_message(mut a,r#"{"type":"pong","sentAtMs":200,"serverTimeMs":9000}"#)
+    assert a.watch.clock_offset_ms == 1050
+    handle_watch_message(mut a,r#"{"type":"state","group":{"id":"g","revision":1,"playback":{"itemId":"movie","title":"Film","positionSeconds":3,"updatedAtMs":9000,"paused":false}}}"#)
+    a.now_ms += 500
+    a.wall_ms += 3600500
+    handle_web_media_event(mut a,"time",r#"{"position":3.55,"paused":false}"#)
+    assert a.take_commands().is_empty() && a.watch.drift_ms == 0
 }
 
 test "a watch group update does not seek a synchronized player back to the start of the interval" {
@@ -1102,12 +1248,12 @@ test "reconnecting rejoins the current watch group and an explicit leave cancels
     let _ = a.take_commands()
     start_watch(mut a)
     handle_watch_message(mut a, ready)
-    assert a.take_commands().any(|c| c.kind == "watch" && wire.text(c.body, "type") == "join" && wire.text(c.body, "groupId") == "g" && wire.text(c.body, "password") == "group-password")
+    assert a.take_commands().any(|c| c.kind == "watch" && wire.text(wire.field(c.body, "action"), "type") == "join" && wire.text(wire.field(c.body, "action"), "groupId") == "g" && wire.text(wire.field(c.body, "action"), "password") == "group-password")
     let _ = handle_watch_action(mut a, "watch-leave", "")
     let _ = a.take_commands()
     start_watch(mut a)
     handle_watch_message(mut a, ready)
-    assert !a.take_commands().any(|c| c.kind == "watch" && (wire.text(c.body, "type") == "join" || !wire.text(c.body, "resumeGroupId").is_empty()))
+    assert !a.take_commands().any(|c| c.kind == "watch" && (wire.text(wire.field(c.body, "action"), "type") == "join" || !wire.text(c.body, "resumeGroupId").is_empty()))
 }
 
 test "late library responses preserve failures, invalidate removed titles and ignore older requests" {

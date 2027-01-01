@@ -28,7 +28,7 @@ fn std.meta.derive_ordinal(s: std.meta.Schema) -> std.meta.DerivePlan
 struct std.arena.Arena<Id, T> { .. }
 fn std.arena.Arena.new<Id, T>() -> Arena<Id, T>
 fn std.arena.Arena.with_capacity<Id, T>(cap: u64) -> Arena<Id, T>
-fn std.arena.Arena.filled<Id, T>(n: u64, move value: T) -> Arena<Id, T>
+fn std.arena.Arena.filled<Id, T: std.Clone>(n: u64, move value: T) -> Arena<Id, T>
 fn std.arena.Arena.from_vec<Id, T>(move vec: Vec<T>) -> Arena<Id, T>
 fn std.arena.Arena.len<Id, T>(a: Arena<Id, T>) -> u64
 fn std.arena.Arena.is_empty<Id, T>(a: Arena<Id, T>) -> bool
@@ -85,6 +85,8 @@ fn std.bigint.BigInt.is_zero(x: BigInt) -> bool
 fn std.bigint.BigInt.is_neg(x: BigInt) -> bool
 fn std.bigint.BigInt.is_pos(x: BigInt) -> bool
 fn std.bigint.BigInt.bit_len(x: BigInt) -> u64
+fn std.bigint.BigInt.trailing_zeros(x: BigInt) -> std.Option<u64>
+fn std.bigint.BigInt.is_power_of_two(x: BigInt) -> bool
 fn std.bigint.BigInt.parse_radix(s: str, radix: u32) -> BigInt fails { std.Malformed } requires radix >= 2 && radix <= 36
 fn std.bigint.BigInt.parse(s: str) -> BigInt fails { std.Malformed }
 fn std.bigint.BigInt.to_i64_checked(x: BigInt) -> i64 fails { std.Overflow }
@@ -133,6 +135,7 @@ fn bind.Pack.pack(x: Self, mut out: buf<u8>)
 fn bind.Pack.unpack(bytes: [u8], mut r: Reader) -> Self from {} fails { Malformed }
 impl bind.Pack for u64
 fn bind.pack_u8_buf(x: buf<u8>, mut out: buf<u8>)
+fn bind.unpack_u8_span(bytes: [u8], mut r: Reader) -> (u64, u64) fails { Malformed }
 fn bind.unpack_u8_buf(bytes: [u8], mut r: Reader) -> buf<u8> fails { Malformed }
 fn bind.pack_u8_vec(x: Vec<u8>, mut out: buf<u8>)
 fn bind.unpack_u8_vec(bytes: [u8], mut r: Reader) -> Vec<u8> fails { Malformed }
@@ -333,8 +336,10 @@ const std.BitSet.MAX_WORDS: u64 = 16_777_216u64
 const std.BitSet.MAX_BITS: u64 = 1_073_741_824u64
 fn std.BitSet.new() -> std.BitSet
 fn std.BitSet.with_capacity(bits: u64) -> std.BitSet
+fn std.BitSet.from_words(move words: std.Vec<u64>) -> std.Option<std.BitSet>
 fn std.BitSet.len(s: std.BitSet) -> u64
 fn std.BitSet.word_len(s: std.BitSet) -> u64
+fn std.BitSet.words(s: std.BitSet) -> [u64]
 fn std.BitSet.is_empty(s: std.BitSet) -> bool
 fn std.BitSet.count_ones(s: std.BitSet) -> u64
 fn std.BitSet.get(s: std.BitSet, i: u64) -> bool
@@ -505,6 +510,7 @@ fn std.bytes.Bytes.view_of(b: std.bytes.Bytes) -> [u8]
 fn std.bytes.Bytes.into_buf(move b: std.bytes.Bytes) -> buf<u8>
 fn std.bytes.Bytes.into_vec(move b: std.bytes.Bytes) -> Vec<u8>
 fn std.bytes.Bytes.from_vec(move v: Vec<u8>) -> std.bytes.Bytes
+fn std.bytes.Bytes.with_vec<R: ?Discard>(mut b: std.bytes.Bytes, f: (mut Vec<u8>) -> R from { f } fails E,) -> R fails E
 fn std.bytes.Bytes.view_span(b: std.bytes.Bytes, s: std.bytes.Span) -> [u8]
 fn std.bytes.Bytes.view_range(b: std.bytes.Bytes, from: u64, to: u64) -> [u8]
 fn std.bytes.Bytes.slice_mut(mut b: std.bytes.Bytes, from: u64, to: u64) -> [u8]
@@ -613,6 +619,7 @@ fn std.Vec.byte(v: Vec<u8>, i: u64) -> u8
 fn std.bytes.set_byte(mut v: Vec<u8>, i: u64, b: u8)
 fn std.Vec.to_str(v: Vec<u8>) -> str fails { std.Malformed }
 fn std.Vec.into_str(move v: Vec<u8>) -> str fails { std.Malformed }
+fn std.Vec.into_str_lossy(move v: Vec<u8>) -> str
 fn std.Vec.to_str_range(v: Vec<u8>, from: u64, to: u64) -> str fails { std.Malformed }
 fn std.Vec.to_str_ascii(v: Vec<u8>) -> str fails { std.Malformed }
 fn std.Vec.push_byte(mut v: Vec<u8>, x: u8)
@@ -673,33 +680,6 @@ fn std.bytes.Reader.i64_be(mut r: std.bytes.Reader) -> Option<i64>
 fn std.bytes.Reader.take(mut r: std.bytes.Reader, n: u64) -> Option<[u8]>
 fn std.bytes.Reader.skip(mut r: std.bytes.Reader, n: u64) -> Option<()>
 fn std.bytes.Reader.seek(mut r: std.bytes.Reader, at: u64) -> Option<()>
-struct std.bytes.Writer { .. }
-fn std.bytes.Writer.new() -> std.bytes.Writer
-fn std.bytes.Writer.with_capacity(cap: u64) -> std.bytes.Writer
-impl std.Default for std.bytes.Writer
-impl std.Eq for std.bytes.Writer
-fn std.bytes.Writer.len(w: std.bytes.Writer) -> u64
-fn std.bytes.Writer.is_empty(w: std.bytes.Writer) -> bool
-fn std.bytes.Writer.view_of(w: std.bytes.Writer) -> [u8]
-fn std.bytes.Writer.into_vec(move w: std.bytes.Writer) -> Vec<u8>
-fn std.bytes.Writer.push_u8(mut w: std.bytes.Writer, v: u8)
-fn std.bytes.Writer.push_u16_le(mut w: std.bytes.Writer, v: u16)
-fn std.bytes.Writer.push_u16_be(mut w: std.bytes.Writer, v: u16)
-fn std.bytes.Writer.push_u32_le(mut w: std.bytes.Writer, v: u32)
-fn std.bytes.Writer.push_u32_be(mut w: std.bytes.Writer, v: u32)
-fn std.bytes.Writer.push_u64_le(mut w: std.bytes.Writer, v: u64)
-fn std.bytes.Writer.push_u64_be(mut w: std.bytes.Writer, v: u64)
-fn std.bytes.Writer.put_u8(mut w: std.bytes.Writer, at: u64, v: u8)
-fn std.bytes.Writer.put_u16_le(mut w: std.bytes.Writer, at: u64, v: u16)
-fn std.bytes.Writer.put_u16_be(mut w: std.bytes.Writer, at: u64, v: u16)
-fn std.bytes.Writer.put_u32_le(mut w: std.bytes.Writer, at: u64, v: u32)
-fn std.bytes.Writer.put_u32_be(mut w: std.bytes.Writer, at: u64, v: u32)
-fn std.bytes.Writer.put_u64_le(mut w: std.bytes.Writer, at: u64, v: u64)
-fn std.bytes.Writer.put_u64_be(mut w: std.bytes.Writer, at: u64, v: u64)
-fn std.bytes.Writer.put_bytes(mut w: std.bytes.Writer, at: u64, xs: [u8])
-fn std.bytes.Writer.push_bytes(mut w: std.bytes.Writer, xs: [u8])
-fn std.bytes.Writer.resize(mut w: std.bytes.Writer, new_len: u64, fill: u8)
-fn std.bytes.Writer.push_hex(mut w: std.bytes.Writer, x: u64, width: u64, case: std.enc.Case)
 fn std.bytes.store_u16_le_slice(mut dst: [u8], at: u64, v: u16) = @intrinsic("store_u16_le")
 fn std.bytes.store_u32_le_slice(mut dst: [u8], at: u64, v: u32) = @intrinsic("store_u32_le")
 fn std.bytes.store_u64_le_slice(mut dst: [u8], at: u64, v: u64) = @intrinsic("store_u64_le")
@@ -746,6 +726,12 @@ fn std.bytes.ByteSet.contains(set: std.bytes.ByteSet, b: u8) -> bool
 fn std.bytes.ByteSet.find_first(set: std.bytes.ByteSet, data: [u8], from: u64) -> Option<u64>
 fn std.bytes.ByteSet.find_first_not(set: std.bytes.ByteSet, data: [u8], from: u64) -> Option<u64>
 fn std.bytes.ByteSet.contains_any(set: std.bytes.ByteSet, data: [u8]) -> bool
+struct std.cell.Cell<T> { .. }
+fn std.cell.Cell.new<T: std.Copy + std.Storable>(move value: T) -> Cell<T>
+fn std.cell.Cell.get<T: std.Copy + std.Storable>(c: Cell<T>) -> T
+fn std.cell.Cell.set<T: std.Copy + std.Storable>(c: Cell<T>, move value: T)
+fn std.cell.Cell.replace<T: std.Copy + std.Storable>(c: Cell<T>, move value: T) -> T
+fn std.cell.Cell.into_inner<T: std.Copy + std.Storable>(move c: Cell<T>) -> T = @intrinsic("atomic_into_inner")
 enum cli.Shell { Bash, Zsh, Fish }
 fn cli.complete(s: cli.Spec, shell: cli.Shell) -> str
 enum cli.ParseError { UnknownFlag { cmd: cli.CmdId, flag: str, suggestion: Option<str> = .None, pass_through_tip: bool = false, }, UnknownSubcommand { cmd: cli.CmdId, name: str, suggestion: Option<str> = .None, }, UnexpectedArgument { cmd: cli.CmdId, token: str, }, UnexpectedValue { cmd: cli.CmdId, arg: Option<cli.ArgId> = .None, flag: str, value: str, }, MissingValue { cmd: cli.CmdId, arg: Option<cli.ArgId> = .None, flag: str, need: u8 = 1, got: u8 = 0, }, InvalidValue { cmd: cli.CmdId, arg: cli.ArgId, flag: str, raw: str, expected: str, detail: str = "", }, Duplicate { cmd: cli.CmdId, arg: cli.ArgId, flag: str, }, MissingRequired { cmd: cli.CmdId, args: Vec<cli.ArgId>, }, MissingSubcommand { cmd: cli.CmdId, }, Conflict { cmd: cli.CmdId, first: cli.ArgId, first_flag: str, second: cli.ArgId, second_flag: str, }, MissingDependency { cmd: cli.CmdId, arg: cli.ArgId, flag: str, required: cli.ArgId, }, Custom { cmd: cli.CmdId, message: str, } }
@@ -889,6 +875,24 @@ fn cli.testing.bad_utf8_prefixed(name: str, arg: u64, at: u64, byte: u8) -> str
 fn cli.testing.bad_utf8_line_prefixed(name: str, arg: u64, at: u64, byte: u8) -> str
 fn cli.testing.assert_bad_utf8_named(msg: str, arg: u64) needs { std.test.Asserts }
 fn cli.testing.seed_sibling(raw_path: std.bytes.Bytes, raw_body: [u8], fffd_path: str, fffd_body: [u8]) needs { std.sys.Fs } fails { std.sys.IoError }
+fn std.compress.deflate.reverse_bits(code: u32, len: u64) -> u32
+const std.compress.deflate.CL_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+struct std.compress.deflate.BitWriter { acc: u64, nb: u64 }
+fn std.compress.deflate.BitWriter.new() -> BitWriter
+struct std.compress.deflate.CompressScratch { .. }
+fn std.compress.deflate.CompressScratch.new() -> CompressScratch
+fn std.compress.deflate.CompressScratch.reset(mut s: CompressScratch)
+struct std.compress.deflate.InflateScratch { .. }
+fn std.compress.deflate.InflateScratch.new() -> InflateScratch
+fn std.compress.deflate.InflateScratch.reset(mut s: InflateScratch)
+struct std.compress.deflate.InflatedInto { written: u64, consumed: u64 }
+enum std.compress.deflate.InflatePrefix { Complete { written: u64, consumed: u64 }, PrefixReached { written: u64, consumed: u64 }, NeedInput { written: u64, consumed: u64 } }
+enum std.compress.deflate.Alphabet { CodeLengths, Literals, Distances }
+fn std.compress.deflate.kraft_counts(lengths: [u8], alphabet: Alphabet) -> ([u16; 16], u32, u64) fails { Error }
+const std.compress.deflate.LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+const std.compress.deflate.LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+const std.compress.deflate.DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+const std.compress.deflate.DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
 const std.compress.deflate.DEFAULT_MAX_OUT: u64 = 67_108_864
 const std.compress.deflate.DEFAULT_MAX_BLOCKS: u64 = 1_000_000
 const std.compress.deflate.WINDOW: u64 = 32_768
@@ -899,6 +903,7 @@ struct std.compress.deflate.Options { max_out: u64 = DEFAULT_MAX_OUT, max_blocks
 fn std.compress.deflate.Options.default() -> Options
 struct std.compress.deflate.Inflated { bytes: Vec<u8>, consumed: u64 }
 struct std.compress.deflate.Bits { at: u64, buffer: u64, count: u64 }
+fn std.compress.deflate.Bits.empty() -> Bits
 fn std.compress.deflate.inflate_prefix_with_scratch_into(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>,) -> InflatePrefix fails { Error }
 fn std.compress.deflate.inflate_prefix_into(input: [u8], options: Options, max_window: u64, mut out: Vec<u8>,) -> InflatePrefix fails { Error }
 fn std.compress.deflate.inflate_consumed_with_scratch_into(input: [u8], options: Options, max_window: u64, mut scratch: InflateScratch, mut out: Vec<u8>,) -> InflatedInto fails { Error }
@@ -930,24 +935,7 @@ fn std.compress.deflate.deflate_zlib_level_into(input: [u8], level: u8, mut out:
 fn std.compress.deflate.deflate_zlib_level(input: [u8], level: u8) -> Vec<u8>
 fn std.compress.deflate.deflate_zlib_into(input: [u8], mut out: Vec<u8>) -> u64
 fn std.compress.deflate.deflate_zlib(input: [u8]) -> Vec<u8>
-fn std.compress.deflate.reverse_bits(code: u32, len: u64) -> u32
-const std.compress.deflate.CL_ORDER: [u8; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
-struct std.compress.deflate.BitWriter { acc: u64, nb: u64 }
-fn std.compress.deflate.BitWriter.new() -> BitWriter
-struct std.compress.deflate.CompressScratch { .. }
-fn std.compress.deflate.CompressScratch.new() -> CompressScratch
-fn std.compress.deflate.CompressScratch.reset(mut s: CompressScratch)
-struct std.compress.deflate.InflateScratch { .. }
-fn std.compress.deflate.InflateScratch.new() -> InflateScratch
-fn std.compress.deflate.InflateScratch.reset(mut s: InflateScratch)
-struct std.compress.deflate.InflatedInto { written: u64, consumed: u64 }
-enum std.compress.deflate.InflatePrefix { Complete { written: u64, consumed: u64 }, PrefixReached { written: u64, consumed: u64 }, NeedInput { written: u64, consumed: u64 } }
-enum std.compress.deflate.Alphabet { CodeLengths, Literals, Distances }
-fn std.compress.deflate.kraft_counts(lengths: [u8], alphabet: Alphabet) -> ([u16; 16], u32, u64) fails { Error }
-const std.compress.deflate.LENGTH_BASE: [u16; 29] = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
-const std.compress.deflate.LENGTH_EXTRA: [u8; 29] = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
-const std.compress.deflate.DIST_BASE: [u16; 30] = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
-const std.compress.deflate.DIST_EXTRA: [u8; 30] = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+struct std.compress.gzip.Huffman { counts: [u16; 16], symbols: buf<u16>, codes: buf<u32>, table: buf<u32>, root_bits: u64 }
 const std.compress.gzip.DEFAULT_MAX_OUT: u64 = 67_108_864
 const std.compress.gzip.WINDOW: u64 = 32_768
 const std.compress.gzip.EMIT_HIGH: u64 = 65_536
@@ -957,8 +945,6 @@ enum std.compress.gzip.Error { BadMagic, Corrupt, Truncated, ChecksumMismatch, O
 struct std.compress.gzip.Options { max_out: u64 = DEFAULT_MAX_OUT }
 fn std.compress.gzip.Options.standard() -> Options
 enum std.compress.gzip.Phase { Magic, Method, Flags, Mtime, Xfl, Os, ExtraLen, Extra, Name, Comment, HeaderCrc, BlockHeader, StoredLen, StoredData, Compressed, Trailer }
-struct std.compress.gzip.Bits { at: u64, buffer: u64, count: u64 }
-fn std.compress.gzip.Bits.empty() -> Bits
 struct std.compress.gzip.Decoder { .. }
 fn std.compress.gzip.Decoder.new() -> Decoder
 fn std.compress.gzip.Decoder.with_options(opts: Options) -> Decoder
@@ -981,9 +967,55 @@ fn std.compress.gzip.Reader.with_options(move fd: std.os.BorrowedFd, opts: Optio
 fn std.compress.gzip.Reader.next(mut r: Reader, mut out: Vec<u8>, max_step: u64) -> Option<u64> needs { std.os.Libc } fails { std.os.Errno, Error }
 fn std.compress.gzip.Reader.bytes_out(r: Reader) -> u64
 fn std.compress.gzip.decompress_fd(move fd: std.os.BorrowedFd, max_out: u64, sink: [u8] -> bool) -> u64 needs { std.os.Libc } fails { std.os.Errno, Error }
-struct std.compress.gzip.Huffman { counts: [u16; 16], symbols: buf<u16>, codes: buf<u32>, table: buf<u32>, root_bits: u64 }
 fn std.compress.gzip.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
 fn std.compress.gzip.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
+fn std.compress.zstd.frame_header_len(descriptor: u8) -> u64 fails { Error }
+fn std.compress.zstd.parse_block_header(input: [u8], block_limit: u64) -> BlockHeader fails { Error }
+fn std.compress.zstd.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
+fn std.compress.zstd.decompress_with_dict(input: [u8], dict: Dict, max_out: u64) -> Vec<u8> fails { Error }
+fn std.compress.zstd.decompress_with_scratch_into(input: [u8], max_out: u64, mut scratch: DecompressScratch, mut out: Vec<u8>) -> u64 fails { Error }
+fn std.compress.zstd.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
+fn std.compress.zstd.parse_frame_descriptor(input: [u8]) -> FrameHeaderInfo fails { Error }
+fn std.compress.zstd.inspect_frame_header(input: [u8]) -> FrameHeaderInfo fails { Error }
+fn std.compress.zstd.scan_frame(input: [u8]) -> (FrameHeaderInfo, u64) fails { Error }
+struct std.compress.zstd.Decoder { .. }
+fn std.compress.zstd.Decoder.new() -> Decoder
+fn std.compress.zstd.Decoder.with_dict(opts: DecodeOptions, dict: Dict) -> Decoder
+fn std.compress.zstd.Decoder.with_options(opts: DecodeOptions) -> Decoder
+fn std.compress.zstd.Decoder.push(mut d: Decoder, chunk: [u8], mut out: Vec<u8>) fails { Error }
+fn std.compress.zstd.Decoder.push_bounded(mut d: Decoder, chunk: [u8], max_step_out: u64, mut out: Vec<u8>) -> (u64, u64) fails { Error }
+fn std.compress.zstd.Decoder.drain_with(mut d: Decoder, chunk: [u8], max_step_out: u64, sink: [u8] -> () from { sink },) -> (u64, u64) fails { Error }
+fn std.compress.zstd.Decoder.take_pending(mut d: Decoder, max_len: u64) -> [u8] from { d } fails { Error }
+fn std.compress.zstd.Decoder.pending(d: view Decoder, max_len: u64) -> [u8] from { d }
+fn std.compress.zstd.Decoder.consume_pending(mut d: Decoder, n: u64) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.step(mut d: Decoder, chunk: [u8]) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish_reuse(mut d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish_with_reuse(mut d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish(move d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.finish_with(move d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
+fn std.compress.zstd.Decoder.bytes_out(d: Decoder) -> u64
+fn std.compress.zstd.Decoder.frames(d: Decoder) -> u64
+fn std.compress.zstd.Decoder.window_slides(d: Decoder) -> u64
+fn std.compress.zstd.Decoder.reset(mut d: Decoder)
+const std.compress.zstd.ONESHOT_WINDOW_LOG: u64 = 22
+fn std.compress.zstd.compress_options_with_scratch_into(input: [u8], options: EncodeOptions, mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
+fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: CompressScratch, mut out: Vec<u8>,) -> u64
+fn std.compress.zstd.compress_with_scratch(input: [u8], mut scratch: CompressScratch) -> Vec<u8>
+fn std.compress.zstd.compress(input: [u8]) -> Vec<u8>
+fn std.compress.zstd.compress_into(input: [u8], mut out: Vec<u8>) -> u64
+struct std.compress.zstd.Encoder { .. }
+fn std.compress.zstd.Encoder.new() -> Encoder
+fn std.compress.zstd.Encoder.with_options(opts: EncodeOptions) -> Encoder
+fn std.compress.zstd.Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder
+fn std.compress.zstd.write_frame_header(opts: EncodeOptions, dict_id: u32, compact: bool, mut out: Vec<u8>)
+fn std.compress.zstd.Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>)
+fn std.compress.zstd.Encoder.flush(mut e: Encoder, mut out: Vec<u8>)
+fn std.compress.zstd.Encoder.finish_reuse(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError }
+fn std.compress.zstd.Encoder.finish(move e: Encoder, mut out: Vec<u8>) fails { EncodeError }
+fn std.compress.zstd.Encoder.bytes_in(e: Encoder) -> u64
+fn std.compress.zstd.Encoder.reset(mut e: Encoder)
+fn std.compress.zstd.compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8>
+fn std.compress.zstd.compress_with_dict(input: [u8], dict: Dict) -> Vec<u8>
 const std.compress.zstd.DEFAULT_MAX_OUT: u64 = 67_108_864
 enum std.compress.zstd.Error { BadMagic, Corrupt, OutputTooLarge, UnsupportedDict, DictMismatch, WindowTooLarge, ChecksumMismatch, Truncated }
 const std.compress.zstd.FRAME_MAGIC: u64 = 0xfd2f_b528
@@ -1015,52 +1047,6 @@ struct std.compress.zstd.DecompressScratch { .. }
 fn std.compress.zstd.DecompressScratch.new() -> DecompressScratch
 struct std.compress.zstd.CompressScratch { .. }
 fn std.compress.zstd.CompressScratch.new() -> CompressScratch
-fn std.compress.zstd.frame_header_len(descriptor: u8) -> u64 fails { Error }
-fn std.compress.zstd.parse_block_header(input: [u8], block_limit: u64) -> BlockHeader fails { Error }
-fn std.compress.zstd.decompress(input: [u8], max_out: u64) -> Vec<u8> fails { Error }
-fn std.compress.zstd.decompress_with_dict(input: [u8], dict: Dict, max_out: u64) -> Vec<u8> fails { Error }
-fn std.compress.zstd.decompress_with_scratch_into(input: [u8], max_out: u64, mut scratch: DecompressScratch, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.decompress_into(input: [u8], max_out: u64, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.parse_frame_descriptor(input: [u8]) -> FrameHeaderInfo fails { Error }
-fn std.compress.zstd.inspect_frame_header(input: [u8]) -> FrameHeaderInfo fails { Error }
-fn std.compress.zstd.scan_frame(input: [u8]) -> (FrameHeaderInfo, u64) fails { Error }
-struct std.compress.zstd.Decoder { .. }
-fn std.compress.zstd.Decoder.new() -> Decoder
-fn std.compress.zstd.Decoder.with_dict(opts: DecodeOptions, dict: Dict) -> Decoder
-fn std.compress.zstd.Decoder.with_options(opts: DecodeOptions) -> Decoder
-fn std.compress.zstd.Decoder.push(mut d: Decoder, chunk: [u8], mut out: Vec<u8>) fails { Error }
-fn std.compress.zstd.Decoder.push_bounded(mut d: Decoder, chunk: [u8], max_step_out: u64, mut out: Vec<u8>) -> (u64, u64) fails { Error }
-fn std.compress.zstd.Decoder.drain_with(mut d: Decoder, chunk: [u8], max_step_out: u64, sink: [u8] -> () from { sink },) -> (u64, u64) fails { Error }
-fn std.compress.zstd.Decoder.take_pending(mut d: Decoder, max_len: u64) -> [u8] from { d } fails { Error }
-fn std.compress.zstd.Decoder.pending(d: view Decoder, max_len: u64) -> [u8] from { d }
-fn std.compress.zstd.Decoder.consume_pending(mut d: Decoder, n: u64) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.step(mut d: Decoder, chunk: [u8]) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish_reuse(mut d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish_with_reuse(mut d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish(move d: Decoder, mut out: Vec<u8>) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.finish_with(move d: Decoder, sink: [u8] -> () from { sink },) -> u64 fails { Error }
-fn std.compress.zstd.Decoder.bytes_out(d: Decoder) -> u64
-fn std.compress.zstd.Decoder.frames(d: Decoder) -> u64
-fn std.compress.zstd.Decoder.window_slides(d: Decoder) -> u64
-fn std.compress.zstd.Decoder.reset(mut d: Decoder)
-const std.compress.zstd.ONESHOT_WINDOW_LOG: u64 = 22
-fn std.compress.zstd.compress_with_scratch_into(input: [u8], mut scratch: CompressScratch, mut out: Vec<u8>) -> u64
-fn std.compress.zstd.compress_with_scratch(input: [u8], mut scratch: CompressScratch) -> Vec<u8>
-fn std.compress.zstd.compress(input: [u8]) -> Vec<u8>
-fn std.compress.zstd.compress_into(input: [u8], mut out: Vec<u8>) -> u64
-struct std.compress.zstd.Encoder { .. }
-fn std.compress.zstd.Encoder.new() -> Encoder
-fn std.compress.zstd.Encoder.with_options(opts: EncodeOptions) -> Encoder
-fn std.compress.zstd.Encoder.with_dict(opts: EncodeOptions, dict: Dict) -> Encoder
-fn std.compress.zstd.write_frame_header(opts: EncodeOptions, dict_id: u32, compact: bool, mut out: Vec<u8>)
-fn std.compress.zstd.Encoder.push(mut e: Encoder, chunk: [u8], mut out: Vec<u8>)
-fn std.compress.zstd.Encoder.flush(mut e: Encoder, mut out: Vec<u8>)
-fn std.compress.zstd.Encoder.finish_reuse(mut e: Encoder, mut out: Vec<u8>) fails { EncodeError }
-fn std.compress.zstd.Encoder.finish(move e: Encoder, mut out: Vec<u8>) fails { EncodeError }
-fn std.compress.zstd.Encoder.bytes_in(e: Encoder) -> u64
-fn std.compress.zstd.Encoder.reset(mut e: Encoder)
-fn std.compress.zstd.compress_with_dict_options(input: [u8], dict: Dict, opts: EncodeOptions) -> Vec<u8>
-fn std.compress.zstd.compress_with_dict(input: [u8], dict: Dict) -> Vec<u8>
 trait std.Copy
 trait std.Clone
 trait std.Discard
@@ -1090,6 +1076,9 @@ fn std.cpu.has_avx512_v4() -> bool
 fn std.cpu.has_avx512_vnni() -> bool
 fn std.cpu.has_avx512_vbmi2() -> bool
 fn std.cpu.has_avx512_bitalg() -> bool
+fn std.cpu.has_avx512_vbmi() -> bool
+fn std.cpu.has_aes() -> bool
+fn std.cpu.has_vaes() -> bool
 const std.crypto.AEAD_NONCE_LEN: u64 = 12
 const std.crypto.AEAD_TAG_LEN: u64 = 16
 enum std.crypto.AeadSealError { InputTooLong }
@@ -1118,6 +1107,7 @@ fn std.crypto.AesGcmKey.seal(k: AesGcmKey, nonce: [u8], aad: [u8], plain: [u8], 
 fn std.crypto.AesGcmKey.seal_into(k: AesGcmKey, nonce: [u8; 12], aad: [u8], plain: [u8], mut out: [u8],) fails { AeadError } requires (k.rounds == 10u8 || k.rounds == 14u8) && out.len >= 16 && out.len - 16 == plain.len
 fn std.crypto.AesGcmKey.open(k: AesGcmKey, nonce: [u8], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
 impl std.crypto.Wipe for std.crypto.AesGcmKey
+impl std.Show for std.crypto.AesGcmKey
 fn std.crypto.aes_gcm_seal(key: [u8], nonce: [u8], aad: [u8], plain: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
 fn std.crypto.aes_gcm_open(key: [u8], nonce: [u8], aad: [u8], sealed: [u8], mut out: std.bytes.Bytes,) fails { AeadError }
 const std.crypto.ARGON2_VERSION_13: u32 = 0x13u32
@@ -1309,6 +1299,7 @@ fn std.Redacted.into_inner<T>(move r: std.Redacted<T>) -> T
 fn std.Redacted.eq_bytes<T: std.crypto.SecretBytes>(r: std.Redacted<T>, candidate: [u8]) -> bool
 fn std.Redacted.eq_str(r: std.Redacted<str>, candidate: str) -> bool
 impl<T: ?Discard> std.Show for std.Redacted<T>
+impl<T: std.Json> std.Json for std.Redacted<T>
 const std.crypto.SCRYPT_MIN_LOG_N: u8 = 1u8
 const std.crypto.SCRYPT_MAX_LOG_N: u8 = 22u8
 const std.crypto.SCRYPT_MIN_R: u32 = 1u32
@@ -1338,7 +1329,7 @@ linear struct std.crypto.Secret<T> { .. }
 impl<T: ?Discard> std.Show for std.crypto.Secret<T>
 fn std.crypto.Secret.new<T: Wipe>(move value: T) -> Secret<T>
 fn std.crypto.Secret.init_with<T: Wipe>(move initial: T, init: (mut T) -> () from { init }) -> Secret<T>
-fn std.crypto.Secret.from_mut<T: Wipe>(mut src: T) -> Secret<T>
+fn std.crypto.Secret.from_mut<T: Wipe + std.Storable>(mut src: T) -> Secret<T>
 fn std.crypto.Secret.expose_bytes<T: SecretBytes>(s: Secret<T>) -> [u8] from { s }
 fn std.crypto.Secret.with_bytes<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: [u8] -> R from { f }) -> R
 fn std.crypto.Secret.with_bytes_try<T: SecretBytes, R: ?Discard>(s: Secret<T>, f: [u8] -> R from { f } fails E) -> R fails E
@@ -1511,6 +1502,7 @@ fn std.crypto.sha384(data: [u8]) -> [u8; 48]
 fn std.crypto.sha512(data: [u8]) -> [u8; 64]
 struct std.crypto.SipKey { priv k0: u64, priv k1: u64 }
 impl std.crypto.Wipe for std.crypto.SipKey
+impl std.Show for std.crypto.SipKey
 fn std.crypto.SipKey.from_bytes(key: [u8; 16]) -> SipKey
 fn std.crypto.SipKey.random() -> SipKey needs { std.sys.Random } fails { std.os.Errno }
 fn std.crypto.SipKey.hash13(k: SipKey, data: [u8]) -> u64
@@ -1743,7 +1735,6 @@ fn std.hash.Blake3.derive_key(context: str) -> std.hash.Blake3
 fn std.hash.Blake3.derive_key_from_cv(cv: [u32; 8]) -> std.hash.Blake3
 fn std.hash.Blake3.reset(mut h: std.hash.Blake3)
 fn std.hash.Blake3.volatile_zero(mut h: std.hash.Blake3)
-fn std.hash.Blake3.push_subtree_cv(mut h: std.hash.Blake3, cv: [u32; 8], shift: u64) requires h.blocks == 0 && h.block_len == 0 && shift < 54 && (h.chunks & ((1u64 << shift) - 1u64)) == 0 && h.chunks < (1u64 << 54) - (1u64 << shift)
 fn std.hash.Blake3.update(mut h: std.hash.Blake3, bytes: [u8])
 fn std.hash.Blake3.finish(h: std.hash.Blake3) -> [u8; 32]
 fn std.hash.Blake3.finish_into(h: std.hash.Blake3, mut out: [u8])
@@ -1754,6 +1745,7 @@ fn std.hash.blake3_parent_root(left: [u32; 8], right: [u32; 8]) -> [u8; 32]
 fn std.hash.blake3(bytes: [u8]) -> [u8; 32]
 fn std.hash.blake3_keyed(key: [u8; 32], bytes: [u8]) -> [u8; 32]
 fn std.hash.blake3_tag(key: [u32; 8], a: u64, b: u64, c: u64, e: u64) -> (u64, u64)
+fn std.hash.blake3_derive_key_from_cv(cv: [u32; 8], material: [u8]) -> [u8; 32]
 fn std.hash.blake3_derive_key(context: str, material: [u8]) -> [u8; 32]
 struct std.hash.Xxh64 { .. }
 fn std.hash.Xxh64.new(seed: u64) -> std.hash.Xxh64
@@ -1810,7 +1802,7 @@ fn std.BinaryHeap.into_vec<T>(move h: std.BinaryHeap<T>) -> Vec<T>
 impl<T> Default for std.BinaryHeap<T>
 const std.hot.TLS_HELD_HOT_LEASE: u64 = 264u64
 const std.hot.TLS_HOT_LEASE_UNWIND_ABI: u64 = 272u64
-const std.hot.HOT_LEASE_UNWIND_ABI: u64 = 1u64
+const std.hot.HOT_LEASE_UNWIND_ABI: u64 = 2u64
 const std.hot.HOT_LEASE_NODE_PREV: u64 = 0u64
 const std.hot.HOT_LEASE_NODE_ENTRY: u64 = 8u64
 const std.hot.HOT_LEASE_NODE_EXPECTED: u64 = 16u64
@@ -1900,7 +1892,7 @@ fn std.iter.inclusive_bound<T>(move end: T) -> T
 struct std.InclusiveRange { cur: u64, end: u64, done: bool }
 fn std.iter.range_inclusive(start: u64, end: u64) -> std.InclusiveRange
 impl std.Iter<u64> for std.InclusiveRange
-fn std.iter.filter_map_fold<T, U, Acc>(xs: [T], move init: Acc, keep: T -> bool, transform: T -> U from { transform }, step: (move Acc, move U) -> Acc from { init, transform, step },) -> Acc
+fn std.iter.filter_map_fold<T, U: std.Storable, Acc: std.Storable>(xs: [T], move init: Acc, keep: T -> bool, transform: T -> U from { transform }, step: (move Acc, move U) -> Acc from { init, transform, step },) -> Acc
 enum std.json.Token { Open, Close, OpenList, CloseList, Comma, Colon, Str, Number, True, False, Null, End, Missing, Other }
 struct std.json.Bad { at: u64, field: Option<str> = Option.None, expected: str, found: std.json.Token }
 struct std.json.Location { offset: u64, line: u64, column: u64 }
@@ -2357,6 +2349,7 @@ fn std.SecureMap.new<K, V>() -> SecureMap<K, V> needs { std.sys.Random } fails {
 fn std.SecureMap.with_key<K, V>(key: std.crypto.SipKey) -> SecureMap<K, V>
 fn std.SecureMap.with_capacity<K, V>(cap: u64) -> SecureMap<K, V> needs { std.sys.Random } fails { std.sys.IoError }
 fn std.SecureMap.with_key_and_capacity<K, V>(key: std.crypto.SipKey, cap: u64) -> SecureMap<K, V>
+fn std.SecureMap.capacity_bytes<K, V>(cap: u64) -> Option<u64>
 fn std.SecureMap.len<K, V>(m: SecureMap<K, V>) -> u64
 fn std.SecureMap.is_empty<K, V>(m: SecureMap<K, V>) -> bool
 fn std.SecureMap.contains<K: Eq + SipHash, V>(m: SecureMap<K, V>, k: K) -> bool
@@ -2546,14 +2539,15 @@ fn std.mem.swap<T: std.Storable + ?Discard>(mut a: T, mut b: T)
 fn std.mem.take<T: std.Default + std.Storable + ?Discard>(mut place: T) -> T
 fn std.mem.trim_heap() -> bool
 struct std.Box<T> { .. }
-fn std.Box.new<T>(move value: T) -> std.Box<T>
-fn std.Box.is_empty<T>(b: std.Box<T>) -> bool
-fn std.Box.view_of<T>(b: std.Box<T>) -> [T] from { b }
+fn std.Box.new<T: ?Discard>(move value: T) -> std.Box<T>
+fn std.Box.is_empty<T: ?Discard>(b: std.Box<T>) -> bool
+fn std.Box.view_of<T: ?Discard>(b: std.Box<T>) -> [T] from { b }
 fn std.Box.view_of_mut<T>(mut b: std.Box<T>) -> [T] from { b }
 fn std.Box.get<T: std.Clone>(b: std.Box<T>) -> T
-fn std.Box.view<T>(b: std.Box<T>) -> view T from { b }
+fn std.Box.view<T: ?Discard>(b: std.Box<T>) -> view T from { b }
 fn std.Box.set<T>(mut b: std.Box<T>, move value: T)
 fn std.Box.take<T>(mut b: std.Box<T>) -> T
+fn std.Box.into_inner<T: ?Discard>(move b: std.Box<T>) -> T
 impl<T: std.Eq> std.Eq for std.Box<T>
 impl<T: std.Ord> std.Ord for std.Box<T>
 impl<T: std.Hash> std.Hash for std.Box<T>
@@ -2572,8 +2566,7 @@ fn std.ReadMap.byte(m: std.ReadMap, at: u64) -> Option<u8>
 fn std.ReadMap.read_slice(m: std.ReadMap, off: u64, len: u64, mut buf: [u8]) -> u64
 fn std.ReadMap.read_into(m: std.ReadMap, off: u64, mut buf: [u8]) -> bool
 fn std.ReadMap.read_le(m: std.ReadMap, off: u64, width: u64) -> u64
-enum std.MmapAdvice { Normal, Random, Sequential, WillNeed, DontNeed }
-fn std.ReadMap.advise(m: std.ReadMap, advice: std.MmapAdvice) fails { std.os.Errno }
+fn std.ReadMap.advise(m: std.ReadMap, advice: std.sys.AccessAdvice) fails { std.os.Errno }
 fn std.ReadMap.close(move m: std.ReadMap) fails { std.os.Errno }
 enum std.MmapTableError { Truncated { have: u64, need: u64 }, BadMagic, UnsupportedVersion { version: u32 }, BadReserved { value: u64 }, TooManyEntries { count: u64 }, SizeMismatch { have: u64, expected: u64 }, BadFanout { bucket: u64 }, BadOffsets, ChecksumMismatch, DuplicateKey { index: u64 } }
 struct std.MmapTableHeader { count: u64, keys_off: u64, offsets_off: u64, values_off: u64, values_len: u64, total_len: u64 }
@@ -2641,7 +2634,7 @@ struct std.meta.Source { selection: std.meta.Selection, param: u32, steps: std.V
 struct std.meta.FromRow { root: std.meta.Escaping, origins: std.Vec<std.meta.Source> }
 struct std.meta.FromClause { rows: std.Vec<std.meta.FromRow> }
 enum std.meta.Default { Required, Computed, Literal { value: std.meta.Literal } }
-struct std.meta.Field { name: str, ty: std.meta.Ty, born: str, attrs: std.Vec<std.meta.AttrArg>, refined: std.Option<std.meta.Refined>, default: std.meta.Default = std.meta.Default.Required, doc: str = "", private: bool = false }
+struct std.meta.Field { name: str, ty: std.meta.Ty, born: str, attrs: std.Vec<std.meta.AttrArg>, refined: std.Option<std.meta.Refined>, default: std.meta.Default = std.meta.Default.Required, doc: str = "", private: bool = false, may_borrow: bool = false }
 struct std.meta.Refined { base: std.meta.Ty, name: str, rule: str, holds: std.meta.Def }
 struct std.meta.Variant { name: str, fields: std.Vec<std.meta.Field>, attrs: std.Vec<std.meta.AttrArg>, doc: str = "", positional: bool = false, private: bool = false }
 struct std.meta.AttrArg { key: str, value: std.meta.AttrValue }
@@ -2779,7 +2772,7 @@ fn std.meta.derive_json(s: std.meta.Schema) -> std.meta.DerivePlan
 fn std.meta.derive_json_schema(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused }
 trait std.Name
 fn std.Name.name(x: Self) -> str from {}
-struct std.NameAttrs { text: str = "" }
+struct std.NameAttrs { text: str }
 fn std.meta.derive_name(s: std.meta.Schema) -> std.meta.DerivePlan
 trait std.FromName
 fn std.FromName.from_name(text: str) -> std.Option<Self> from {}
@@ -3208,6 +3201,7 @@ fn std.Option.map<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> U 
 fn std.Option.map_or<T: ?Discard, U>(move o: Option<T>, move default: U, f: (move T) -> U fails E) -> U fails E
 fn std.Option.and_then<T: ?Discard, U: ?Discard>(move o: Option<T>, f: (move T) -> Option<U> fails E) -> Option<U> fails E
 fn std.Option.ok_or<T: ?Discard, X>(move o: Option<T>, move error: X) -> Result<T, X>
+fn std.Option.cloned<T: std.Clone>(o: Option<view T>) -> Option<T>
 fn std.Result.is_err<T: ?Discard, X: ?Discard>(r: Result<T, X>) -> bool
 fn std.Ordering.then(o: Ordering, other: Ordering) -> Ordering
 fn std.Ordering.then_with(o: Ordering, make: () -> Ordering fails E) -> Ordering fails E
@@ -3845,6 +3839,7 @@ fn std.path.is_under_in(flavor: PathFlavor, path: str, dir: str) -> bool
 fn std.path.trim_dir_in(flavor: PathFlavor, p: str) -> str
 fn std.path.temp_base_of_in(flavor: PathFlavor, from_env: str) -> str
 fn std.path.join_in(flavor: PathFlavor, base: str, child: str) -> str
+fn std.path.anchor_in(flavor: PathFlavor, base: str, path: str) -> str
 fn std.path.parent_view_in(flavor: PathFlavor, p: str) -> std.Option<view str>
 fn std.path.parent_in(flavor: PathFlavor, p: str) -> str fails { std.NotFound }
 fn std.path.file_name_view_in(flavor: PathFlavor, p: str) -> std.Option<view str>
@@ -4702,6 +4697,90 @@ fn std.simd.u32x8.clamp(v: simd<u32, 8>, lo: u32, hi: u32) -> simd<u32, 8> requi
 fn std.simd.u32x8.wrapping_add(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8>
 fn std.simd.u32x8.wrapping_sub(a: simd<u32, 8>, b: simd<u32, 8>) -> simd<u32, 8>
 fn std.simd.u32x8.to_f32(v: simd<u32, 8>) -> simd<f32, 8>
+fn std.simd.u32x16.splat(x: u32) -> simd<u32, 16> = @intrinsic("simd_splat")
+fn std.simd.u32x16.from_array(a: [u32; 16]) -> simd<u32, 16> = @intrinsic("simd_from_array")
+fn std.simd.u32x16.to_array(v: simd<u32, 16>) -> [u32; 16] = @intrinsic("simd_to_array")
+fn std.simd.u32x16.lane(v: simd<u32, 16>, i: u64) -> u32 = @intrinsic("simd_lane")
+fn std.simd.u32x16.load(bytes: [u8], at: u64) -> simd<u32, 16> = @intrinsic("simd_load")
+fn std.simd.u32x16.store(v: simd<u32, 16>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.u32x16.load_slice(xs: [u32], at: u64) -> simd<u32, 16> = @intrinsic("simd_load_slice")
+fn std.simd.u32x16.store_slice(v: simd<u32, 16>, mut dst: [u32], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.u32x16.popcount(v: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_popcount")
+fn std.simd.u32x16.reduce_add(v: simd<u32, 16>) -> u32 = @intrinsic("simd_reduce_add")
+fn std.simd.u32x16.rotate_right(v: simd<u32, 16>, n: u32) -> simd<u32, 16> = @intrinsic("rotate_right")
+fn std.simd.u32x16.rotate_left(v: simd<u32, 16>, n: u32) -> simd<u32, 16> = @intrinsic("rotate_left")
+fn std.simd.u32x16.select(m: simd<bool, 16>, t: simd<u32, 16>, f: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_select")
+fn std.simd.u32x16.sat_add(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_sat_add")
+fn std.simd.u32x16.sat_sub(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16> = @intrinsic("simd_sat_sub")
+fn std.simd.u32x16.min(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
+fn std.simd.u32x16.max(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
+fn std.simd.u32x16.reduce_min(v: simd<u32, 16>) -> u32
+fn std.simd.u32x16.reduce_max(v: simd<u32, 16>) -> u32
+fn std.simd.u32x16.wrapping_add(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
+fn std.simd.u32x16.wrapping_sub(a: simd<u32, 16>, b: simd<u32, 16>) -> simd<u32, 16>
+fn std.simd.u64x2.splat(x: u64) -> simd<u64, 2> = @intrinsic("simd_splat")
+fn std.simd.u64x2.from_array(a: [u64; 2]) -> simd<u64, 2> = @intrinsic("simd_from_array")
+fn std.simd.u64x2.to_array(v: simd<u64, 2>) -> [u64; 2] = @intrinsic("simd_to_array")
+fn std.simd.u64x2.lane(v: simd<u64, 2>, i: u64) -> u64 = @intrinsic("simd_lane")
+fn std.simd.u64x2.load(bytes: [u8], at: u64) -> simd<u64, 2> = @intrinsic("simd_load")
+fn std.simd.u64x2.store(v: simd<u64, 2>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.u64x2.load_slice(xs: [u64], at: u64) -> simd<u64, 2> = @intrinsic("simd_load_slice")
+fn std.simd.u64x2.store_slice(v: simd<u64, 2>, mut dst: [u64], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.u64x2.popcount(v: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_popcount")
+fn std.simd.u64x2.reduce_add(v: simd<u64, 2>) -> u64 = @intrinsic("simd_reduce_add")
+fn std.simd.u64x2.rotate_right(v: simd<u64, 2>, n: u64) -> simd<u64, 2> = @intrinsic("rotate_right")
+fn std.simd.u64x2.rotate_left(v: simd<u64, 2>, n: u64) -> simd<u64, 2> = @intrinsic("rotate_left")
+fn std.simd.u64x2.select(m: simd<bool, 2>, t: simd<u64, 2>, f: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_select")
+fn std.simd.u64x2.sat_add(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_sat_add")
+fn std.simd.u64x2.sat_sub(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x2.min(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
+fn std.simd.u64x2.max(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
+fn std.simd.u64x2.reduce_min(v: simd<u64, 2>) -> u64
+fn std.simd.u64x2.reduce_max(v: simd<u64, 2>) -> u64
+fn std.simd.u64x2.wrapping_add(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
+fn std.simd.u64x2.wrapping_sub(a: simd<u64, 2>, b: simd<u64, 2>) -> simd<u64, 2>
+fn std.simd.u64x4.splat(x: u64) -> simd<u64, 4> = @intrinsic("simd_splat")
+fn std.simd.u64x4.from_array(a: [u64; 4]) -> simd<u64, 4> = @intrinsic("simd_from_array")
+fn std.simd.u64x4.to_array(v: simd<u64, 4>) -> [u64; 4] = @intrinsic("simd_to_array")
+fn std.simd.u64x4.lane(v: simd<u64, 4>, i: u64) -> u64 = @intrinsic("simd_lane")
+fn std.simd.u64x4.load(bytes: [u8], at: u64) -> simd<u64, 4> = @intrinsic("simd_load")
+fn std.simd.u64x4.store(v: simd<u64, 4>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.u64x4.load_slice(xs: [u64], at: u64) -> simd<u64, 4> = @intrinsic("simd_load_slice")
+fn std.simd.u64x4.store_slice(v: simd<u64, 4>, mut dst: [u64], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.u64x4.popcount(v: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_popcount")
+fn std.simd.u64x4.reduce_add(v: simd<u64, 4>) -> u64 = @intrinsic("simd_reduce_add")
+fn std.simd.u64x4.rotate_right(v: simd<u64, 4>, n: u64) -> simd<u64, 4> = @intrinsic("rotate_right")
+fn std.simd.u64x4.rotate_left(v: simd<u64, 4>, n: u64) -> simd<u64, 4> = @intrinsic("rotate_left")
+fn std.simd.u64x4.select(m: simd<bool, 4>, t: simd<u64, 4>, f: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_select")
+fn std.simd.u64x4.sat_add(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_sat_add")
+fn std.simd.u64x4.sat_sub(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x4.min(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
+fn std.simd.u64x4.max(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
+fn std.simd.u64x4.reduce_min(v: simd<u64, 4>) -> u64
+fn std.simd.u64x4.reduce_max(v: simd<u64, 4>) -> u64
+fn std.simd.u64x4.wrapping_add(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
+fn std.simd.u64x4.wrapping_sub(a: simd<u64, 4>, b: simd<u64, 4>) -> simd<u64, 4>
+fn std.simd.u64x8.splat(x: u64) -> simd<u64, 8> = @intrinsic("simd_splat")
+fn std.simd.u64x8.from_array(a: [u64; 8]) -> simd<u64, 8> = @intrinsic("simd_from_array")
+fn std.simd.u64x8.to_array(v: simd<u64, 8>) -> [u64; 8] = @intrinsic("simd_to_array")
+fn std.simd.u64x8.lane(v: simd<u64, 8>, i: u64) -> u64 = @intrinsic("simd_lane")
+fn std.simd.u64x8.load(bytes: [u8], at: u64) -> simd<u64, 8> = @intrinsic("simd_load")
+fn std.simd.u64x8.store(v: simd<u64, 8>, mut dst: [u8], at: u64) = @intrinsic("simd_store")
+fn std.simd.u64x8.load_slice(xs: [u64], at: u64) -> simd<u64, 8> = @intrinsic("simd_load_slice")
+fn std.simd.u64x8.store_slice(v: simd<u64, 8>, mut dst: [u64], at: u64) = @intrinsic("simd_store_slice")
+fn std.simd.u64x8.popcount(v: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_popcount")
+fn std.simd.u64x8.reduce_add(v: simd<u64, 8>) -> u64 = @intrinsic("simd_reduce_add")
+fn std.simd.u64x8.rotate_right(v: simd<u64, 8>, n: u64) -> simd<u64, 8> = @intrinsic("rotate_right")
+fn std.simd.u64x8.rotate_left(v: simd<u64, 8>, n: u64) -> simd<u64, 8> = @intrinsic("rotate_left")
+fn std.simd.u64x8.select(m: simd<bool, 8>, t: simd<u64, 8>, f: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_select")
+fn std.simd.u64x8.sat_add(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_sat_add")
+fn std.simd.u64x8.sat_sub(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8> = @intrinsic("simd_sat_sub")
+fn std.simd.u64x8.min(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
+fn std.simd.u64x8.max(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
+fn std.simd.u64x8.reduce_min(v: simd<u64, 8>) -> u64
+fn std.simd.u64x8.reduce_max(v: simd<u64, 8>) -> u64
+fn std.simd.u64x8.wrapping_add(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
+fn std.simd.u64x8.wrapping_sub(a: simd<u64, 8>, b: simd<u64, 8>) -> simd<u64, 8>
 fn std.simd.f32x4.from_array(a: [f32; 4]) -> simd<f32, 4> = @intrinsic("simd_from_array")
 fn std.simd.f32x4.to_array(v: simd<f32, 4>) -> [f32; 4] = @intrinsic("simd_to_array")
 fn std.simd.f32x4.splat(x: f32) -> simd<f32, 4> = @intrinsic("simd_splat")
@@ -4896,7 +4975,7 @@ fn std.simd.f16x2.reduce_min(v: simd<f16, 2>) -> f16
 fn std.simd.f16x2.reduce_max(v: simd<f16, 2>) -> f16
 fn std.simd.f16x2.clamp(v: simd<f16, 2>, lo: f16, hi: f16) -> simd<f16, 2> requires lo <= hi
 fn std.simd.f16x2.to_f32(v: simd<f16, 2>) -> simd<f32, 2>
-fn std.slice.new<T>(len: u64, init: T) -> [T] needs { std.mem.Arena } = @intrinsic("region_slice_new")
+fn std.slice.new<T: std.Clone>(len: u64, init: T) -> [T] needs { std.mem.Arena } = @intrinsic("region_slice_new")
 fn std.slice.len<T: ?Discard>(xs: [T]) -> u64 = @intrinsic("slice_len")
 fn std.slice.is_empty<T: ?Discard>(xs: [T]) -> bool
 fn std.slice.swap<T: ?Discard>(mut xs: [T], i: u64, j: u64)
@@ -5001,12 +5080,6 @@ const std.sync.CACHE_LINE_BYTES: u64 = 128u64
 struct std.sync.CachePadded<T> { value: T }
 fn std.sync.CachePadded.new<T: ?Discard>(move value: T) -> CachePadded<T>
 fn std.sync.CachePadded.into_inner<T: ?Discard>(move p: CachePadded<T>) -> T
-struct std.cell.Cell<T> { .. }
-fn std.cell.Cell.new<T: std.Copy + std.Storable>(move value: T) -> Cell<T>
-fn std.cell.Cell.get<T: std.Copy + std.Storable>(c: Cell<T>) -> T
-fn std.cell.Cell.set<T: std.Copy + std.Storable>(c: Cell<T>, move value: T)
-fn std.cell.Cell.replace<T: std.Copy + std.Storable>(c: Cell<T>, move value: T) -> T
-fn std.cell.Cell.into_inner<T: std.Copy + std.Storable>(move c: Cell<T>) -> T = @intrinsic("atomic_into_inner")
 enum std.sync.SendError<T> { Full { item: T }, Closed { item: T } }
 enum std.sync.TryRecvError { Empty, Closed }
 enum std.sync.RecvTimeoutError { Timeout, Closed }
@@ -5191,8 +5264,8 @@ fn std.sys.Process.kill(pid: u64, sig: i32) fails { std.os.Errno }
 fn std.sys.Process.ignore_sigpipe()
 fn std.sys.Process.exit(code: u8)
 fn std.sys.allows_native_spawn() -> bool needs { std.sys.Process }
-enum std.sys.FileAdvice { Normal, Random, Sequential, WillNeed, DontNeed }
-fn std.sys.advise_file(fd: std.os.BorrowedFd, offset: u64, len: u64, advice: std.sys.FileAdvice) needs { std.sys.Fs } fails { std.sys.IoError }
+enum std.sys.AccessAdvice { Normal, Random, Sequential, WillNeed, DontNeed }
+fn std.sys.advise_file(fd: std.os.BorrowedFd, offset: u64, len: u64, advice: std.sys.AccessAdvice) needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.set_file_nocache(fd: std.os.BorrowedFd, enabled: bool) needs { std.sys.Fs } fails { std.sys.IoError }
 enum std.sys.CapState { Yes, No, Denied }
 enum std.sys.Cap { IoUring, IoUringDeferTaskrun, IoUringNoSqarray, MembarrierPrivateExpedited, Epoll, Kqueue, Iocp, OsSyncWait, WaitOnAddress }
@@ -5212,6 +5285,7 @@ layer std.sys.Caps.Empty: std.sys.Caps
 layer std.sys.Caps.Denied: std.sys.Caps
 fn std.sys.caps_snapshot() -> std.sys.CapSnapshot needs { std.sys.Caps }
 enum std.sys.ColorMode { Never, Always, Auto }
+enum std.sys.ColorDepth { Mono, C16, C256, Truecolor }
 fn std.sys.ColorMode.parse(text: str) -> std.sys.ColorMode fails { std.Malformed }
 fn std.sys.ColorMode.is_enabled(c: std.sys.ColorMode, fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc }
 const std.sys.DNS_MAX_HOST_LEN: u64 = 253
@@ -5667,6 +5741,7 @@ fn std.sys.Net.local_addrs() -> Vec<std.sys.Ipv4Addr> fails { std.sys.IoError }
 fn std.sys.Net.join_multicast_v4(_fd: std.os.Fd, _multiaddr: std.sys.Ipv4Addr, _interface: std.sys.Ipv4Addr) fails { std.sys.IoError }
 fn std.sys.Net.set_mark(_fd: std.os.Fd, _mark: u32) fails { std.sys.IoError }
 fn std.sys.Net.set_broadcast(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError }
+fn std.sys.Net.set_v6_only(_fd: std.os.Fd, _on: bool) fails { std.sys.IoError }
 fn std.sys.Net.connect_fd(_fd: std.os.Fd, _addr: std.sys.SocketAddr) fails { std.sys.IoError }
 fn std.sys.Net.close(move fd: std.os.Fd) fails { std.sys.IoError }
 fn std.sys.Net.recv(fd: std.os.Fd, mut into: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError }
@@ -5736,7 +5811,6 @@ fn std.sys.pal_watch_darwin_take_overrun(ctx: std.sys.DarwinWatchCtx) -> u64 nee
 fn std.sys.pal_watch_darwin_wait(h: std.sys.DarwinWatchHandles, timeout_ms: i32) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.pal_watch_linux_open() -> std.sys.LinuxWatchHandles needs { std.sys.Fs } fails { std.sys.IoError }
 fn std.sys.pal_watch_linux_add_watch(ifd: i32, path: [u8], mask: u32) -> i32 needs { std.sys.Fs }
-fn std.sys.pal_watch_linux_add_watch_batch(ifd: i32, paths: Vec<std.bytes.Bytes>, mask: u32, mut out_wds: Vec<i32>,) needs { std.sys.Fs }
 fn std.sys.pal_watch_linux_list_subdirs(dir: [u8], follow_dir: bool, mut out_names: Vec<std.bytes.Bytes>,) -> bool needs { std.sys.Fs }
 fn std.sys.pal_watch_linux_rm_watch(ifd: i32, wd: i32) needs { std.sys.Fs }
 fn std.sys.pal_watch_linux_wait(ep: i32, timeout_ms: i32) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
@@ -5809,7 +5883,6 @@ fn std.sys.win_check_find_fallback_path(units: [u16], len: u64) -> std.sys.WinFi
 enum std.sys.WinStatFollow { Follow, NoFollow }
 enum std.sys.WinFindFallbackOutcome { Accept { tag: u32 }, Fail { code: i32 } }
 fn std.sys.win_find_fallback_decision(attrs: u32, reserved0: u32, follow: std.sys.WinStatFollow, trimmed_len: u64, path_len: u64, gle: u32,) -> std.sys.WinFindFallbackOutcome
-fn std.sys.win_join_wide_path(base_units: [u16], rel: str) -> Vec<u16>
 fn std.sys.win_nt_rel_wide(rel: str) -> Option<Vec<u16>>
 const std.sys.WIN_ENABLE_PROCESSED_INPUT: u32 = 0x0001u32
 const std.sys.WIN_ENABLE_LINE_INPUT: u32 = 0x0002u32
@@ -6414,6 +6487,7 @@ const std.tasks.TASK_BOX_INTERRUPTED: u64 = 8u64
 const std.tasks.TASK_BOX_PAYLOAD: u64 = 16u64
 linear struct std.tasks.Task<T, E> { .. }
 fn std.tasks.Task.id<T: ?Discard, E>(t: Task<T, E>) -> u64
+fn std.tasks.Task.is_finished<T: ?Discard, E>(t: Task<T, E>) -> bool
 fn std.tasks.Task.join<T: ?Discard, E>(move t: Task<T, E>) -> std.Result<T, E> needs { Tasks }
 fn std.tasks.Task.join_ok<T: ?Discard>(move t: Task<T, NoError>) -> T needs { Tasks }
 fn std.tasks.Task.cancel<T, E>(move t: Task<T, E>) needs { Tasks }
@@ -6725,6 +6799,12 @@ fn std.text.push_pad_end(mut s: str, x: str, width: u64, fill: std.text.Char)
 fn std.text.push_quoted(mut s: str, x: str)
 fn std.text.fmt_quoted(x: str) -> str
 fn std.text.show<T: std.Show + ?Discard>(x: T) -> str
+enum std.text.MarkKind { Nonspacing, SpacingCombining, Enclosing }
+enum std.text.Decomposition { Single(std.text.Char), Pair(std.text.Char, std.text.Char) }
+fn std.text.combining_class(c: std.text.Char) -> u8
+fn std.text.mark_kind(c: std.text.Char) -> Option<std.text.MarkKind>
+fn std.text.compose(a: std.text.Char, b: std.text.Char) -> Option<std.text.Char>
+fn std.text.decompose(c: std.text.Char) -> Option<std.text.Decomposition>
 fn std.text.find_byte_in(s: str, from: u64, to: u64, c: u8) -> u64 requires from <= to && to <= s.len ensures { r => r >= from && r <= to }
 fn std.text.find_sub_in(s: str, from: u64, to: u64, needle: str) -> Option<u64> requires from <= to && to <= s.len
 fn std.text.lines(s: str) -> Vec<str>
@@ -6764,6 +6844,9 @@ impl std.Iter<std.text.Char> for std.text.Chars
 struct std.text.CharIndices { s: view str, at: u64 }
 fn std.text.char_indices(s: view str) -> std.text.CharIndices
 impl std.Iter<(u64, std.text.Char)> for std.text.CharIndices
+fn std.text.is_term_hazard(c: u32) -> bool
+fn std.text.term_hazard_at(bytes: [u8], at: u64) -> Option<std.text.Decoded>
+fn std.text.escape_term_hazards(s: str) -> str
 type std.time.Month = u8 where self >= 1 && self <= 12
 type std.time.Day = u8 where self >= 1 && self <= 31
 enum std.time.Weekday { Mon, Tue, Wed, Thu, Fri, Sat, Sun }
@@ -6902,15 +6985,15 @@ fn std.url.domain_to_ascii(domain: str) -> str fails { std.Malformed }
 fn std.url.domain_to_ascii_with(domain: str, options: std.url.IdnaOptions) -> str fails { std.Malformed }
 fn std.url.domain_to_unicode(domain: str) -> str fails { std.Malformed }
 fn std.url.domain_to_unicode_with(domain: str, options: std.url.IdnaOptions) -> str fails { std.Malformed }
-fn std.url.parse(s: str) -> std.url.Url from {} fails { std.Malformed }
-fn std.url.parse_bytes(raw: [u8]) -> std.url.Url from {} fails { std.Malformed }
+fn std.url.parse(s: str) -> std.url.Url fails { std.Malformed }
+fn std.url.parse_bytes(raw: [u8]) -> std.url.Url fails { std.Malformed }
 fn std.url.parse_view(s: str) -> std.url.View from { s } fails { std.Malformed }
-fn std.url.resolve(base: str, reference: str) -> std.url.Url from {} fails { std.Malformed }
-fn std.url.Url.resolve(base: std.url.Url, reference: str) -> std.url.Url from {} fails { std.Malformed }
-fn std.url.Url.href(u: std.url.Url) -> str from {}
+fn std.url.resolve(base: str, reference: str) -> std.url.Url fails { std.Malformed }
+fn std.url.Url.resolve(base: std.url.Url, reference: str,) -> std.url.Url fails { std.Malformed }
+fn std.url.Url.href(u: std.url.Url) -> str
 fn std.url.Url.username(u: std.url.Url) -> view str from { u }
 fn std.url.Url.password(u: std.url.Url) -> view str from { u }
-fn std.url.Url.origin(u: std.url.Url) -> str from {}
+fn std.url.Url.origin(u: std.url.Url) -> str
 fn std.utf16.utf8_to_utf16_into(s: str, mut out: Vec<u16>)
 fn std.utf16.utf8_to_utf16(s: str) -> Vec<u16>
 fn std.utf16.is_high_surrogate(u: u16) -> bool
@@ -6939,7 +7022,7 @@ fn std.Uuid.text(u: std.Uuid) -> str
 impl std.Show for std.Uuid
 fn std.Uuid.parse(s: str) -> std.Uuid fails { std.Malformed }
 fn std.buf.new<T: ?Discard>() -> buf<T> = @intrinsic("buf_new")
-fn std.buf.filled<T>(n: u64, move x: T) -> buf<T> = @intrinsic("buf_filled")
+fn std.buf.filled<T: std.Clone>(n: u64, move x: T) -> buf<T> = @intrinsic("buf_filled")
 fn std.buf.len<T: ?Discard>(b: buf<T>) -> u64 = @intrinsic("buf_len")
 fn std.buf.get<T>(b: buf<T>, i: u64) -> T = @intrinsic("buf_get")
 fn std.buf.set<T>(mut b: buf<T>, i: u64, move x: T) = @intrinsic("buf_set")
@@ -6974,7 +7057,7 @@ fn std.Vec.reserve<T: ?Discard>(mut v: std.Vec<T>, spare: u64)
 fn std.Vec.with_capacity_u8(cap: u64) -> std.Vec<u8>
 fn std.Vec.reserve_u8(mut v: std.Vec<u8>, spare: u64)
 fn std.Vec.with_capacity_default<T: std.Default + ?Discard>(cap: u64) -> std.Vec<T>
-fn std.Vec.filled<T>(n: u64, move x: T) -> std.Vec<T>
+fn std.Vec.filled<T: std.Clone>(n: u64, move x: T) -> std.Vec<T>
 fn std.Vec.from_fn<T>(n: u64, f: u64 -> T from { f } fails E) -> Vec<T> fails E
 fn std.Vec.len<T: ?Discard>(v: std.Vec<T>) -> u64
 fn std.Vec.cap<T: ?Discard>(v: std.Vec<T>) -> u64
@@ -7049,6 +7132,26 @@ fn std.Vec.any<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> bool
 fn std.Vec.all<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> bool
 fn std.Vec.find<T: std.Clone>(v: Vec<T>, pred: T -> bool) -> Option<T>
 fn std.Vec.count<T: ?Discard>(v: Vec<T>, pred: T -> bool) -> u64
+struct std.NonEmptyVec<T> { .. }
+fn std.NonEmptyVec.one<T>(move x: T) -> std.NonEmptyVec<T>
+fn std.NonEmptyVec.filled<T: std.Clone>(n: std.NonZeroU64, move x: T) -> std.NonEmptyVec<T>
+fn std.NonEmptyVec.from_vec<T>(move v: std.Vec<T>,) -> std.Result<std.NonEmptyVec<T>, std.Vec<T>>
+fn std.NonEmptyVec.into_vec<T>(move v: std.NonEmptyVec<T>) -> std.Vec<T>
+fn std.NonEmptyVec.len<T>(v: std.NonEmptyVec<T>) -> u64
+fn std.NonEmptyVec.reserve<T>(mut v: std.NonEmptyVec<T>, spare: u64)
+fn std.NonEmptyVec.get<T>(v: std.NonEmptyVec<T>, i: u64) -> std.Option<view T> from { v }
+fn std.NonEmptyVec.first<T>(v: std.NonEmptyVec<T>) -> view T from { v }
+fn std.NonEmptyVec.last<T>(v: std.NonEmptyVec<T>) -> view T from { v }
+fn std.NonEmptyVec.get_masked<T>(v: std.NonEmptyVec<T>, idx: u64) -> view T from { v }
+fn std.NonEmptyVec.set_masked<T>(mut v: std.NonEmptyVec<T>, idx: u64, move x: T)
+fn std.NonEmptyVec.set<T>(mut v: std.NonEmptyVec<T>, idx: u64, move x: T,) fails { std.NotFound }
+fn std.NonEmptyVec.swap<T>(mut v: std.NonEmptyVec<T>, i: u64, j: u64)
+fn std.NonEmptyVec.push<T>(mut v: std.NonEmptyVec<T>, move x: T)
+fn std.NonEmptyVec.pop<T>(mut v: std.NonEmptyVec<T>) -> std.Option<T>
+fn std.NonEmptyVec.truncate<T>(mut v: std.NonEmptyVec<T>, len: std.NonZeroU64)
+fn std.NonEmptyVec.fill<T: std.Clone>(mut v: std.NonEmptyVec<T>, x: T)
+fn std.NonEmptyVec.as_slice<T>(v: std.NonEmptyVec<T>) -> [T] from { v }
+fn std.NonEmptyVec.as_slice_mut<T>(mut v: std.NonEmptyVec<T>) -> [T] from { v }
 fn std.Vec.is_empty<T: ?Discard>(v: Vec<T>) -> bool
 fn std.Vec.extend<T, I: std.Iter<T>>(mut v: Vec<T>, move it: I)
 fn std.Vec.sort_u64(mut v: Vec<u64>)

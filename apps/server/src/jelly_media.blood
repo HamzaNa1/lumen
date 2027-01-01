@@ -23,7 +23,7 @@ priv fn revalidate_media(conn: db.Connection, media: Media, token: str, now: i64
     jelly_authorized(conn,s,media.track,media.session,now)?
 }
 
-priv fn jelly_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn jelly_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let index = std.num.parse_i64(r.at(5)) ?? -1
     let format = codec_name(r.at(r.parts.len()-1).strip_prefix("stream.") ?? "")
     if index < 0 || !wire.one_of(format,["vtt","srt","ass"]) { fail wire.bad("Unsupported subtitle request") }
@@ -31,14 +31,14 @@ priv fn jelly_subtitle(r: net.Request, cfg: Config, conn: db.Connection, media: 
     let codec = row.get("codec")
     if !wire.text_subtitle(codec) { fail wire.missing() }
     if format == "ass" && codec_name(codec) != "ass" { fail wire.bad("Only ASS subtitles are delivered as ASS") }
-    let path = extract_subtitle(r,cfg,conn,media,index,format)?
+    let path = extract_subtitle(r,cfg,conn,media,token,index,format)?
     let current = revalidate_media(conn,media,token,server_time(cfg))?
     if current.source != media.source || current.modified != media.modified || current.path != media.path { fail wire.missing() }
     check_revision(media)?
     net.file(r,path,net.Response { mime:subtitle_format(format) },-1,0)?
 }
 
-priv fn jelly_video(mut r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn jelly_video(mut r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { std.sys.Net,std.sys.Poll, VideoDevices, std.tasks.Tasks, db.Native, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let s = j.session
     let play = lumen_id(r.param("playsessionid"))
     if r.path == "/jellyfin/videos/activeencodings" && r.method == "DELETE" {

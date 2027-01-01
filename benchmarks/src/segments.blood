@@ -1,0 +1,95 @@
+namespace bench
+
+priv fn open_clip(path: str) -> (std.os.Fd,u64) needs { std.sys.Fs } fails { wire.Error } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail wire.bad("Cannot open video") }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let file = std.sys.Fs.stat_fd(fd) ?? { fail wire.bad("Cannot read video size") }
+    if file.kind != .File || file.len < 8 { fail wire.bad("Expected a media file") }
+    (move fd,file.len)
+}
+
+// Keep checksumming outside both timers. The encoder normally overlaps these stages.
+priv fn measure_stages(path: str, threads: u64, height: u64)
+    needs { std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let (fd,size) = open_clip(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let start = std.sys.Clock.now()
+    let src = encode.Source.open(size,player.Selection { audio:0 },|at,n| { server.media_range(fd,at,n) },|| false,4.0,0.0,true,threads)
+        ?? { fail wire.internal("Cannot open video") }
+    let decode = std.sys.Clock.now()-start
+    let prepare = 0u64
+    let scaler = encode.Scaler.new()
+    let sums = std.bytes.Bytes.new()
+    let video = encode.Video { width:0,height:0 }
+    loop {
+        let before = std.sys.Clock.now()
+        let chunk = src.next(|at,n| { server.media_range(fd,at,n) },|| false) ?? { fail wire.internal("Cannot decode video") }
+        let decoded = std.sys.Clock.now()
+        decode += decoded-before
+        let .Some(item) = move chunk else { break }
+        if item.frame.width == 0 { continue }
+        if item.picture_time >= 4.0 { break }
+        if sums.len() >= 4096 { fail wire.bad("More than 1024 pictures in four seconds") }
+        if sums.is_empty() {
+            video = encode.video_format(item.frame,src.fps,height,4000000) ?? { fail wire.internal("Invalid video format") }
+        }
+        let _ = scaler.frame_from(mut src,mut item.frame,video,threads,|| false) ?? { fail wire.internal("Cannot scale video") }
+        src.recycle(mut item.frame)
+        prepare += std.sys.Clock.now()-decoded
+        sums.push_u32_le(std.hash.crc32(scaler.pixels()))
+    }
+    if sums.is_empty() { fail wire.bad("No video to measure") }
+    host.output("pictures\tsize\tdecode_us\tscale_us\tcrc")
+    host.output("${sums.len()/4}\t${video.width}x${video.height}\t${decode/1000}\t${prepare/1000}\t${std.hash.crc32(sums.view_of())}")
+}
+
+priv fn measure_seek(path: str, index: u64)
+    needs { std.tasks.Tasks,std.sys.Fs,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let info = server.probe_source(path,|| false) ?? { fail wire.bad("Cannot probe video") }
+    if info.duration <= 0 || index > (info.duration.to_u64()-1)/4000 { fail wire.bad("Segment lies outside video") }
+    let (fd,size) = open_clip(path)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = 0u64
+    let requests = 0u64
+    let started = std.sys.Clock.now()
+    let part = encode.VideoSegment.open(size,index*4000,info.duration.to_u64(),360,900000,2,|at,n| {
+        bytes += n
+        requests += 1
+        server.media_range(fd,at,n)
+    },|| false) ?? { fail wire.internal("Cannot decode segment $index") }
+    let elapsed = std.sys.Clock.now()-started
+    let checksum = std.hash.crc32(part.pixels())
+    host.output("segment $index\t${elapsed/1000} us\t$bytes bytes\t$requests reads\tPTS ${part.pts}\tCRC $checksum")
+}
+
+priv fn measure_piece(clip: str, level: wire.Quality, threads: u64)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
+    let started = std.sys.Clock.now()
+    let (fd,size) = open_clip(clip)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let index = 0u64
+    let width = 0i64
+    if level.height == 0 {
+        bytes = encode.audio_segment(size,0,0,4000,|at,n| {
+            server.media_range(fd,at,n)
+        },|| false) ?? { fail wire.internal("AAC segment failed") }
+    } else {
+        let part = encode.VideoSegment.open(size,0,4000,level.height.to_u64(),level.kbps.to_u64()*1000,threads,
+            |at,n| { server.media_range(fd,at,n) },|| false) ?? { fail wire.internal("Cannot open video") }
+        width = part.video.width.to_i64()
+        let mux = encode.Transport.video()
+        part.write_all(mut mux,|at,n| { server.media_range(fd,at,n) },|| false)
+            ?? { fail wire.internal("Video conversion failed at ${part.index}") }
+        index = part.index+1
+        bytes = encode.Transport.finish(move mux) ?? { fail wire.internal("Empty video piece") }
+    }
+    let elapsed = std.sys.Clock.now()-started
+    let spec = stream.Segment { index:0,duration:4000,audio:level.height == 0,width,height:level.height }
+    let _ = stream.fragment(bytes.view_of(),spec)?
+    record("blood-${level.id()}.ts",clip,Measurement { bytes:move bytes,first_ns:elapsed,total_ns:elapsed },level.height > 0)?
+    if index > 0 {
+        let fps = std.text.fmt_f64_fixed(index.to_f64()*1000000000.0/elapsed.to_f64(),2)
+        host.output("$index pictures, $fps fps including decode, scaling and muxing")
+    }
+}

@@ -1,0 +1,29 @@
+namespace bench
+
+priv fn measure_conversion(clip: str, mode: str, threads: u64)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { wire.Error } {
+    let settings = match mode {
+        "copy" => encode.Conversion { video:.Copy,audio:.Copy },
+        "h264" => encode.Conversion { video:.Avc,audio:.Aac },
+        "vp8" => encode.Conversion { video:.Vp8,audio:.Opus },
+        _ => fail wire.bad("Unknown conversion")
+    }
+    settings.threads = threads
+    let started = std.sys.Clock.now()
+    let (fd,size) = open_clip(clip)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let mux = encode.Progressive.open(size,settings,|at,n| {
+        server.media_range(fd,at,n)
+    },|| false) ?? { fail wire.internal("Cannot open $mode") }
+    let result = Measurement {}
+    let limit_err = false
+    let ok = mux.stream(|at,n| { server.media_range(fd,at,n) },|| false,|bytes| {
+        if bytes.len() > 67108864-result.bytes.len() { limit_err = true; return false }
+        receive_output(mut result,bytes,started)
+        true
+    }) ?? { fail wire.internal("Conversion failed for $mode after ${result.bytes.len()} bytes") }
+    if limit_err || !ok { fail wire.internal("Conversion exceeded 64 MiB") }
+    result.total_ns = std.sys.Clock.now()-started
+    let ext = if mode == "vp8" { "webm" } else { "mp4" }
+    record("blood-$mode.$ext",clip,result,true)?
+}

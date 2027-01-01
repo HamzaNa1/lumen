@@ -1,8 +1,9 @@
 Workspace {
-    toolchain: "0.0.25"
+    toolchain: "0.0.28"
     members: [
         "apps/desktop/main",
         "apps/server",
+        "apps/server/daemon",
         "apps/server/linux",
         "apps/web",
         "apps/web/worker",
@@ -14,6 +15,7 @@ Workspace {
         "packages/client",
         "packages/contracts",
         "packages/database",
+        "packages/encode",
         "packages/host",
         "packages/net",
         "packages/player",

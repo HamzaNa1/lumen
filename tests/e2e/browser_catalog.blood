@@ -192,9 +192,14 @@ priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     }
     let _ = library(mut d,lab,token,"movies",files)?
     let p = open_browser(mut d,lab,lab.config.project)?
-    d.routes(p,[delayed_sidebar(),next_page_rule("search",false)])?
+    d.routes(p,[delayed_sidebar(),pw.Rule {exact:HOME_URL,key:"home",count:1},next_page_rule("search",false)])?
     sign_in(mut d,p,ADMIN,false)?
-    d.click(p,OPEN_SEARCH)?
+    let home = d.hold_request(p,"home")?
+    d.hover(p,OPEN_SEARCH)?
+    d.mouse_down(p)?
+    d.release(home)?
+    d.visible(p,pw.role("heading","Latest movies"))?
+    d.mouse_up(p)?
     d.fill(p,SEARCH_BOX,"Film")?
     d.exact_count(p,GRID_TITLES,50)?
     let libraries = d.hold_request(p,"libraries")?
@@ -237,9 +242,16 @@ priv fn browser_search(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.close(p.context)?
 }
 
-priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random } fails { wire.Error } {
+priv fn browser_health(mut d:pw.Driver, mut lab:Lab) needs { std.sys.Clock,std.sys.Fs,std.sys.Random,std.sys.Process } fails { wire.Error } {
     let token = register(mut d,lab)?
-    let movie = film(mut d,lab,token)?
+    let movies = new_library(lab,"movies")?
+    let _ = media(lab,movies,"Film.mp4")?
+    create_library(mut d,lab,token,movies,"movies")?
+    // Let the watcher discover the file before requesting the manual scan.
+    advance(mut lab,61000)?
+    wait_titles(mut d,lab,token,movies,["Film"])?
+    let _ = scan(mut d,lab,token,movies)?
+    let movie = item_id(mut d,lab,token,movies,"Film")?
     let session = play(mut d,lab,token,movie)?
     let p = open_browser(mut d,lab,lab.config.project)?
     d.clock(p)?
@@ -265,7 +277,8 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.wait_for(p,containing(active,"Film"),"visible",pw.NATIVE_TIMEOUT)?
     d.enabled(p,pw.button("Refresh"),true)?
     d.routes(p,[mock_code(health,503)])?
-    d.advance(p,15001,false)?
+    // Run the intervening WebSocket heartbeats. Jumping straight to the poll forces a reconnect and a second refresh.
+    d.advance(p,15001,true)?
     d.contains(p,pw.role("status",""),"unavailable")?
     d.exact_count(p,active,0)?
     stop_playback(mut d,lab,token,session)?
@@ -273,11 +286,23 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.activate(p,"Refresh")?
     d.visible(p,active)?
     d.lacks(p,active,"Film")?
-    d.click(p,pw.link("View job log"))?
-    let all = pw.role("tab","All 1")
+    d.trace(p)?
+    let before = d.times(p,"request","GET",health)
+    d.routes(p,[pw.Rule {exact:health.clone(),count:1}])?
+    d.hover(p,pw.link("View job log"))?
+    d.mouse_down(p)?
+    d.advance(p,15001,true)?
+    let update = d.hold_request(p,"")?
+    d.enabled(p,pw.button("Refresh"),false)?
+    d.release(update)?
+    d.enabled(p,pw.button("Refresh"),true)?
+    d.mouse_up(p)?
+    d.visible(p,pw.role("heading","Job log"))?
+    check(d.times(p,"request","GET",health) == before+1,"Expected one scheduled health refresh while the job log link was pressed.")?
+    let all = pw.role("tab","All 2")
     let failed = pw.role("tab","Failed 0")
     let run = pw.first(".job-run-toggle")
-    d.visible(p,run)?
+    d.exact_count(p,".job-run-toggle",2)?
     d.press(p,all,"ArrowRight")?
     d.focused(p,pw.role("tab","Active 0"))?
     d.key(p,"ArrowRight")?
@@ -288,10 +313,10 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.attribute_is(p,failed,"aria-selected","true")?
     d.hidden(p,run)?
     d.key(p,"End")?
-    d.focused(p,pw.role("tab","Succeeded 1"))?
+    d.focused(p,pw.role("tab","Succeeded 2"))?
     d.hidden(p,run)?
     d.key(p,"Space")?
-    d.visible(p,run)?
+    d.exact_count(p,".job-run-toggle",2)?
     d.key(p,"Home")?
     d.focused(p,all)?
     d.key(p,"Enter")?
@@ -317,9 +342,8 @@ priv fn browser_health(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.F
     d.visible(p,run)?
     d.click(p,pw.link("Home"))?
     d.exact_count(p,active,0)?
-    d.trace(p)?
     d.advance(p,30001,false)?
-    check(d.times(p,"request","GET",health) == 0,"Health still refreshed on Home.")?
+    check(d.times(p,"request","GET",health) == before+1,"Health still refreshed on Home.")?
     d.close(p.context)?
 }
 

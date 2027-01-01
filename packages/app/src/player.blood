@@ -17,6 +17,8 @@ pub fn item_season_id(item_json: str) -> str {
 }
 
 pub fn start_playback(mut a: App, item_id: str, item_json: str, start_sec: f64, paused: bool) {
+    reset_correction(mut a)
+    a.watch.catchup_seeks = 0
     let title = wire.text(item_json, "title")
     let sub = player_item_subtitle(item_json)
     let poster = if a.offline { a.dl_artworks.lookup(item_id) ?? "" } else { item_backdrop_url(a, item_json, 1920) }
@@ -130,6 +132,7 @@ pub fn progress_report_body(track_id: str, pos: f64, dur: f64, seq: i64) -> str 
 
 pub fn stop_playback(mut a: App) {
     if a.player.id.is_empty() { return }
+    reset_correction(mut a)
     let sid = a.player.session_id.clone()
     let iid = a.player.id.clone()
     a.cancel_group("drawer")
@@ -1220,7 +1223,7 @@ priv fn build_playback_info_sections(a: App) -> Vec<InfoSection> {
         let drift = a.watch.drift_ms
         let drift_text = if drift == 0 { "0 ms" } else if drift > 0 { "$drift ms behind" } else { "${-drift} ms ahead" }
         push_info_row(mut s4, "Drift", drift_text)
-        push_info_row(mut s4, "Correction", "In sync")
+        push_info_row(mut s4, "Correction", correction_label(a.watch.speed))
         push_info_row(mut s4, "Catch-up seeks", "${a.watch.catchup_seeks}")
         let clock = a.watch.clock
         if clock.round_trip >= 0 {
@@ -1837,11 +1840,16 @@ pub fn handle_player_action(mut a: App, name: str, id: str) -> bool {
 
 pub fn apply_seek(mut a: App, sec: f64) {
     let clamped = if sec < 0.0 { 0.0 } else if a.player.duration > 0.0 && sec > a.player.duration { a.player.duration } else { sec }
-    a.player.position = clamped
-    a.player.seek_preview = .None
     if in_watch_group(a) {
         watch_send(mut a, "{\"type\":\"seek\",\"itemId\":${wire.quote(a.player.id)},\"positionSeconds\":$clamped}")
     }
+    seek_player(mut a,clamped)
+}
+
+priv fn seek_player(mut a: App, clamped: f64) {
+    a.player.position = clamped
+    a.player.seek_preview = .None
+    a.player.seeking = true
     if a.desktop {
         a.emit(cmd_desktop_player("seek", "{\"session\":${wire.quote(a.player.session_id)},\"seconds\":$clamped}"))
     } else {

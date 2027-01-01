@@ -1,0 +1,62 @@
+namespace encode
+
+test "video rate control sustains noise and recurring key frames within the two-second buffer" {
+    provide { std.tasks.PoolTasks } {
+        for (codec,main) in [(PictureCodec.Avc,false),(.Avc,true),(.Vp8,false)] {
+            let video = Video { width:160,height:96,bitrate:34000,gop:24,main }
+            let raw = Vec.filled(video.width*video.height*3/2,128u8)
+            let state = 1234567u32
+            let h264 = H264.new(video,2)?
+            let vp8 = Vp8.new(video,2)?
+            let file = std.bytes.Bytes.new()
+            let run = stream.SampleRun {}
+            let expected: Vec<u32> = []
+            let bytes = 0u64
+            for i in 0u64..72 {
+                for j in 0u64..video.width*video.height {
+                    state ^= state<<13
+                    state ^= state>>17
+                    state ^= state<<5
+                    raw[j] = (16+state%220).to_u8()
+                }
+                let frame = if codec == .Vp8 { vp8.picture(raw,|| false)? } else { h264.picture(raw,|| false)? }
+                if codec == .Vp8 {
+                    assert (frame.view_of()[0]&1 == 0) == (i%24 == 0)
+                    run.push(frame.view_of(),i*3750,i*3750,3750,i%24 == 0)?
+                    expected.push(std.hash.crc32(vp8.last[..video.width*video.height]))
+                } else {
+                    let (sample,config) = stream.avc_picture(frame.view_of(),i%24 == 0)?
+                    if i == 0 {
+                        let track = stream.Mp4Track { width:video.width,height:video.height,config:move config }
+                        file = stream.mp4_header(track,stream.Mp4Track {})?
+                    }
+                    run.push(sample.view_of(),i*3750,i*3750,3750,i%24 == 0)?
+                    expected.push(std.hash.crc32(reference_plane(h264,0)))
+                }
+                bytes += frame.len()
+                assert vp8.buffer <= video.bitrate*2 && h264.buffer <= video.bitrate*2
+            }
+            assert bytes*8 <= video.bitrate*5
+            if codec == .Vp8 {
+                file = webm_header(video,false,3.0)?
+                file.push_bytes(webm_piece(true,run,stream.SampleRun {})?.view_of())
+            } else { file.push_bytes(stream.mp4_piece(1,true,run,stream.SampleRun {})?.view_of()) }
+            let data = file.view_of()
+            let src = Source.open(data.len(),player.Selection { audio:0 },
+                |at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)?
+            let i = 0u64
+            let luma = raw[..video.width*video.height].to_vec()
+            while src.next(|at,n| { std.bytes.Bytes.from_vec(data[at..at+n].to_vec()) },|| false)? is .Some(chunk) {
+                if chunk.frame.width == 0 { continue }
+                let .Some(image) = chunk.frame.yuv() else { fail player.Error.Video }
+                let p = image.planes[0]
+                for y in 0u64..p.height {
+                    for x in 0u64..p.width { luma[y*p.width+x] = sample8(image,p.offset+y*p.stride+x).to_u8() }
+                }
+                assert i < expected.len() && std.hash.crc32(luma) == expected[i]
+                i += 1
+            }
+            assert i == expected.len()
+        }
+    }
+}

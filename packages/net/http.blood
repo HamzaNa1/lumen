@@ -64,6 +64,7 @@ pub shareable extern service Http {
     fn ports(ctx: u64, count: i32, @ptr mut out: [i32]) -> i32 = "mg_get_server_ports"
     fn handle(ctx: u64, path: std.ffi.CStr, handler: u64, data: u64) = "mg_set_request_handler"
     fn context(conn: u64) -> u64 = "mg_get_context"
+    fn peer_closed(conn: u64) -> i32 = "lumen_peer_closed"
     fn disable_keep_alive(conn: u64) = "mg_disable_connection_keep_alive"
     fn lock(ctx: u64) = "mg_lock_context"
     fn unlock(ctx: u64) = "mg_unlock_context"

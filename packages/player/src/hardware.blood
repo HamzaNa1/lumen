@@ -1,0 +1,298 @@
+namespace player
+
+// No native handles cross the player boundary. Slots are owned by one decode session.
+@derive(Copy, Eq)
+pub struct SurfaceFormat {
+    codec: u32
+    profile: u32
+    matrix: u32
+    priv signal: VideoSignal
+    width: u64
+    height: u64
+    left: u64
+    top: u64
+    display_w: u64
+    display_h: u64
+    depth: u64
+    surfaces: u64
+}
+
+@derive(Copy, Eq)
+pub enum HardwareInput { Dxva, Packet, Vaapi }
+
+@derive(Copy, Eq)
+pub enum HardwareMode {
+    Software
+    Pending
+    Active { format: SurfaceFormat }
+}
+
+pub struct DevicePicture {
+    slot: u64
+    format: SurfaceFormat
+    parameters: std.bytes.Bytes
+    scaling: std.bytes.Bytes
+    slices: std.bytes.Bytes
+    stream: std.bytes.Bytes
+}
+
+pub fn Playback.hardware_mode(p: Playback, input: HardwareInput = .Dxva) -> HardwareMode {
+    if !p.deferred { return .Software }
+    if input == .Packet { return if packet_codec(p) != 0 { .Pending } else { .Software } }
+    if input == .Vaapi && p.v is .MotionJpeg { .. } { return .Pending }
+    if p.v is .Av1Video { .. } || p.v is .Vp8Video { .. } || p.v is .Vp9Video { .. } { return .Pending }
+    if p.v is .MpegVideo { decoder } &&
+        (decoder.seq.second || (decoder.seq.width == 0 && p.video_codec == "mp2v")) { return .Pending }
+    if p.v is .H264 { decoder } && avc_dxva_format(decoder) is .Some(_) { return .Pending }
+    // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
+    if p.v is .H265 { decoder } &&
+        (decoder.config.s.id < 0 || dxva_format(decoder) is .Some(_)) { return .Pending }
+    .Software
+}
+
+pub fn Frame.hardware(frame: Frame) -> bool { frame.surface_slot != 0 }
+
+pub fn Frame.surface_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
+    let w = frame.width
+    let h = frame.height
+    if !frame.hardware() || w == 0 || h == 0 || w > 4096 || h > 2304 { return (0u64,0u64) }
+    if max_w == 0 || max_h == 0 || frame.pixel_aspect != 1.0 || cropped(frame.transform) { return (w,h) }
+    let (screen_w,screen_h) = if frame.transform.transpose { (max_h,max_w) } else { (max_w,max_h) }
+    let bound = std.num.min(screen_w,(std.num.min(screen_h,h)*w+h-1)/h)
+    if bound >= w { return (w,h) }
+    // Keep rows aligned to 128 bytes and reuse staging memory through small resizes.
+    let width = std.num.min(w,(std.num.max(bound,(w+7)/8)+31)/32*32)
+    (width,(width*h+2*w-1)/(2*w)*2)
+}
+
+@inline
+pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64,
+    read: (u64,mut [u8]) -> bool, format: Option<SurfaceFormat> = .None, direct: bool = false) -> bool {
+    if !frame.hardware() || !frame.pixels.is_empty() || !frame.expanded.is_empty() || !frame.source.bytes.is_empty() ||
+        width == 0 || height == 0 || width > 4096 || height > 2304 ||
+        width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
+    if (direct || cropped(frame.transform)) && (width != frame.width || height != frame.height) { return false }
+    if direct && format is .None { return false }
+    let len = width*height*4
+    let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
+    let signal = VideoSignal {}
+    let bytes = len
+    if format is .Some(f) && (direct || f.plane_range() != 0) {
+        if (f.depth != 8 && f.depth != 10) || frame.depth != f.depth.to_i64() { return false }
+        bytes = if f.depth == 10 { width*height*3 } else { width*height*3/2 }
+        signal = f.signal
+        // Resolve unspecified coefficients at source resolution, before the driver scales to SD.
+        signal.matrix = f.matrix.to_i64()
+    }
+    if !read(frame.surface_slot-1,mut pixels[..bytes]) { return false }
+    if bytes != len {
+        frame.full_range = signal.range == 2
+        frame.source = PlanarSource { bytes: move pixels, stride: width, rows: height, signal }
+        return true
+    }
+    if width == frame.width && height == frame.height { frame.pixels = move pixels }
+    else {
+        frame.texture_width = width
+        frame.texture_height = height
+        frame.expanded = move pixels
+    }
+    true
+}
+
+// Convert after hardware scaling, before captions. Keep the 10-bit codes until tone mapping.
+pub fn VideoRenderer.finish_surface(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.Tasks } {
+    if !frame.hardware() || (frame.source.bytes.is_empty() && frame.pixels.is_empty() && frame.expanded.is_empty()) { return }
+    finish_colors(mut r,mut frame)
+    if remap_pixels(frame.transform) {
+        let layout = std.mem.replace(mut frame.transform,DisplayLayout {})
+        orient_picture(mut frame,layout)
+    }
+}
+
+priv fn finish_colors(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.Tasks } {
+    if !frame.source.bytes.is_empty() {
+        let input = std.mem.replace(mut frame.source,PlanarSource {})
+        let w = input.stride
+        let h = input.rows
+        let s = PlanarSource { stride: w, rows: h, samples: std.mem.replace(mut r.surface_samples,[]), signal: input.signal }
+        unpack_surface(mut s.samples,input.bytes,frame.depth,w*h)
+        let rgb = render_source_into(mut r.colors,s,w,h,frame.depth,move input.bytes,[],[],true)
+        r.surface_samples = move s.samples
+        if w == frame.width && h == frame.height { frame.pixels = move rgb.pixels }
+        else {
+            frame.texture_width = w
+            frame.texture_height = h
+            frame.expanded = move rgb.pixels
+        }
+        return
+    }
+    if frame.primaries == 1 && frame.transfer != 5 { return }
+    prepare_colors(mut r.colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
+    if r.colors.channel_r.is_empty() { return }
+    if frame.expanded.is_empty() { map_surface(r.colors,mut frame.pixels) }
+    else { map_surface(r.colors,mut frame.expanded) }
+}
+
+@inline(always)
+priv fn surface_eight(src: [u8], i: u64, depth: i64) -> simd<i16,8> {
+    if depth == 8 { return std.simd.i16x8.from_array(rgb_luma8(src,i)) }
+    (std.simd.i16x8.load(src,2*i)>>std.simd.i16x8.splat(6))&std.simd.i16x8.splat(1023)
+}
+
+@inline(always)
+priv fn surface_value(src: [u8], i: u64, depth: i64) -> i16 {
+    if depth == 8 { src[i].to_i16() } else { (std.bytes.load_u16_le(src,2*i)>>6).to_i16() }
+}
+
+priv fn unpack_surface(mut dst: Vec<i16>, src: [u8], depth: i64, n: u64) {
+    let plane = n/4
+    if dst.len() != n+2*plane { dst = Vec.filled(n+2*plane,0i16) }
+    let i = 0u64
+    while i+8 <= n {
+        std.simd.i16x8.store_slice(surface_eight(src,i,depth),mut dst,i)
+        i += 8
+    }
+    for k in i..n { dst[k] = surface_value(src,k,depth) }
+    i = 0
+    while i+8 <= plane {
+        let a = std.simd.i16x8.to_array(surface_eight(src,n+2*i,depth))
+        let b = std.simd.i16x8.to_array(surface_eight(src,n+2*i+8,depth))
+        let u = std.simd.i16x8.from_array([a[0],a[2],a[4],a[6],b[0],b[2],b[4],b[6]])
+        let v = std.simd.i16x8.from_array([a[1],a[3],a[5],a[7],b[1],b[3],b[5],b[7]])
+        std.simd.i16x8.store_slice(u,mut dst,n+i)
+        std.simd.i16x8.store_slice(v,mut dst,n+plane+i)
+        i += 8
+    }
+    for k in i..plane {
+        dst[n+k] = surface_value(src,n+2*k,depth)
+        dst[n+plane+k] = surface_value(src,n+2*k+1,depth)
+    }
+}
+
+priv fn map_surface(colors: ColorOutput, mut pixels: Vec<u8>) {
+    for i in 0u64..pixels.len()/4 {
+        let n = 4*i
+        let rgba = gamut_pixel(colors,4*pixels[n].to_u64(),4*pixels[n+1].to_u64(),4*pixels[n+2].to_u64())
+        std.bytes.store_u32_le(mut pixels.items,n,rgba.to_u32())
+    }
+}
+
+// A picture can leave the reference list before it reaches its presentation timestamp.
+priv fn surface_slot(references: u64, queued: [QueuedFrame], count: u64) -> u64 fails { Error } {
+    let used = references
+    for item in queued { used |= 1u64<<item.frame.surface_slot }
+    for slot in 1u64..count+1 { if used&(1u64<<slot) == 0 { return slot } }
+    fail .Limit
+}
+
+priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
+    if signal.range != 1 && signal.range != 2 { return .None }
+    match signal.matrix {
+        1 | 2 | 4 | 5 | 6 | 7 | 9 => .Some(color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024).code.to_u32())
+        _ => .None
+    }
+}
+
+// Ask for NV12/P010 when a video processor's limited-range SDR conversion would lose color or precision.
+pub fn SurfaceFormat.plane_range(f: SurfaceFormat) -> u32 {
+    let s = f.signal
+    if s.range == 2 { return 2 }
+    if (f.matrix != 1 && f.matrix != 6) || (s.primaries != 1 && s.primaries != 5 && s.primaries != 6) ||
+        (s.transfer != 1 && s.transfer != 2 && s.transfer != 5 && s.transfer != 6) { return 1 }
+    0
+}
+
+priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Vec<DevicePicture> fails { Error } {
+    if !p.deferred { fail .Unsupported }
+    if packet.len() > 16*1024*1024 { fail .Limit }
+    if backend == .Packet && !(p.v is .H265 { .. }) { return [packet_picture(mut p,packet,mode)?] }
+    if p.v is .MpegVideo { .. } { return v2_hardware(mut p,packet,mode,backend)? }
+    if backend == .Vaapi && p.v is .MotionJpeg { .. } { return [jpeg_hardware(mut p,packet,mode)?] }
+    if p.v is .Av1Video { .. } { return a1_hardware(mut p,packet,mode,backend)? }
+    if p.v is .Vp8Video { .. } { return [vp_hardware(mut p,packet,mode,backend)?] }
+    if p.v is .Vp9Video { .. } { return n9_hardware(mut p,packet,mode,backend)? }
+    if p.v is .H264 { .. } { return [avc_dxva(mut p,packet,mode,backend)?] }
+    match hevc_dxva(mut p,packet,mode,backend)? {
+        .Some(job) => [move job]
+        .None => []
+    }
+}
+
+pub fn Playback.supply_hardware(mut p: Playback, move packet: Vec<u8>, mode: HardwareMode, backend: HardwareInput = .Dxva)
+    -> Vec<DevicePicture> needs { std.tasks.Tasks } fails { Error } {
+    supply_input(mut p,[],move packet,.None,mode,backend)?
+}
+
+priv fn dxva_nal(mut job: DevicePicture, nal: [u8], last: bool) {
+    let start = job.stream.len()
+    job.stream.push_bytes([0u8,0,1])
+    job.stream.push_bytes(nal)
+    dxva_slice(mut job,start,last)
+}
+
+priv fn dxva_slice(mut job: DevicePicture, start: u64, last: bool) {
+    if last { while job.stream.len()%128 != 0 { job.stream.push_byte(0) } }
+    job.slices.push_u32_le(start.to_u32())
+    job.slices.push_u32_le((job.stream.len()-start).to_u32())
+    job.slices.push_u16_le(0)
+}
+
+// Some VA drivers consume the entire Annex B stream. Others use the offset of each raw NAL.
+priv fn va_nal(mut slices: std.bytes.Bytes, mut stream: std.bytes.Bytes, nal: [u8]) {
+    stream.push_bytes([0u8,0,1])
+    slices.push_u32_le(nal.len().to_u32())
+    slices.push_u32_le(stream.len().to_u32())
+    slices.push_u32_le(0)
+    stream.push_bytes(nal)
+}
+
+test "VA-API submits only delimited VCL slices and their unprefixed offsets" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["hevc-tiles.mkv","motion-hevc.mp4","avc-batch.mp4","avc-slices.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let mode = p.hardware_mode(.Vaapi)
+            assert mode == .Pending
+            let count = 0u64
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        for job in p.supply_hardware(move bytes,mode,.Vaapi)? {
+                            let hevc = job.format.codec == tag("hvc1")
+                            let size = if hevc { 264u64 } else { 3128u64 }
+                            assert job.parameters.len() >= (if hevc { 604u64 } else { 672u64 })
+                            let s = job.slices.view_of()
+                            let payload = job.stream.view_of()
+                            assert !s.is_empty() && s.len()%size == 0
+                            if name == "hevc-tiles.mkv" { assert s.len() == 4*size }
+                            if name == "avc-slices.mp4" {
+                                assert job.parameters.view_of()[620]&48 == 32 && s.len() == 4*size
+                                for i in 0u64..4 {
+                                    assert std.bytes.load_u16_le(s,i*size+14) == [0u16,200,350,550][i]
+                                }
+                            }
+                            let end = 0u64
+                            for n in 0u64..s.len()/size {
+                                let offset = std.bytes.load_u32_le(s,n*size+4).to_u64()
+                                assert offset == end+3 && payload[end] == 0 && payload[end+1] == 0 && payload[end+2] == 1
+                                let kind = annex_type(payload[offset],hevc)
+                                if hevc { assert kind <= 31 } else { assert kind == 1 || kind == 5 }
+                                end = offset+std.bytes.load_u32_le(s,n*size).to_u64()
+                            }
+                            assert end == payload.len()
+                            mode = .Active { format: job.format }
+                            count += 1
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert count > 0
+        }
+    }
+}

@@ -2,11 +2,19 @@ namespace desktop
 
 priv const BLOCK: u64 = 1048576
 // Transport-stream indexing reads the interleaved payload before the decoders request those same bytes.
-priv const INPUT_PAGES: u64 = 16
+priv const INPUT_BLOCKS: u64 = 16
 
 priv struct Page {
     offset: u64
     bytes: Vec<u8>
+}
+
+priv fn page_covers(page: Page, at: u64) -> bool {
+    at >= page.offset && at-page.offset < page.bytes.len()
+}
+
+priv fn page_blocks(page: Page) -> u64 {
+    (page.bytes.len()+BLOCK-1)/BLOCK
 }
 
 priv struct MediaInput {
@@ -17,6 +25,7 @@ priv struct MediaInput {
     size: u64 = 0
     network: i64 = 0
     revision: str = ""
+    cache_blocks: u64 = INPUT_BLOCKS
     pages: Vec<Page> = []
 }
 
@@ -49,12 +58,12 @@ priv fn read_disk(mut input: MediaInput, start: u64) -> Page needs { std.sys.Fs 
     Page { offset: start, bytes: move bytes }
 }
 
-priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTransfer, net.Http, std.sys.Clock } fails { wire.Error } {
-    let headers: Vec<str> = ["Range: bytes=$start-${start+BLOCK-1}"]
+priv fn read_network(mut input: MediaInput, start: u64, length: u64) -> Page needs { PlayerTransfer, net.Http, std.sys.Clock } fails { wire.Error } {
+    let headers: Vec<str> = ["Range: bytes=$start-${start+length-1}"]
     if !input.revision.is_empty() { headers.push("If-Match: ${input.revision}") }
     let before = std.sys.Clock.now()
     let reply = net.fetch(net.Fetch {
-        progress: transfer_progress(input.transfer), url: input.url.clone(), pin: input.pin.clone(), headers, limit: BLOCK, timeout: 10000, connect_timeout: 3500
+        progress: transfer_progress(input.transfer), url: input.url.clone(), pin: input.pin.clone(), headers, limit: length, timeout: 10000, connect_timeout: 3500
     })?
     let us = std.num.max(1u64,(std.sys.Clock.now()-before)/1000)
     input.network = (reply.bytes.len()*8000000/us).to_i64()
@@ -67,7 +76,7 @@ priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTr
         let count = reply.bytes.len()
         let range = reply.header("content-range").split_once("/") ?? { fail wire.bad("Missing media byte range.") }
         let total = std.num.parse_u64(range.after) ?? { fail wire.bad("Invalid media length.") }
-        if count == 0 || range.before != "bytes $start-${start+count-1}" || start+count > total || count != std.num.min(BLOCK,total-start) {
+        if count == 0 || range.before != "bytes $start-${start+count-1}" || start+count > total || count != std.num.min(length,total-start) {
             fail wire.bad("The server returned an incomplete byte range.")
         }
         check_size(mut input,total,reply.header("etag"))?
@@ -75,14 +84,36 @@ priv fn read_network(mut input: MediaInput, start: u64) -> Page needs { PlayerTr
     Page { offset: start, bytes: std.bytes.Bytes.into_vec(move reply.bytes) }
 }
 
+priv fn fetch_page(mut input: MediaInput, start: u64, blocks: u64 = 1) -> Page needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
+    if input.file.path.is_empty() { read_network(mut input,start,blocks*BLOCK)? } else { read_disk(mut input,start)? }
+}
+
 priv fn load_page(mut input: MediaInput, start: u64) -> u64 needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     for i in 0u64..input.pages.len() {
-        if input.pages[i].offset == start { return i }
+        if page_covers(input.pages[i],start) { return i }
     }
-    let page = if input.file.path.is_empty() { read_network(mut input,start)? } else { read_disk(mut input,start)? }
-    if input.pages.len() == INPUT_PAGES { let _ = input.pages.remove(0) ?? { fail wire.internal("Invalid read cache.") } }
+    let page = fetch_page(mut input,start)?
+    if reserve_page(mut input,PageUse {},start,1) == 0 { fail wire.internal("Invalid read cache.") }
     input.pages.push(move page)
     input.pages.len()-1
+}
+
+priv fn copy_page(page: Page, offset: u64, mut data: Vec<u8>, at: u64) -> u64 {
+    let start = offset+at-page.offset
+    let n = std.num.min(data.len()-at,page.bytes.len()-start)
+    data.copy_from_slice(at,page.bytes,start,n)
+    at+n
+}
+
+priv fn copy_resident(input: MediaInput, offset: u64, length: u64) -> Option<Vec<u8>> {
+    if offset > input.size || length > input.size-offset || length > 33554432 { return .None }
+    let data = Vec.filled(length,0u8)
+    let at = 0u64
+    while at < length {
+        let i = input.pages.find_index(|page| page_covers(page,offset+at)) ?? { return .None }
+        at = copy_page(input.pages[i],offset,mut data,at)
+    }
+    .Some(move data)
 }
 
 priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> needs { PlayerTransfer, net.Http, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
@@ -93,10 +124,7 @@ priv fn read_range(mut input: MediaInput, offset: u64, length: u64) -> Vec<u8> n
         let cur = offset+at
         let start = cur-cur%BLOCK
         let i = load_page(mut input,start)?
-        let bytes = input.pages[i].bytes
-        let n = std.num.min(length-at,bytes.len()-(cur-start))
-        data.copy_from_slice(at,bytes,cur-start,n)
-        at += n
+        at = copy_page(input.pages[i],offset,mut data,at)
     }
     data
 }
@@ -126,14 +154,28 @@ priv fn transfer_progress(handle: u64) -> Option<net.TransferProgress> needs { P
     .Some(net.TransferProgress { context: handle, callback: PlayerTransfer.check() })
 }
 
-// The UI owns one generation-tagged handle. Replacing it aborts stale transfers even during a blocked read.
+// The same generation-tagged handle fences both transfer progress and cancellation.
 priv fn cancel_transfer(mut pl: NativePlayer) {
     if pl.transfer == 0 { return }
-    while !std.hot.try_box_drop<bool>(pl.transfer) {}
+    while !std.hot.try_box_drop<f64>(pl.transfer) {}
     pl.transfer = 0
+}
+
+priv fn report_buffer(handle: u64, end: f64) {
+    loop {
+        match std.hot.try_box_claim<f64>(handle) {
+            .Claimed { value } => { std.hot.box_put(handle,end); return }
+            .Invalid => return
+            .Busy => {}
+        }
+    }
 }
 
 @c_fn("lumen_player_transfer")
 pub fn player_transfer(handle: u64, _total: i64, _read: i64, _sent: i64, _wrote: i64) -> i32 {
-    std.hot.try_with_box<bool,i32>(handle,|_| 0i32) ?? 1i32
+    match std.hot.try_box_claim<f64>(handle) {
+        .Claimed { value } => { std.hot.box_put(handle,value); 0i32 }
+        .Busy => 0i32
+        .Invalid => 1i32
+    }
 }

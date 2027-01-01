@@ -200,4 +200,6 @@ priv fn flash_video(mut m: Movie, data: [u8], at: u64, stamp: f64) fails { Error
     m.flash.dts = stamp
     m.tracks[t].frame_duration = m.flash.interval
     flash_push(mut m,t,at+start,data.len()-start,when,duration,frame_type == 1)?
+    let last = m.tracks[t].samples.len()-1
+    m.tracks[t].samples[last].cts = composition_ticks(pts-stamp)
 }

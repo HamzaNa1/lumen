@@ -1,16 +1,27 @@
 namespace player
 
-// Some muxers mark non-IRAP intra pictures as seek points even when later pictures need older references.
-priv fn h_random_access(data: [u8], length: u64) -> bool fails { Error } {
+@derive(Copy)
+priv enum HStart { Ready, Earlier, Parameters }
+
+priv fn h_random_access(data: [u8], config: HConfig) -> HStart fails { Error } {
     let pos = 0u64
+    let length = config.length
+    let sequence = !config.sequences.is_empty()
+    let params = !config.params.is_empty()
     while pos < data.len() {
         let n = nal_length(data,pos,length)?
         if n < 2 { fail .Truncated }
         let kind = (data[pos+length]>>1)&63
-        if kind <= 31 { return kind >= 16 && kind <= 21 }
+        if kind == 33 { sequence = true }
+        if kind == 34 { params = true }
+        if kind <= 31 {
+            // Some muxers mark ordinary intra pictures as sync samples.
+            if kind < 16 || kind > 21 { return .Earlier }
+            return if sequence && params { .Ready } else { .Parameters }
+        }
         pos += length+n
     }
-    false
+    .Earlier
 }
 
 priv fn h_discard(decoder: Hevc, data: [u8]) -> bool fails { Error } {

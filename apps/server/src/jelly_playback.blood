@@ -16,7 +16,7 @@ priv fn jelly_ceiling(cap: i64) -> i64 {
     if cap <= 0 { 0 } else if cap < 1000 { 1 } else { cap/1000 }
 }
 
-priv fn jelly_info(r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { wire.Error } {
+priv fn jelly_info(r: net.Request, cfg: Config, conn: db.Connection, j: Jelly, token: str) -> net.Response needs { db.Native, net.Http, std.sys.Clock, std.sys.Fs } fails { wire.Error } {
     let item = jelly_required(r.at(2))?
     let body = jelly_json(r,cfg)?
     let profile = wire.field(body,"DeviceProfile")

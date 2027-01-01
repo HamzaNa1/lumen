@@ -1,0 +1,104 @@
+namespace player
+
+priv fn jpeg_device_table(mut b: std.bytes.Bytes, code: JpegCode, limit: u64) fails { Error } {
+    let count = 0u64
+    for i in 0u64..16 {
+        let n = code.end[i]-code.first[i]
+        count += n.to_u64()
+        if count > limit { fail .Unsupported }
+        b.push_byte(n.to_u8())
+    }
+    if count == 0 { fail .Video }
+    for value in code.values[..count] {
+        if (limit == 12 && value > 11) || (limit != 12 && (value&15) > 10) { fail .Unsupported }
+    }
+    b.push_bytes(code.values[..limit])
+}
+
+priv fn jpeg_device_end(packet: [u8], start: u64) -> u64 fails { Error } {
+    let at = start
+    while at+1 < packet.len() {
+        if packet[at] != 255 { at += 1; continue }
+        at += 1
+        let code = packet[at]
+        if code == 0xd9 {
+            if at == start+1 { fail .Truncated }
+            return at+1
+        }
+        if code == 255 { continue }
+        if code != 0 && (code < 0xd0 || code > 0xd7) { fail .Unsupported }
+        at += 1
+    }
+    fail .Truncated
+}
+
+priv fn jpeg_device_image(container: VideoSignal, packet: [u8]) -> DevicePicture fails { Error } {
+    let p = JpegImage {}
+    let start = 0u64
+    let header = jpeg_headers(mut p,packet,mut start,true)?
+    if header == 0 { fail .Unsupported }
+    let scan = jpeg_scan_header(mut p,packet[header..start])?
+    let y = p.planes[0]
+    let w = y.width
+    let h = y.height
+    if scan.count != 3 || w > 4096 || h > 2304 || (w|h)&1 != 0 { fail .Unsupported }
+    let end = jpeg_device_end(packet,start)?
+    let signal = jpeg_signal(container,p)
+    let matrix = hardware_matrix(signal,w.to_i64(),h.to_i64()) ?? { fail .Unsupported }
+    let format = SurfaceFormat { codec: tag("jpeg"), profile: 0, matrix, signal, depth: 8,
+        width: w, height: h, left: 0, top: 0, display_w: w, display_h: h, surfaces: 4 }
+    let b = std.bytes.Bytes.with_capacity(1060)
+    b.push_u16_le(w.to_u16())
+    b.push_u16_le(h.to_u16())
+    for c in p.components { b.push_bytes([c.id,c.h.to_u8(),c.v.to_u8(),c.q.to_u8()]) }
+    b.push_bytes([0u8;1008])
+    b.push_byte(3)
+    b.push_bytes([0u8;35])
+
+    let tables = std.bytes.Bytes.with_capacity(712)
+    for q in p.quant { tables.push_byte(yes(q[0] != 0).to_u8()) }
+    for q in p.quant {
+        for k in SCAN8 {
+            if q[k] > 255 { fail .Unsupported }
+            tables.push_byte(q[k].to_u8())
+        }
+    }
+    tables.push_bytes([0u8;16])
+    tables.push_bytes([1u8,1])
+    for i in 0u64..2 {
+        jpeg_device_table(mut tables,p.codes[i],12)?
+        jpeg_device_table(mut tables,p.codes[4+i],162)?
+        tables.push_u16_le(0)
+    }
+    tables.push_bytes([0u8;18])
+
+    let slice = std.bytes.Bytes.with_capacity(56)
+    slice.push_u32_le((end-start).to_u32())
+    slice.push_bytes([0u8;16])
+    for index in scan.order {
+        let c = p.components[index]
+        if c.dc > 1 || c.ac > 5 { fail .Unsupported }
+        slice.push_bytes([c.id,c.dc.to_u8(),(c.ac-4).to_u8()])
+    }
+    slice.push_bytes([0u8,0,0,3,0])
+    slice.push_u16_le(p.restart.to_u16())
+    slice.push_u32_le((p.rows*p.columns).to_u32())
+    slice.push_bytes([0u8;16])
+    let stream = std.bytes.Bytes.with_capacity(end-start)
+    stream.push_bytes(packet[start..end])
+    DevicePicture { format, slot: 0, parameters: move b, scaling: move tables, slices: move slice, stream: move stream }
+}
+
+priv fn jpeg_hardware(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePicture fails { Error } {
+    let job = jpeg_device_image(p.movie.tracks[p.video].signal,packet)?
+    let f = job.format
+    if mode is .Active { format } && format != f { fail .Unsupported }
+    let slot = surface_slot(0,p.queued,f.surfaces)?
+    job.slot = slot-1
+    let frame = Frame { width: f.width, height: f.height, surface_slot: slot, full_range: f.signal.range == 2,
+        matrix: f.matrix.to_i64(), primaries: f.signal.primaries, transfer: f.signal.transfer }
+    p.starting = false
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    accept_video(mut p,move frame,display)?
+    move job
+}

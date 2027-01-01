@@ -86,3 +86,43 @@ priv fn enlarge_transparent(frame: Frame, width: u64, height: u64) -> Vec<u8> {
     }
     pixels
 }
+priv fn scale_transparent(frame: Frame, width: u64, height: u64) -> Vec<u8> needs { std.tasks.Tasks } {
+    let phases = row_filters(frame.width,width)
+    let out = Vec.filled(width*height*4,0u8)
+    let rows = (height+3)/4
+    std.tasks.par_for_chunks_mut<u8>(mut out,rows*width*4,|part, mut pixels| {
+        let w = frame.width
+        let line = Vec.filled(w+18,[0i16;4])
+        for row in 0u64..pixels.len()/(width*4) {
+            let v = filter_phase(part*rows+row,frame.height,height,4096)
+            let offsets = [0u64;12]
+            for i in 0u64..12 { offsets[i] = reflected_pixel((v.first+i).to_i64()-6,frame.height)*w*4 }
+            for x in 0u64..w {
+                let p = std.simd.i32x4.splat(0)
+                for j in 0u64..6 {
+                    let i = 2*j
+                    let a = associated(std.bytes.load_u32_le(frame.pixels,offsets[i]+x*4))
+                    let b = associated(std.bytes.load_u32_le(frame.pixels,offsets[i+1]+x*4))
+                    p += std.simd.i16x8.madd(filter_pair(v.taps[i],v.taps[i+1]),tap_pair(a,b))
+                }
+                let s = std.simd.i32x4.to_array((p+std.simd.i32x4.splat(2048))>>std.simd.i32x4.splat(12))
+                line[x+6] = [s[0].to_i16(),s[1].to_i16(),s[2].to_i16(),s[3].to_i16()]
+            }
+            for i in 0u64..6 {
+                line[i] = line[6+reflected_pixel(i.to_i64()-6,w)]
+                line[i+w+6] = line[6+reflected_pixel((i+w).to_i64(),w)]
+            }
+            for x in 0u64..width {
+                let h = phases[x]
+                let sum = std.simd.i32x4.splat(0)
+                for i in 0u64..6 {
+                    let k = h.first+i*2
+                    sum += std.simd.i16x8.madd(h.pair[i],tap_pair(line[k],line[k+1]))
+                }
+                let color = straight_color((sum+std.simd.i32x4.splat(512))>>std.simd.i32x4.splat(10))
+                store_color(mut pixels,(row*width+x)*4,color)
+            }
+        }
+    })
+    move out
+}

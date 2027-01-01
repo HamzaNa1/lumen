@@ -19,6 +19,8 @@ priv struct Asf {
     stride: u64 = 0
     preroll: f64 = 0.0
     streams: Vec<AsfStream> = []
+    languages: Vec<str> = []
+    lang_index: [u16;128] = [65535;128]
     finding: bool = false
     lo: u64 = 0
     hi: u64 = 0
@@ -82,11 +84,24 @@ priv fn asf_extension(mut m: Movie, data: [u8], mut times: [u64]) fails { Error 
         at = end
         let code = std.bytes.load_u32_le(entry,0)
         if code == 0x43058533 { fail .Unsupported }
+        if m.headers && code == 0x7c4346a9 {
+            if entry.len() < 26 { fail .Truncated }
+            let pos = 26u64
+            for _ in 0u64..std.bytes.load_u16_le(entry,24).to_u64() {
+                if pos >= entry.len() { fail .Truncated }
+                if m.asf.languages.len() >= 128 { fail .Limit }
+                let next = pos+1+entry[pos].to_u64()
+                if next > entry.len() { fail .Truncated }
+                m.asf.languages.push(utf16_label(entry[pos+1..next],true))
+                pos = next
+            }
+        }
         if code != 0x14e6a5cb { continue }
         if entry.len() < 88 { fail .Truncated }
         let id = std.bytes.load_u16_le(entry,72).to_u64()
         if id == 0 || id >= 128 { fail .Malformed }
         times[id] = std.bytes.load_u64_le(entry,76)
+        m.asf.lang_index[id] = std.bytes.load_u16_le(entry,74)
         let pos = 88u64
         for _ in 0u64..std.bytes.load_u16_le(entry,84).to_u64() {
             if pos+4 > entry.len() { fail .Truncated }
@@ -139,6 +154,8 @@ priv fn asf_header(mut m: Movie, data: [u8]) -> bool fails { Error } {
     if m.asf.stride == 0 || m.tracks.is_empty() { fail .Unsupported }
     for i in 0u64..m.tracks.len() {
         let span = times[m.tracks[i].id]
+        let lang = m.asf.lang_index[m.tracks[i].id].to_u64()
+        if lang < m.asf.languages.len() { m.tracks[i].metadata.language = m.asf.languages[lang].clone() }
         if m.tracks[i].kind == .Video && span >= 10000 && span <= 100000000 {
             m.tracks[i].frame_duration = span.to_f64()/10000000.0
             m.asf.streams[i].fixed = true

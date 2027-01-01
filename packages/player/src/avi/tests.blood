@@ -40,6 +40,8 @@ test "Motion JPEG switches between sequential, progressive, restart and abbrevia
         let data = std.sys.Fs.read("tests/fixtures/motion.avi")?
         let m = index(data)?
         let t = m.tracks[0]
+        let hardware = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+        assert hardware.hardware_mode(.Vaapi) == .Pending && hardware.hardware_mode(.Dxva) == .Software
         // Sums of unpadded YUV components from MPV, allowing for IDCT rounding.
         let sums: [i64;4] = [740005,739851,739829,740054]
         for i in 0u64..4 {
@@ -52,6 +54,30 @@ test "Motion JPEG switches between sequential, progressive, restart and abbrevia
             for v in img.pixels { sum += v.to_i64() }
             assert (sum-sums[i]).abs() <= 40
             assert (try jpeg_picture(src[..src.len()-2])) is .Err(.Truncated)
+            if img.progressive {
+                assert (try jpeg_device_image(t.signal,src)) is .Err(.Unsupported)
+                continue
+            }
+            let job = jpeg_device_image(t.signal,src)?
+            let config = std.bytes.Bytes.new()
+            let packet = first_packet(hardware,src,mut config)?
+            assert packet.signal == job.format.signal && packet.matrix == job.format.matrix
+            if i == 0 {
+                // In the first picture the SOF0 luma sampling byte is 0x22 (4:2:0).
+                let other = src.to_vec()
+                assert std.bytes.load_u16_be(other,158) == 0xffc0 && other[169] == 0x22
+                for sampling in [0x21u8,0x11] {
+                    other[169] = sampling
+                    assert (try first_packet(hardware,other,mut config)) is .Err(.Unsupported)
+                    assert (try jpeg_device_image(t.signal,other)) is .Err(.Unsupported)
+                }
+            }
+            assert job.format.plane_range() == 2 && job.parameters.len() == 1060
+            assert job.scaling.len() == 712 && job.slices.len() == 56
+            let slice = job.slices.view_of()
+            assert std.bytes.load_u32_le(slice,36) == 24 && std.bytes.load_u32_le(slice,0).to_u64() == job.stream.len()
+            assert job.stream.view_of() == src[src.len()-job.stream.len()..]
+            assert (try jpeg_device_image(t.signal,src[..src.len()-2])) is .Err(.Truncated)
         }
     }
 }

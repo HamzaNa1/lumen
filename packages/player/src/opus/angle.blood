@@ -16,7 +16,7 @@ priv fn angle_log(x: i64) -> i64 {
     (exponent<<11)+o_q15(v,7932+o_q15(v,-2597))
 }
 
-priv fn angle_steps(n: i64, bits: i64, cap: i64, paired: bool) -> i64 {
+pub fn angle_steps(n: i64, bits: i64, cap: i64, paired: bool) -> i64 {
     let table = [16384i64,17866,19483,21247,23170,25267,27554,30048]
     let dims = 2*n-if paired { 2i64 } else { 1i64 }
     let offset = (cap>>1)-if paired { 16i64 } else { 4i64 }
@@ -65,20 +65,21 @@ priv fn celt_angle(mut r: OpusRange, f: CeltFrame, band: u64, n: i64, bits: i64,
     let a = Angle {}
     if steps > 1 {
         a.theta = angle_symbol(mut r,steps,stereo,n,blocks)*16384/steps
-        if a.theta == 16384 {
-            a.mid = 0.0
-            a.side = 32767.0/32768.0
-            a.delta = 16384
-        } else if a.theta != 0 {
-            let mid = angle_cos(a.theta)
-            let side = angle_cos(16384-a.theta)
-            a.delta = o_q15((n-1)<<7,angle_log(side)-angle_log(mid))
-            a.mid = mid.to_f64()/32768.0
-            a.side = side.to_f64()/32768.0
-        }
+        let (mid,side,delta) = angle_split(n,a.theta)
+        a.mid = mid
+        a.side = side
+        a.delta = delta
     } else if stereo && bits > 16 && left > 16 {
         a.invert = o_bit(mut r,2)
     }
     a.cost = o_fraction(r)-before
     a
+}
+pub fn angle_split(n: i64, theta: i64) -> (f64,f64,i64) {
+    if theta == 0 { return (32767.0/32768.0,0.0,-16384i64) }
+    if theta == 16384 { return (0.0,32767.0/32768.0,16384i64) }
+    let mid = angle_cos(theta)
+    let side = angle_cos(16384-theta)
+    let delta = o_q15((n-1)<<7,angle_log(side)-angle_log(mid))
+    (mid.to_f64()/32768.0,side.to_f64()/32768.0,delta)
 }

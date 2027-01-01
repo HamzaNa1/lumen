@@ -1,0 +1,54 @@
+namespace server
+
+pub fn media_range(fd: std.os.Fd, at: u64, n: u64) -> std.bytes.Bytes needs { std.sys.Fs } {
+    let bytes = std.bytes.Bytes.with_capacity(n)
+    while bytes.len() < n {
+        let read = std.sys.Fs.read_at(fd,at+bytes.len(),n-bytes.len(),mut bytes) ?? 0
+        if read == 0 { break }
+    }
+    bytes
+}
+
+pub fn probe_source(path: str, cancelled: () -> bool, limit: u64 = encode.PROBE_BYTES) -> player.Probe needs { std.sys.Fs } fails { player.Error } {
+    let fd = std.sys.Fs.open(path,.ReadNonBlockNoFollow) ?? { fail .Truncated }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { fail .Truncated }
+    if info.kind != .File || info.len < 8 { fail .Malformed }
+    encode.probe(info.len,|at,n| { media_range(fd,at,n) },cancelled,limit)?
+}
+
+@derive(Copy)
+priv struct MediaWork {
+    deadline: u64
+    next_grant: u64
+    next_poll: u64 = 0
+    revoked: bool = false
+}
+
+priv fn media_work(timeout_seconds: u64) -> MediaWork needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    MediaWork { deadline: if timeout_seconds == 0 { std.u64.MAX } else { now+timeout_seconds*1000000000 },
+        next_grant: now+5000000000 }
+}
+
+priv fn poll_media(mut work: MediaWork, r: net.Request) -> bool needs { net.Http,std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if work.revoked || now >= work.deadline { return true }
+    if now < work.next_poll { return false }
+    work.next_poll = now+1000000
+    if cancelled(r) || net.Http.peer_closed(r.conn) != 0 { work.revoked = true; return true }
+    false
+}
+
+priv fn interrupted(mut work: MediaWork, r: net.Request, cfg: Config, conn: db.Connection, media: Media, token: str) -> bool
+    needs { db.Native,net.Http,std.sys.Clock,std.sys.Fs } {
+    if poll_media(mut work,r) { return true }
+    let now = std.sys.Clock.now()
+    if now >= work.next_grant {
+        let current = revalidate_media(conn,media,token,server_time(cfg)) ?? { work.revoked = true; return true }
+        work.revoked = current.session != media.session || current.source != media.source || current.path != media.path ||
+            current.size != media.size || current.modified != media.modified
+        work.next_grant = now+5000000000
+    }
+    work.revoked
+}

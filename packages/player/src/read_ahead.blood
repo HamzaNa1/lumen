@@ -1,0 +1,106 @@
+namespace player
+
+@derive(Copy)
+pub struct ReadAhead {
+    end: f64
+    offset: u64 = 0
+    size: u64 = 0
+}
+
+priv fn missing_at(s: Sample, end: f64) -> ReadAhead {
+    ReadAhead { end, offset: s.offset, size: s.size.to_u64() }
+}
+
+@derive(Copy)
+priv struct ReadCursor {
+    packet: [u64;3]
+    picture: u64
+    remaining: u64 = 32768
+}
+
+// Visit all selected tracks in presentation order. A B-frame also needs
+// the later reference picture that precedes it in decode order.
+priv fn packet_window(p: Playback, mut cursor: ReadCursor, end: f64, cached: (u64,u64) -> bool) -> ReadAhead {
+    let tracks = [p.video,p.audio,p.subtitle]
+    let reorder = if p.v is .H265 { decoder } { decoder.config.s.reorder } else { 0u64 }
+    loop {
+        let lane = 3u64
+        let pts = end
+        let through = 0u64
+        for i in 0u64..3 {
+            if tracks[i] == NO_TRACK { continue }
+            let t = p.movie.tracks[tracks[i]]
+            let frame = if i == 0 { cursor.picture } else { cursor.packet[i] }
+            if frame >= t.samples.len() { continue }
+            let at = t.decode_index(frame)
+            if t.samples[at].pts >= pts { continue }
+            pts = t.samples[at].pts
+            lane = i
+            through = if i == 0 { std.num.min(t.samples.len()-1,at+reorder) } else { at }
+        }
+        if lane == 3 { return ReadAhead { end } }
+        let until = std.num.max(p.output.start,pts)
+        let cost = if cursor.packet[lane] < through { through-cursor.packet[lane]+1 } else { 1u64 }
+        if cursor.remaining < cost { return ReadAhead { end: until } }
+        cursor.remaining -= cost
+        while cursor.packet[lane] <= through {
+            let s = p.movie.tracks[tracks[lane]].samples[cursor.packet[lane]]
+            if !cached(s.offset,s.size.to_u64()) { return missing_at(s,until) }
+            cursor.packet[lane] += 1
+        }
+        if lane == 0 { cursor.picture += 1 }
+    }
+}
+
+// Extend a rolling index from resident data. The decoder owns any unfinished
+// index step, so the reader must never inspect partially ordered sample tables.
+pub fn Playback.read_ahead(mut p: Playback, seconds: f64, cached: (u64,u64) -> bool, read: (u64,u64) -> Vec<u8>)
+    -> ReadAhead fails { Error } {
+    let start = p.output.start
+    let target = std.num.min(start+seconds,p.duration)
+    if p.waiting == MORE_INDEX || p.extending || target <= start { return ReadAhead { end: start } }
+    if p.fonts is .Some(font) && !cached(font.offset,font.size.to_u64()) { return missing_at(font,start) }
+    let cursor = ReadCursor { packet: [p.next_v,p.next_a,p.next_s], picture: p.display }
+    let steps = 0u64
+    loop {
+        let end = if p.movie.more { std.num.clamp(p.movie.buffered-INDEX_LEAD,start,target) } else { target }
+        let ahead = packet_window(p,mut cursor,end,cached)
+        if ahead.size != 0 || ahead.end < end || end >= target || !p.movie.more || steps >= 8192 { return ahead }
+        p.movie.target = start
+        loop {
+            let offset = p.movie.offset
+            let size = p.movie.needed
+            let missing = ReadAhead { end, offset, size }
+            if size == 0 || !cached(offset,size) { return missing }
+            let bytes = read(offset,size)
+            if bytes.len() != size { return ahead }
+            if !p.extending && p.movie.format == .Matroska {
+                // A cluster may contain thousands of tiny index reads. Fetch it
+                // before starting, so a slow request can't stall earlier frames.
+                if offset >= p.movie.mkv.end { fail .Truncated }
+                let el = element(bytes,p.movie.mkv.end-offset)?
+                if el.id == CLUSTER && !el.unknown && !cached(offset,el.end) {
+                    return ReadAhead { end, offset, size: el.end }
+                }
+            }
+            steps += 1
+            supply_index(mut p,bytes)?
+            if !p.extending { break }
+            if steps >= 8192 { return ahead }
+        }
+    }
+}
+
+test "a minute of high frame rate video and short audio packets fits the planning budget" {
+    let movie = Movie.new(10200)
+    for (kind,rate) in [(Kind.Video,120u64),(Kind.Audio,50u64)] {
+        let t = Track { kind, id: rate, codec: "" }
+        for i in 0u64..60*rate {
+            t.samples.push(Sample { offset: i, size: 1, pts: i.to_f64()/rate.to_f64(), duration: 1.0/rate.to_f64(), key: true })
+        }
+        movie.tracks.push(move t)
+    }
+    let p = Playback { movie: move movie, video: 0, audio: 1, duration: 60.0 }
+    let ahead = p.read_ahead(60.0,|_,_| true,|_,_| [])?
+    assert ahead.end == 60.0
+}

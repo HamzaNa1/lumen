@@ -30,6 +30,36 @@ test "seeks reconstruct split PGS objects, palette updates, crops, DVD fields an
         let fields = present(mut p,data)?.frame
         assert subtitle_pixel(fields,120,138) == 0xffffff
         assert subtitle_pixel(fields,205,139) == 0x88
+        let hw = VideoRenderer.new()
+        for (subtitle,time) in [(1u64,0.75f64),(1u64,1.25),(1u64,1.6),(1u64,2.5),(2u64,0.75),(2u64,2.5)] {
+            let c = device_chunk(data,Selection { seconds: time, audio: 0, subtitle })?
+            let (w,h) = c.frame.surface_size(160,90)
+            assert w == 160 && h == 90
+            assert c.frame.read_surface(RgbBuffer.empty(),w,h,|_,mut rgba| {
+                for i in 0u64..w*h { rgba[4*i+3] = 255 }
+                true
+            })
+            hw.finish_surface(mut c.frame)
+            let painter = CaptionPainter.new(true)
+            provide { EmbeddedFonts } { painter.render(mut c,w,h) }
+            let (tw,th,pixels) = c.frame.texture()
+            assert tw == w && th == h
+            let left = std.bytes.load_u32_le(pixels,(69*w+60)*4)&0xffffff
+            let right = std.bytes.load_u32_le(pixels,(69*w+102)*4)&0xffffff
+            assert left == (if time == 0.75 { 0xffffffu32 } else if time == 2.5 { 0u32 } else { 0x808080u32 })
+            if subtitle == 1 && time == 1.25 { assert right == 0x01ff00 }
+            if subtitle == 1 && time >= 1.6 { assert right == 0 }
+            if time == 0.75 {
+                let more = Chunk { start: 0.8, end: 0.85, frame: Frame { width: w, height: h,
+                    surface_slot: 1, pixels: Vec.filled(w*h*4,0u8) } }
+                provide { EmbeddedFonts } { painter.render(mut more,w,h) }
+                assert subtitle_pixel(more.frame,60,69) == left
+                painter.reset()
+                more.frame.pixels = Vec.filled(w*h*4,0u8)
+                provide { EmbeddedFonts } { painter.render(mut more,w,h) }
+                assert subtitle_pixel(more.frame,60,69) == 0
+            }
+        }
         p.seek(Selection { seconds: 1.25, subtitle: 3 })?
         let lines = present(mut p,data)?
         assert lines.caption == "First\nSecond" && subtitle_pixel(lines.frame,120,138) == 0

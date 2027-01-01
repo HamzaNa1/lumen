@@ -35,7 +35,31 @@ priv fn matrix(mut b: std.bytes.Bytes) {
     b.push_u32_be(0x40000000)
 }
 
-priv fn avc(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
+pub struct Mp4Track {
+    width: u64 = 0
+    height: u64 = 0
+    rate: u64 = 0
+    channels: u64 = 0
+    preroll: u32 = 0
+    config: Vec<u8> = []
+}
+
+pub fn avc_config(sps: [u8], pps: [u8]) -> Vec<u8> fails { wire.Error } {
+    if sps.len() < 4 || pps.is_empty() || sps.len() > 65535 || pps.len() > 65535 { fail invalid() }
+    let b = std.bytes.Bytes.new()
+    b.push_byte(1)
+    b.push_bytes(sps[1..4])
+    b.push_byte(255)
+    b.push_byte(225)
+    b.push_u16_be(sps.len().to_u16())
+    b.push_bytes(sps)
+    b.push_byte(1)
+    b.push_u16_be(pps.len().to_u16())
+    b.push_bytes(pps)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn avc(mut b: std.bytes.Bytes, spec: Mp4Track) {
     let sample = atom(mut b,"avc1")
     zeroes(mut b,6)
     b.push_u16_be(1)
@@ -50,65 +74,42 @@ priv fn avc(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     b.push_u16_be(24)
     b.push_u16_be(65535)
     let config = atom(mut b,"avcC")
-    b.push_byte(1)
-    b.push_bytes(track.sps.view_range(1,4))
-    b.push_byte(255)
-    b.push_byte(225)
-    b.push_u16_be(track.sps.len().to_u16())
-    b.push_bytes(track.sps.view_of())
-    b.push_byte(1)
-    b.push_u16_be(track.pps.len().to_u16())
-    b.push_bytes(track.pps.view_of())
+    b.push_bytes(spec.config)
     end(mut b,config)
     end(mut b,sample)
 }
 
-priv fn aac(mut b: std.bytes.Bytes, track: Track) {
+priv fn aac(mut b: std.bytes.Bytes, track: Mp4Track, id: u32) {
     let sample = atom(mut b,"mp4a")
     zeroes(mut b,6)
     b.push_u16_be(1)
     zeroes(mut b,8)
-    b.push_u16_be(2)
+    b.push_u16_be(track.channels.to_u16())
     b.push_u16_be(16)
     b.push_u32_be(0)
     b.push_u32_be(if track.rate <= 65535 { track.rate.to_u32()<<16 } else { 0u32 })
     let esds = atom(mut b,"esds")
     b.push_u32_be(0)
-    let descriptor: Vec<u8> = [3,25,0,1,0,4,17,0x40,0x15,0,0,0]
+    let n = track.config.len().to_u8()
+    let descriptor: Vec<u8> = [3,23+n,0,id.to_u8(),0,4,15+n,0x40,0x15,0,0,0]
     b.push_bytes(descriptor)
     b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
     b.push_u32_be((wire.AUDIO_KBPS*1000).to_u32())
-    let config: Vec<u8> = [5,2,0x10|(track.frequency>>1),0x10|((track.frequency&1)<<7),6,1,2]
-    b.push_bytes(config)
+    b.push_byte(5)
+    b.push_byte(n)
+    b.push_bytes(track.config)
+    b.push_bytes([6u8,1,2])
     end(mut b,esds)
     end(mut b,sample)
 }
 
-priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
-    let audio = track.audio
-    let scale = if audio { track.rate.to_u32() } else { 90000u32 }
-    let kind = atom(mut b,"ftyp")
-    b.push_str("iso6")
-    b.push_u32_be(1)
-    b.push_str("iso6isommp41")
-    end(mut b,kind)
-    let moov = atom(mut b,"moov")
-    let header = atom(mut b,"mvhd")
-    zeroes(mut b,12)
-    b.push_u32_be(1000)
-    b.push_u32_be(0)
-    b.push_u32_be(65536)
-    b.push_u16_be(256)
-    zeroes(mut b,10)
-    matrix(mut b)
-    zeroes(mut b,24)
-    b.push_u32_be(2)
-    end(mut b,header)
+priv fn write_track(mut b: std.bytes.Bytes, spec: Mp4Track, id: u32, audio: bool) {
+    let scale = if audio { spec.rate.to_u32() } else { 90000u32 }
     let trak = atom(mut b,"trak")
     let tk = atom(mut b,"tkhd")
     b.push_u32_be(7)
     zeroes(mut b,8)
-    b.push_u32_be(1)
+    b.push_u32_be(id)
     zeroes(mut b,20)
     b.push_u16_be(if audio { 256 } else { 0 })
     b.push_u16_be(0)
@@ -116,6 +117,17 @@ priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     b.push_u32_be(if audio { 0 } else { spec.width.to_u32()<<16 })
     b.push_u32_be(if audio { 0 } else { spec.height.to_u32()<<16 })
     end(mut b,tk)
+    if spec.preroll != 0 {
+        let edits = atom(mut b,"edts")
+        let list = atom(mut b,"elst")
+        b.push_u32_be(0)
+        b.push_u32_be(1)
+        b.push_u32_be(0)
+        b.push_u32_be(spec.preroll)
+        b.push_u32_be(65536)
+        end(mut b,list)
+        end(mut b,edits)
+    }
     let mdia = atom(mut b,"mdia")
     let timing = atom(mut b,"mdhd")
     zeroes(mut b,12)
@@ -153,7 +165,7 @@ priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     let description = atom(mut b,"stsd")
     b.push_u32_be(0)
     b.push_u32_be(1)
-    if audio { aac(mut b,track) } else { avc(mut b,track,spec) }
+    if audio { aac(mut b,spec,id) } else { avc(mut b,spec) }
     end(mut b,description)
     for name in ["stts","stsc","stsz","stco"] {
         let empty = atom(mut b,name)
@@ -164,20 +176,73 @@ priv fn movie(mut b: std.bytes.Bytes, track: Track, spec: Segment) {
     end(mut b,media)
     end(mut b,mdia)
     end(mut b,trak)
-    let ext = atom(mut b,"mvex")
-    let defaults = atom(mut b,"trex")
-    b.push_u32_be(0)
+}
+
+pub fn mp4_header(video: Mp4Track, sound: Mp4Track) -> std.bytes.Bytes fails { wire.Error } {
+    let picture = !video.config.is_empty()
+    let audio = !sound.config.is_empty()
+    if !picture && !audio { fail invalid() }
+    if picture && (video.width == 0 || video.width > 65535 || video.height == 0 || video.height > 65535 ||
+        video.config.len() < 7 || video.config.len() > 1048576 || video.config[0] != 1) { fail invalid() }
+    if audio && (sound.rate < 1000 || sound.rate > 768000 || sound.channels == 0 || sound.channels > 8 ||
+        sound.config.len() < 2 || sound.config.len() > 104) { fail invalid() }
+    let count = if picture && audio { 2u32 } else { 1u32 }
+    let b = std.bytes.Bytes.new()
+    let kind = atom(mut b,"ftyp")
+    b.push_str("iso6")
     b.push_u32_be(1)
-    b.push_u32_be(1)
+    b.push_str("iso6isommp41")
+    end(mut b,kind)
+    let moov = atom(mut b,"moov")
+    let header = atom(mut b,"mvhd")
     zeroes(mut b,12)
-    end(mut b,defaults)
+    b.push_u32_be(1000)
+    b.push_u32_be(0)
+    b.push_u32_be(65536)
+    b.push_u16_be(256)
+    zeroes(mut b,10)
+    matrix(mut b)
+    zeroes(mut b,24)
+    b.push_u32_be(count+1)
+    end(mut b,header)
+    if picture { write_track(mut b,video,1,false) }
+    if audio { write_track(mut b,sound,count,true) }
+    let ext = atom(mut b,"mvex")
+    for id in 1u32..count+1 {
+        let defaults = atom(mut b,"trex")
+        b.push_u32_be(0)
+        b.push_u32_be(id)
+        b.push_u32_be(1)
+        zeroes(mut b,12)
+        end(mut b,defaults)
+    }
     end(mut b,ext)
     end(mut b,moov)
+    move b
+}
+
+priv fn movie(track: Track, spec: Segment) -> std.bytes.Bytes fails { wire.Error } {
+    if track.audio {
+        let sound = Mp4Track { rate:track.rate.to_u64(),channels:2,
+            config:[0x10|(track.frequency>>1),0x10|((track.frequency&1)<<7)] }
+        return mp4_header(Mp4Track {},sound)?
+    }
+    let video = Mp4Track { width:spec.width.to_u64(),height:spec.height.to_u64(),
+        config:avc_config(track.sps.view_of(),track.pps.view_of())? }
+    mp4_header(video,Mp4Track {})?
 }
 
 priv fn relative(t: i64, base: i64) -> i64 { (t+WRAP-base)%WRAP }
 
 pub fn sound_block(ms: i64, rate: i64) -> i64 { (ms*rate+1023999)/1024000 }
+
+// A piece starting halfway through a 1024-sample block includes that block
+// and its predecessor. The browser has the split block already. A fresh decoder needs both.
+priv fn split_audio_block(track: Track, start: i64) -> bool {
+    if !track.audio || track.rate != 48000 || start*48%1024 == 0 || track.units.len() < 2 { return false }
+    let pts = TS_OFFSET.to_i64()+(start*48/1024-1)*1920
+    track.units[0].pts == pts%WRAP
+}
 
 priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64, preroll: bool) -> (u64,u64) fails { wire.Error } {
     let blocks = if preroll { sound_block(until-start,track.rate).to_u64() }
@@ -186,10 +251,12 @@ priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64,
     let total = track.units.len()
     if count > total+2 { fail invalid() }
     // A fresh AAC encoder can add a priming access unit at the beginning of each piece.
-    if preroll && total > count { count += 1 }
-    let first = if !preroll && total > count { 1u64 } else { 0u64 }
+    let split = split_audio_block(track,start)
+    if preroll && total > count { count = if split { total } else { count+1 } }
+    let first = if !preroll && total > count { if split && total > count+1 { 2u64 } else { 1u64 } } else { 0u64 }
     let last = if count+first > total { total } else { count+first }
-    let from = if first == 1 { track.units[0].size.to_u64() } else { 0u64 }
+    let from = 0u64
+    for i in 0u64..first { from += track.units[i].size.to_u64() }
     let length = 0u64
     for i in first..last {
         let duration = if i+1 == last { (count+first-i)*1024 } else { 1024u64 }
@@ -201,17 +268,21 @@ priv fn emit_audio(mut b: std.bytes.Bytes, track: Track, start: i64, until: i64,
     (from,from+length)
 }
 
-priv fn emit_video(mut b: std.bytes.Bytes, track: Track, ticks: i64) fails { wire.Error } {
+priv fn emit_video(mut b: std.bytes.Bytes, track: Track, start: i64, ticks: i64) fails { wire.Error } {
     let units = track.units
     let n = units.len()
     let base = units[0].dts
     let first = units[0].pts
-    let span = if n == 1 { ticks } else { relative(units[n-1].dts,base)*n.to_i64()/(n-1).to_i64() }
+    let origin = (TS_OFFSET.to_i64()+start*90)%WRAP
+    // Cover the switch boundary with the IDR and keep subsequent pictures on their source clock.
+    let aligned = relative(first,origin) < ticks && relative(units[n-1].dts,origin) < ticks && units.all(|u| u.dts == u.pts)
+    let span = if aligned || n == 1 { ticks } else { relative(units[n-1].dts,base)*n.to_i64()/(n-1).to_i64() }
     if span <= 0 || span > 900000 { fail invalid() }
     let dts = 0i64
     for i in 0..n {
-        let next = if i+1 == n { ticks } else { relative(units[i+1].dts,base)*ticks/span }
-        let pts = relative(units[i].pts,first)*ticks/span
+        let next = if i+1 == n { ticks } else if aligned { relative(units[i+1].dts,origin) }
+            else { relative(units[i+1].dts,base)*ticks/span }
+        let pts = if aligned { dts } else { relative(units[i].pts,first)*ticks/span }
         if next <= dts || next > ticks || pts < 0 || pts >= ticks { fail invalid() }
         let offset = pts-dts
         b.push_u32_be((next-dts).to_u32())
@@ -222,36 +293,48 @@ priv fn emit_video(mut b: std.bytes.Bytes, track: Track, ticks: i64) fails { wir
     }
 }
 
+priv fn begin_fragment(mut bytes: std.bytes.Bytes, sequence: u32) -> u64 {
+    let moof = atom(mut bytes,"moof")
+    let head = atom(mut bytes,"mfhd")
+    bytes.push_u32_be(0)
+    bytes.push_u32_be(sequence)
+    end(mut bytes,head)
+    moof
+}
+
+priv fn begin_run(mut bytes: std.bytes.Bytes, id: u32, decode_time: u64, audio: bool) -> (u64,u64) {
+    let traf = atom(mut bytes,"traf")
+    let header = atom(mut bytes,"tfhd")
+    bytes.push_u32_be(0x20000)
+    bytes.push_u32_be(id)
+    end(mut bytes,header)
+    let timing = atom(mut bytes,"tfdt")
+    bytes.push_u32_be(0x01000000)
+    bytes.push_u64_be(decode_time)
+    end(mut bytes,timing)
+    let run = atom(mut bytes,"trun")
+    bytes.push_u32_be(if audio { 0x301 } else { 0x01000f01 })
+    bytes.push_u32_be(0)
+    bytes.push_u32_be(0)
+    (traf,run)
+}
+
 pub fn fragment(data: [u8], spec: Segment) -> std.bytes.Bytes fails { wire.Error } {
     if spec.index < 0 || spec.index >= 151200 || spec.duration <= 0 || spec.duration > wire.PIECE_MS { fail invalid() }
     if !spec.audio { let _ = wire.texture(spec.width,spec.height)? }
     let track = elementary(data,spec.audio)?
-    let bytes = std.bytes.Bytes.new()
+    let bytes = if spec.initialize { movie(track,spec)? } else { std.bytes.Bytes.new() }
     bytes.grow(track.payload.len()+2048+track.units.len()*16)
-    if spec.initialize { movie(mut bytes,track,spec) }
     let start = spec.index*wire.PIECE_MS
-    let moof = atom(mut bytes,"moof")
-    let head = atom(mut bytes,"mfhd")
-    bytes.push_u32_be(0)
-    bytes.push_u32_be((spec.index+1).to_u32())
-    end(mut bytes,head)
-    let traf = atom(mut bytes,"traf")
-    let header = atom(mut bytes,"tfhd")
-    bytes.push_u32_be(0x20000)
-    bytes.push_u32_be(1)
-    end(mut bytes,header)
-    let timing = atom(mut bytes,"tfdt")
-    bytes.push_u32_be(0x01000000)
-    bytes.push_u64_be((if spec.audio { sound_block(start,track.rate)*1024 } else { start*90 }).to_u64())
-    end(mut bytes,timing)
-    let run = atom(mut bytes,"trun")
-    bytes.push_u32_be(if spec.audio { 0x301 } else { 0x01000f01 })
-    bytes.push_u32_be(0)
-    bytes.push_u32_be(0)
+    let moof = begin_fragment(mut bytes,(spec.index+1).to_u32())
+    let decode_time = if !spec.audio { start*90 }
+        else if spec.include_preroll && split_audio_block(track,start) { start*48/1024*1024 }
+        else { sound_block(start,track.rate)*1024 }
+    let (traf,run) = begin_run(mut bytes,1,decode_time.to_u64(),spec.audio)
     let (from,to) = if spec.audio {
         emit_audio(mut bytes,track,start,start+spec.duration,spec.include_preroll)?
     } else {
-        emit_video(mut bytes,track,spec.duration*90)?
+        emit_video(mut bytes,track,start,spec.duration*90)?
         (0u64,track.payload.len())
     }
     let count = (bytes.len()-run-20)/if spec.audio { 8u64 } else { 16u64 }

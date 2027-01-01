@@ -18,6 +18,8 @@ priv fn a1_recycle_frame(mut pool: Vec<A1Frame>, move f: A1Frame) {
 priv struct A1Picture {
     h: A1Header
     grain: A1Grain
+    decoded_slot: u64 = 0
+    display_slot: u64 = 0
     planes: [VideoPlane;3] = [VideoPlane {};3]
     pixels: Vec<i16> = []
     flat: Vec<u32> = []
@@ -350,9 +352,7 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>,
     }
 }
 
-priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuffer>,
-    data: [u8]) needs { std.tasks.Tasks } fails { Error } {
-    let h = f.pic.h
+priv fn a1_tile_ranges(h: A1Header, next: u64, data: [u8]) -> (u64,Vec<A1TileData>) fails { Error } {
     let tiles = h.nx*h.ny
     let b = Bits { data }
     let start = 0u64
@@ -361,8 +361,9 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
         start = bits(mut b,h.tile_bits)?.to_u64()
         last = bits(mut b,h.tile_bits)?.to_u64()
     }
-    if start != f.next || last < start || last >= tiles { fail .Malformed }
-    let pos = (b.pos+7)/8
+    if start != next || last < start || last >= tiles { fail .Malformed }
+    let head = (b.pos+7)/8
+    let pos = head
     let ranges: Vec<A1TileData> = []
     for i in start..last+1 {
         let bytes = data.len()-pos
@@ -376,6 +377,15 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
         ranges.push(A1TileData { index: i, start: pos, end: pos+bytes })
         pos += bytes
     }
+    (head,move ranges)
+}
+
+priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuffer>,
+    data: [u8]) needs { std.tasks.Tasks } fails { Error } {
+    let h = f.pic.h
+    let (_,ranges) = a1_tile_ranges(h,f.next,data)?
+    let start = f.next
+    let last = start+ranges.len()-1
     if start == 0 && std.tasks.Tasks.width() > 1 { a1_prepare_rows(mut f) }
     let seed = std.mem.replace(mut f.pic.cdf,[])
     if last > start && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288 && std.tasks.Tasks.width() > 1 {
@@ -384,37 +394,42 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
     f.pic.cdf = move seed
 }
 
+priv fn a1_obu(packet: [u8], mut pos: u64) -> (u64,i64,[u8]) fails { Error } {
+    let tag = packet[pos].to_u64()
+    if tag&129 != 0 { fail .Malformed }
+    let kind = (tag>>3)&15
+    pos += 1
+    let layer = 0i64
+    if tag&4 != 0 {
+        if pos == packet.len() { fail .Truncated }
+        layer = packet[pos].to_i64()
+        pos += 1
+    }
+    let size = packet.len()-pos
+    if tag&2 != 0 {
+        size = 0
+        let shift = 0u64
+        loop {
+            if pos == packet.len() || shift >= 56 { fail .Truncated }
+            let v = packet[pos].to_u64()
+            pos += 1
+            size |= (v&127)<<shift
+            if v < 128 { break }
+            shift += 7
+        }
+    }
+    if size > packet.len()-pos { fail .Truncated }
+    let data = packet[pos..pos+size]
+    pos += size
+    (kind,layer,data)
+}
+
 priv fn a1_parse(mut d: Av1, packet: [u8], mut pos: u64, mut visible: u64, ahead: bool) -> Option<A1Frame> needs { std.tasks.Tasks } fails { Error } {
     if packet.is_empty() || packet.len() > MAX_PACKET { fail .Malformed }
     let pending: Option<A1Frame> = .None
     while pos < packet.len() {
-        let tag = packet[pos].to_u64()
-        if tag&129 != 0 { fail .Malformed }
-        let kind = (tag>>3)&15
-        pos += 1
-        let layer = 0i64
-        if tag&4 != 0 {
-            if pos == packet.len() { fail .Truncated }
-            layer = packet[pos].to_i64()
-            pos += 1
-        }
-        let size = packet.len()-pos
-        if tag&2 != 0 {
-            size = 0
-            let shift = 0u64
-            loop {
-                if pos == packet.len() || shift >= 56 { fail .Truncated }
-                let v = packet[pos].to_u64()
-                pos += 1
-                size |= (v&127)<<shift
-                if v < 128 { break }
-                shift += 7
-            }
-        }
-        if size > packet.len()-pos { fail .Truncated }
-        let data = packet[pos..pos+size]
-        pos += size
-        if ahead && kind != 2 && (kind != 6 || pos != packet.len()) { return .None }
+        let (kind,layer,data) = a1_obu(packet,mut pos)?
+        if ahead && kind != 2 && kind != 6 { return .None }
         if kind == 1 { d.s = a1_sequence(data)? }
         else if kind == 3 || kind == 6 {
             if pending is .Some(_) { fail .Truncated }
@@ -477,16 +492,19 @@ priv fn a1_packet(mut d: Av1, mut queue: Vec<QueuedFrame>, packet: [u8], ahead: 
     let visible = 9u64
     while pos < packet.len() {
         let f = if (try d.ready.pop()) is .Ok(plan) {
+            if plan.consumed > packet.len()-pos { fail .Truncated }
             d.slots = plan.slots
-            pos = packet.len()
+            pos += plan.consumed
             move plan.frame
         } else {
             let frame = a1_parse(mut d,packet,mut pos,mut visible,false)? ?? { break }
             move frame
         }
         let pool = std.mem.replace(mut d.pool_yuv,[])
-        if !ahead.is_empty() && pos == packet.len() && !f.predictions.is_empty() {
-            a1_decode_ahead(mut d,mut f,mut pool,ahead)?
+        // A temporal unit may pack several hidden references before its displayed frame.
+        let next = if pos < packet.len() { packet[pos..] } else { ahead }
+        if !next.is_empty() && a1_large(f.pic.h) && std.tasks.Tasks.width() > 1 {
+            a1_decode_ahead(mut d,mut f,mut pool,next)?
         } else { a1_finish(d,mut f,mut pool)? }
         d.pool_yuv = move pool
         let shown = a1_commit(mut d,mut queue,move f)?

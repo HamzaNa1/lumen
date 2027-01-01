@@ -264,6 +264,7 @@ priv fn chapters(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,
     let token = register(mut d,lab)?
     let lib = new_library(lab,"Movies")?
     chapter_file(lab,std.path.join(lib.path,"Film.mkv"),CLIP)?
+    chapter_file(lab,std.path.join(lib.path,"Recut.mp4"),CLIP)?
     create_library(mut d,lab,token,lib,"movies")?
     let _ = scan(mut d,lab,token,lib)?
     let item = item_id(mut d,lab,token,lib,"Film")?
@@ -275,6 +276,8 @@ priv fn chapters(mut d:pw.Driver, lab:Lab) needs { std.sys.Clock,std.sys.Random,
     let _ = scan_mode(mut d,lab,token,lib,"full")?
     expect_json(play(mut d,lab,token,item)?,expected)?
     expect_json(ticket(mut d,lab,token,item)?,expected)?
+    let recut = item_id(mut d,lab,token,lib,"Recut")?
+    expect_json(play(mut d,lab,token,recut)?,expected.replace("Chapter 2","Story"))?
     let plain = film(mut d,lab,token)?
     expect_json(play(mut d,lab,token,plain)?,r#"{"chapters":[]}"#)?
 }

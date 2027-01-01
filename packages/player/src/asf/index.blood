@@ -53,7 +53,7 @@ priv fn asf_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
         if m.mux.retained != 0 { fail .Truncated }
         if m.sample_count == 0 { fail .Unsupported }
         m.more = false
-        m.duration = 0.0
+        if !m.headers { m.duration = 0.0 }
         return true
     }
     asf_request(mut m)

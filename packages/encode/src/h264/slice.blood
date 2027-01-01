@@ -1,0 +1,301 @@
+namespace encode
+
+@overflow(wrap)
+priv fn gather_plane(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst: [i16]) {
+    if x+n <= w && y+n <= h {
+        if n == 16 {
+            for row in 0u64..16 {
+                let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,(y+row)*w+x))
+                std.simd.i16x16.store_slice(v,mut dst,row*16)
+            }
+            return
+        }
+        if n == 8 {
+            for row in 0u64..8 {
+                std.simd.i16x8.store_slice(widen8_u8_enc(src,(y+row)*w+x),mut dst,row*8)
+            }
+            return
+        }
+    }
+    for row in 0u64..n {
+        let start = std.num.min(y+row,h-1)*w
+        if n == 16 && x+16 <= w {
+            let v = std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,start+x))
+            std.simd.i16x16.store_slice(v,mut dst,row*16)
+        } else if n == 8 && x+8 <= w {
+            std.simd.i16x8.store_slice(widen8_u8_enc(src,start+x),mut dst,row*8)
+        } else {
+            for j in 0u64..n { dst[row*n+j] = src[start+std.num.min(x+j,w-1)].to_i16() }
+        }
+    }
+}
+
+priv fn read_mb(v: Video, src: [u8], x: u64, y: u64) -> [i16;384] {
+    let n = v.width*v.height
+    let out = [0i16;384]
+    gather_plane(src,v.width,v.height,x,y,16,mut out[..256])
+    gather_plane(src[n..],v.width/2,v.height/2,x/2,y/2,8,mut out[256..320])
+    gather_plane(src[n+n/4..],v.width/2,v.height/2,x/2,y/2,8,mut out[320..])
+    out
+}
+
+@overflow(wrap)
+priv fn gather_plane_pair(src: [u8], w: u64, h: u64, x: u64, y: u64, n: u64, mut dst_u8: [u8], mut dst: [i16]) {
+    if x+n <= w && y+n <= h && w <= 65536 {
+        if n == 16 && dst_u8.len() >= 256 && dst.len() >= 256 && (y+15)*w+x+16 <= src.len() {
+            let s = src[y*w+x..(y+15)*w+x+16]
+            for row in 0u64..16 {
+                let raw = std.simd.u8x16.load(s,row*w)
+                std.simd.u8x16.store(raw,mut dst_u8,row*16)
+                std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(raw),mut dst,row*16)
+            }
+            return
+        }
+        if n == 8 && dst_u8.len() >= 64 && dst.len() >= 64 && (y+7)*w+x+8 <= src.len() {
+            let s = src[y*w+x..(y+7)*w+x+8]
+            for row in 0u64..8 {
+                std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(s,row*w))
+            }
+            for k in 0u64..4 {
+                let off = k*16
+                std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(dst_u8,off)),mut dst,off)
+            }
+            return
+        }
+    }
+    for row in 0u64..n {
+        let start = std.num.min(y+row,h-1)*w
+        if n == 16 && x+16 <= w {
+            let raw = std.simd.u8x16.load(src,start+x)
+            std.simd.u8x16.store(raw,mut dst_u8,row*16)
+            std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(raw),mut dst,row*16)
+        } else if n == 8 && x+8 <= w {
+            std.bytes.store_u64_le_slice(mut dst_u8,row*8,std.bytes.load_u64_le(src,start+x))
+            std.simd.i16x8.store_slice(widen8_u8_enc(src,start+x),mut dst,row*8)
+        } else {
+            for j in 0u64..n {
+                let p = src[start+std.num.min(x+j,w-1)]
+                dst_u8[row*n+j] = p
+                dst[row*n+j] = p.to_i16()
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn read_mb_pair(v: Video, src: [u8], x: u64, y: u64, mut out_u8: [u8;384], mut out: [i16;384]) {
+    let n = v.width*v.height
+    gather_plane_pair(src,v.width,v.height,x,y,16,mut out_u8[..256],mut out[..256])
+    gather_plane_pair(src[n..],v.width/2,v.height/2,x/2,y/2,8,mut out_u8[256..320],mut out[256..320])
+    gather_plane_pair(src[n+n/4..],v.width/2,v.height/2,x/2,y/2,8,mut out_u8[320..],mut out[320..])
+}
+
+@overflow(wrap)
+priv fn save_prediction(mut dst: [i16], stride: u64, x: u64, y: u64, size: u64, src: [i16]) {
+    for row in 0u64..size {
+        let at = (y+row)*stride+x
+        if size == 16 {
+            std.simd.i16x16.store_slice(std.simd.i16x16.load_slice(src,row*16),mut dst,at)
+        } else {
+            std.simd.i16x8.store_slice(std.simd.i16x8.load_slice(src,row*8),mut dst,at)
+        }
+    }
+}
+
+priv fn surround_row(row_blocks: [Coded], top_blocks: [Coded], col: u64, cols: u64, has_top: bool) -> Surround {
+    Surround {
+        left:if col != 0 { row_blocks[col-1] } else { Coded {} },
+        top:if has_top { top_blocks[col] } else { Coded {} },
+        corner:if col != 0 && has_top { top_blocks[col-1] } else { Coded {} },
+        right:if col+1 < cols && has_top { top_blocks[col+1] } else { Coded {} }
+    }
+}
+
+priv struct AvcInput {
+    video: Video
+    pixels: [u8]
+    ref: Reference
+    aq: [i8] = []
+    key: bool
+    constant_quality: bool
+    minimum: i64
+    strength: i64
+}
+
+@overflow(wrap)
+priv fn detail_qp(pixels: [i16], target: i64, constant_quality: bool, strength: i64) -> i64 {
+    if strength == 0 || target >= 48 { return std.num.min(target,51i64) }
+    // Sample both halves of the block. Spend more bits in smooth areas, where small errors persist.
+    let zero = std.simd.i16x8.splat(0)
+    // In constant quality mode an isolated high-contrast edge shouldn't count as dense texture.
+    let limit = std.simd.i16x8.splat(if constant_quality { 16i16 } else { 255i16 })
+    let sum = zero
+    for i in 0u64..8 {
+        let at = i*32+(i&1)*7
+        let diff = std.simd.i16x8.load_slice(pixels,at)-std.simd.i16x8.load_slice(pixels,at+1)
+        sum += std.simd.i16x8.min(std.simd.i16x8.max(diff,zero-diff),limit)
+    }
+    let change = std.simd.i16x8.reduce_add(sum)
+    let mild = if constant_quality { 320i16 } else { 288i16 }
+    let adjust = if change < 96 { -7i64 } else if change < mild { -3i64 }
+        else if change < 640 { 0i64 } else if constant_quality { 1i64 }
+        else if change < 1280 { 2i64 } else { 4i64 }
+    std.num.clamp(target+adjust*strength/4,12i64,51i64)
+}
+
+priv const LAMBDA_SAD: [u16;52] = [
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,2,2,2,2,3,3,3,4,4,5,5,6,
+    7,7,8,9,10,12,13,15,17,19,21,23,26,29,33,37,
+    42,47,53,59
+]
+
+priv const LAMBDA_SATD: [u16;52] = [
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,2,2,2,2,2,3,3,3,4,4,5,5,6,7,8,
+    9,10,11,12,14,15,17,19,22,24,27,31,34,38,43,48,
+    54,61,68,77
+]
+
+// Choose chroma intra mode using separate u and v row buffers (each with top border at row 0 when y_off == 1).
+priv fn choose_chroma_planes(original: [i16], recon_u: [i16], recon_v: [i16], stride: u64, x: u64, y: u64,
+    mut mb: Coded, mut prediction: [i16]) -> u64 {
+    let score = 1000000u64
+    let modes = [2u8,1,0,3]
+    let pred = [0i16;128]
+    let cb = player.avc_intra(recon_u,stride,x,y,8) ?? { return score }
+    let cr = player.avc_intra(recon_v,stride,x,y,8) ?? { return score }
+    for m in 0u64..4 {
+        if !cb.predict(modes[m],mut pred[..64]) { continue }
+        if !cr.predict(modes[m],mut pred[64..]) { continue }
+        let cost = satd8x8_i16(original,0,8,pred,0,8)+satd8x8_i16(original,64,8,pred,64,8)
+        if cost < score {
+            mb.chroma = m.to_u8()
+            score = cost
+            let _ = std.slice.copy_from(mut prediction[..128],pred)
+            if score == 0 { break }
+        }
+    }
+    score
+}
+
+priv fn predict_mb_row(src: AvcInput, original_u8: [u8], original: [i16],
+    mut recon_y: [i16], mut recon_u: [i16], mut recon_v: [i16],
+    cols: u64, row: u64, col: u64, y_off: u64, target: i64, seed_mv: Vector,
+    neighbors: Surround, mut r: Residual) -> Coded {
+    let pred = [0i16;384]
+    let w = cols*16
+    let x = col*16
+    let py = row*16
+    let mb_idx = row*cols+col
+    let qp = if !src.aq.is_empty() && target < 48 {
+        std.num.clamp(target+src.aq[mb_idx].to_i64(),12i64,51i64)
+    } else { detail_qp(original,target,src.constant_quality,src.strength) }
+    let lambda_sad = LAMBDA_SAD[qp.to_u64()].to_u64()
+    let lambda_satd = LAMBDA_SATD[qp.to_u64()].to_u64()
+    let attenuation = std.num.max(0i64,target-51)
+    // Fast P-skip: check luma first with zero IDCTs when skip_mv already has low SAD.
+    if !src.key {
+        let skip_mv = predict_motion(neighbors,Coded {},0)
+        let skip_limit = std.num.max(192u64,72*lambda_sad)
+        let skip_sad = eval_mv_sad16(original_u8,original,src.ref,x,py,skip_mv,skip_limit)
+        if skip_sad < skip_limit {
+            let trial = Coded { valid:true,kind:SKIP,qp,motion:[skip_mv;4] }
+            compensate_plane(src.ref,x,py,trial,0,1,mut pred)
+            let q = quantizer(qp,false,attenuation)
+            if try_zero_luma(original,pred[..256],q) {
+                compensate_plane(src.ref,x,py,trial,1,3,mut pred)
+                let uv = quantizer(encoder_chroma_qp(qp),false,attenuation)
+                if try_zero_chroma(original[256..320],pred[256..320],uv) &&
+                    try_zero_chroma(original[320..384],pred[320..384],uv) {
+                    save_prediction(mut recon_y,w,x,y_off,16,pred)
+                    save_prediction(mut recon_u,w/2,x/2,y_off,8,pred[256..320])
+                    save_prediction(mut recon_v,w/2,x/2,y_off,8,pred[320..384])
+                    return trial
+                }
+            }
+        }
+    }
+    let mb = Coded { valid:true,kind:INTRA16,qp }
+    let inter_sad = if src.key { 1000000u64 } else {
+        choose_motion(original_u8,original,src.ref,x,py,neighbors,seed_mv,lambda_sad,mut mb)
+    }
+    mb.qp = qp
+    if !src.key { compensate(src.ref,x,py,mb,mut pred) }
+    let chroma_sad = if src.key { 0u64 } else {
+        sad8(original[256..],8,pred[256..],0,8,8)+sad8(original[320..],8,pred[320..],0,8,8)
+    }
+    let color = chroma_sad > 160+32*lambda_sad && chroma_sad*3 > inter_sad
+    if src.key || color || inter_sad > 1024+lambda_sad*128 {
+        let mode = 2u8
+        let spatial_pred = [0i16;384]
+        let sad_cap = if src.key || color { 1000000u64 } else { inter_sad+inter_sad/4+chroma_sad }
+        let spatial = choose_luma_sad(original,recon_y,w,x,y_off,mut mode,mut spatial_pred,sad_cap)
+        if src.key || spatial < 1000000 {
+            let luma_inter = if src.key { 1000000u64 } else {
+                satd16x16_i16(original,16,pred,16)+lambda_satd*(if mb.kind == P16 { 4u64 } else { 8u64 })
+            }
+            let cost = (if color { spatial*3/4 } else { spatial })+14*lambda_satd
+            if src.key || cost < luma_inter+chroma_sad*2 {
+                let inter_satd = if src.key { 1000000u64 } else {
+                    luma_inter+satd8x8_i16(original,256,8,pred,256,8)+satd8x8_i16(original,320,8,pred,320,8)
+                }
+                if src.key || cost < inter_satd {
+                    let i4_thresh = if src.key { 960+160*lambda_satd } else { 720+120*lambda_satd }
+                    let trial = Coded { valid:true,kind:if spatial > i4_thresh { INTRA4 } else { INTRA16 },qp,luma:mode }
+                    let uv = choose_chroma_planes(original[256..],recon_u,recon_v,w/2,x/2,y_off,mut trial,mut spatial_pred[256..])
+                    if src.key || cost+uv < inter_satd {
+                        mb = trial
+                        pred = spatial_pred
+                    }
+                }
+            }
+        }
+    }
+    let is_intra = intra(mb)
+    let q = quantizer(qp,is_intra,attenuation)
+    if mb.kind == INTRA4 {
+        intra_small(original,mut recon_y,w,x,y_off,neighbors,lambda_satd,q,mut mb,mut r)
+    } else {
+        residual_plane(original,mut pred[..256],q,0,mut mb,mut r,!is_intra)
+        save_prediction(mut recon_y,w,x,y_off,16,pred)
+    }
+    let uv = quantizer(encoder_chroma_qp(qp),is_intra,attenuation)
+    residual_plane(original[256..320],mut pred[256..320],uv,1,mut mb,mut r,!is_intra)
+    save_prediction(mut recon_u,w/2,x/2,y_off,8,pred[256..320])
+    residual_plane(original[320..384],mut pred[320..384],uv,2,mut mb,mut r,!is_intra)
+    save_prediction(mut recon_v,w/2,x/2,y_off,8,pred[320..384])
+    if mb.kind == P16 && mb.pattern == 0 && mb.motion[0] == predict_motion(neighbors,Coded {},0) {
+        mb.kind = SKIP
+        mb.delta = [Vector {};4]
+    }
+    mb
+}
+
+priv fn encode_row_entropy(mut writer: Writer, mut cabac: Cabac, mut run: u64, mut last_qp: i64,
+    mut row_blocks: [Coded], top_blocks: [Coded], residuals: [Residual],
+    row: u64, rows: u64, main: bool, key: bool, tables: Cavlc) {
+    let cols = row_blocks.len()
+    let has_top = row > 0
+    for col in 0u64..cols {
+        let mb = row_blocks[col]
+        if mb.pattern == 0 && mb.kind != INTRA16 { mb.qp = last_qp }
+        let left = if col != 0 { row_blocks[col-1] } else { Coded {} }
+        let top = if has_top { top_blocks[col] } else { Coded {} }
+        if main {
+            if row != 0 || col != 0 { cabac_end(mut writer,mut cabac,false) }
+            cabac_macroblock(mut writer,mut cabac,mb,left,top,residuals[col],key,mb.qp-last_qp)
+        } else if mb.kind == SKIP { run += 1 }
+        else {
+            if !key { ue(mut writer,run); run = 0 }
+            vlc_macroblock(mut writer,tables,mb,left,top,residuals[col],key,mb.qp-last_qp)
+        }
+        last_qp = mb.qp
+        row_blocks[col] = mb
+    }
+    if row+1 == rows {
+        if main { cabac_end(mut writer,mut cabac,true) }
+        if run > 0 { ue(mut writer,run); run = 0 }
+        trailing(mut writer)
+    }
+}

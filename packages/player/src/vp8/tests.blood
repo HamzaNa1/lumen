@@ -83,6 +83,18 @@ test "VP8 vector filters match scalar rounding on both sides of a block edge" {
             }
         }
     }
+    provide { std.tasks.PoolTasks } {
+        for (w,h) in [(23u64,11u64),(120u64,68u64)] {
+            let serial = Vec.filled(w*h*384,0u8)
+            let filters = Vec.filled(w*h,VpFilter { level:27,inner:true })
+            for i in 0u64..serial.len() { serial[i] = (96+i/4%11+18*(i/(w*h*64))).to_u8() }
+            let result = serial.clone()
+            vp8_filter_picture(mut serial,filters,27,false,w,h,false)
+            assert result.view_of() != serial.view_of()
+            vp8_filter_picture(mut result,filters,27,false,w,h,true)
+            assert result.view_of() == serial.view_of()
+        }
+    }
 }
 
 test "VP8 reuses solid blocks across strips without keeping pixels changed by the next row" {
@@ -135,6 +147,42 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
         ]
         let d = Vp8 {}
         assert t.samples.len() == expected.len()
+        for backend in [HardwareInput.Vaapi,HardwareInput.Dxva] {
+            let video = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+            let mode = video.hardware_mode(backend)
+            assert mode == .Pending
+            let shown = 0u64
+            loop {
+                match video.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let jobs = video.supply_hardware(move bytes,mode,backend)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
+                        assert job.slot < job.format.surfaces && job.format.codec == tag("vp08")
+                        let params = job.parameters.view_of()
+                        if backend == .Vaapi {
+                            assert params.len() == 112+1072 && job.slices.len() == 72 && job.scaling.len() == 64
+                            if mode == .Pending {
+                                let slice = job.slices.view_of()
+                                assert std.bytes.load_u32_le(slice,12) == 2170 && slice[16] == 2
+                                assert std.bytes.load_u32_le(slice,20) == 160 && std.bytes.load_u32_le(slice,24) == 1792
+                                assert params[92] == 252 && params[93] == 53 && params[94] == 6
+                            }
+                        } else {
+                            assert params.len() == 1168 && job.slices.len() == 10 && job.stream.len()%128 == 0
+                            assert params[12].to_u64() == job.slot && std.bytes.load_u32_le(params,1164) > 0
+                            if mode == .Pending { assert std.bytes.load_u32_le(params,0) == 432 }
+                        }
+                        mode = .Active { format: job.format }
+                    }
+                    .Present { chunk } => { assert chunk.frame.hardware(); shown += 1 }
+                }
+            }
+            assert shown == expected.len()
+        }
         let packets: Vec<VideoPacket> = []
         for i in 0u64..t.samples.len() {
             if i == 1 {
@@ -158,6 +206,29 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
             assert std.hash.crc32(d.pictures[d.slot[0]]) == expected[i]
         }
 
+        // An alternate reference and the picture that follows it can share a timestamp.
+        let hidden = index(data)?
+        let invisible = hidden.tracks[0].samples[1].offset
+        hidden.tracks[0].samples[1].pts = hidden.tracks[0].samples[2].pts
+        let playback = Playback.open_deferred(move hidden,Selection { audio: 0 })?
+        let pictures = 0u64
+        loop {
+            match playback.advance()? {
+                .End => break
+                .Index { .. } => fail Error.Malformed
+                .Read { sample } => {
+                    let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                    if sample.offset == invisible { bytes[0] &= 239 }
+                    playback.supply_owned(move bytes)?
+                }
+                .Present { chunk } => {
+                    if chunk.frame.width == 0 { continue }
+                    assert (chunk.start-chunk.picture_time).abs() < 0.00001
+                    pictures += 1
+                }
+            }
+        }
+        assert pictures == 23
         let p = Playback.open(move movie,Selection {})?
         let pcm: Vec<f32> = []
         let frames: Vec<u32> = []

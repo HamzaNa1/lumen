@@ -22,8 +22,9 @@ pub struct NativePlayer {
     active_quality: str = ""
     transfer: u64 = 0
     position: f64 = 0.0
+    speed: f64 = 1.0
     duration: f64 = 0.0
-    buffered_end: f64 = 0.0
+    decoded_end: f64 = 0.0
     paused: bool = false
     buffering: bool = false
     priv lead: f64 = INITIAL_LEAD
@@ -136,10 +137,11 @@ pub fn NativePlayer.stop(mut pl: NativePlayer, mut p: Profile, conn: ActiveConne
 
 priv fn reposition(mut pl: NativePlayer, position: f64, step: i64) {
     pl.generation += 1
+    pl.speed = 1.0
     pl.select.seconds = std.num.max(0.0,position)
     pl.select.step = step
     pl.position = pl.select.seconds
-    pl.buffered_end = pl.position
+    pl.decoded_end = pl.position
     pl.buffering = true
     pl.seeking = true
     pl.complete = false
@@ -240,11 +242,15 @@ pub fn NativePlayer.start(
 pub fn NativePlayer.poll_state(pl: NativePlayer) -> str {
     let warning = if pl.device.failed { "The audio device is unavailable." } else { pl.warning.clone() }
     let buffered: Vec<wire.BufferedRange> = []
-    if pl.buffered_end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end: pl.buffered_end }) }
+    let fetched = if pl.transfer != 0 && pl.sent == pl.generation && pl.last_error.is_empty() {
+        std.hot.try_with_box<f64,f64>(pl.transfer,|end| end) ?? 0.0
+    } else { 0.0 }
+    let end = std.num.min(pl.position+BUFFER_SECONDS,std.num.max(pl.decoded_end,std.num.min(pl.duration,fetched)))
+    if end > pl.position { buffered.push(wire.BufferedRange { start: pl.position, end }) }
     """
     {"sessionId":${wire.quote(pl.session_id)},"positionSeconds":${pl.position},"durationSeconds":${pl.duration},
      "sourceDurationSeconds":${pl.source_duration},"bufferedRanges":${std.json.encode(buffered)},
-     "paused":${pl.paused},"buffering":${pl.buffering || device_stalled(pl)},"seeking":${pl.seeking},"ended":${pl.ended},
+     "speed":${pl.speed},"paused":${pl.paused},"buffering":${pl.buffering || device_stalled(pl)},"seeking":${pl.seeking},"ended":${pl.ended},
      "trackWarning":${wire.quote(warning)},"volume":${pl.volume},"muted":${pl.muted},
      "media":${pl.source_media},"adaptive":${pl.adaptive},"streams":${pl.streams_json},"chapters":${pl.chapters_json},
      "videoHeight":${pl.frame.height},"measuredKbps":${pl.stats.network/1000},"activeQuality":${wire.quote(pl.active_quality)},
@@ -277,13 +283,6 @@ pub fn NativePlayer.prepare_heartbeat(mut pl: NativePlayer, conn: ActiveConnecti
     })
 }
 
-pub fn NativePlayer.send_heartbeat(mut pl: NativePlayer, conn: ActiveConnection, now_ns: u64) needs { net.Http, db.Native } {
-    if pl.prepare_heartbeat(conn, now_ns) is .Some(b) {
-        let _ = api_fetch(conn.origin, "POST", b.hb_path, b.hb_body, conn.token, conn.certificate, 4000u64)
-        let _ = api_fetch(conn.origin, "POST", b.prog_path, b.prog_body, conn.token, conn.certificate, 4000u64)
-    }
-}
-
 priv fn stream_number(streams: str, id: str, kind: str) -> u64 {
     if id.is_empty() { return 0 }
     let n = 0u64
@@ -306,7 +305,14 @@ pub fn NativePlayer.control(
     mut pl: NativePlayer, mut p: Profile, conn: ActiveConnection, action: str, payload: str
 ) needs { std.sys.Fs } {
     match action {
+        "speed" => {
+            let change = std.json.decode<wire.WatchSpeed>(payload) ?? { return }
+            if !change.session.is_empty() && change.session == pl.session_id && change.speed >= 0.99 && change.speed <= 1.01 {
+                pl.speed = if pl.paused || pl.ended { 1.0 } else { change.speed }
+            }
+        }
         "pause" => {
+            pl.speed = 1.0
             pl.paused = wire.flag(payload,"paused")
             pl.last_ns = 0
             if !pl.paused && pl.forward > 0 { pl.forward = 0; pl.seeking = false }
@@ -315,6 +321,7 @@ pub fn NativePlayer.control(
         }
         "seek" => reposition(mut pl,client.real(payload,"seconds"),0)
         "frameStep" => {
+            pl.speed = 1.0
             pl.paused = true
             let delta = if wire.integer(payload,"delta") < 0 { -1i64 } else { 1i64 }
             step_picture(mut pl,delta)

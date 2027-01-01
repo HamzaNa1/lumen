@@ -1,0 +1,119 @@
+namespace player
+
+priv fn cluster_clock(data: [u8], cluster: Element) -> f64 fails { Error } {
+    let pos = cluster.header
+    while pos < data.len() && pos < cluster.end {
+        let el = element(data[pos..],cluster.end-pos)?
+        if el.end > data.len()-pos || el.id == 0xa3 || el.id == 0xa0 { break }
+        if el.id == 0xe7 { return ebml_uint(data[pos+el.header..pos+el.end])?.to_f64() }
+        pos += el.end
+    }
+    fail .Truncated
+}
+
+priv fn cluster_key(data: [u8], end: u64, video: u64, wanted: f64) -> bool fails { Error } {
+    let cluster = element(data,end)?
+    let clock = cluster_clock(data,cluster)?
+    let pos = cluster.header
+    while pos < data.len() && pos < cluster.end {
+        let el = element(data[pos..],cluster.end-pos)?
+        if el.id == 0xa3 {
+            let block = data[pos+el.header..std.num.min(data.len(),pos+el.end)]
+            let track = vint(block,false)?
+            if track.value == video {
+                if block.len() < track.width+3 { return false }
+                let rel = std.bytes.load_i16_be(block,track.width)
+                return block[track.width+2]&128 != 0 && clock+rel.to_f64() <= wanted
+            }
+        }
+        pos += el.end
+    }
+    false
+}
+
+// Check the following boundary too. A cluster signature by itself can be part of a video packet.
+priv fn nearby_cluster(data: [u8]) -> (u64,f64) fails { Error } {
+    let from = 0u64
+    for _ in 0u64..32 {
+        let pos = std.bytes.find(data,from,data.len(),b"\x1f\x43\xb6\x75")
+        if pos == data.len() { break }
+        from = pos+1
+        let cluster = element(data[pos..],data.len()-pos) ?? { continue }
+        if pos+cluster.end+4 > data.len() || std.bytes.load_u32_be(data,pos+cluster.end) != 0x1f43b675 { continue }
+        let clock = cluster_clock(data[pos..],cluster) ?? { continue }
+        return (pos,clock)
+    }
+    fail .Truncated
+}
+
+// Keep a few seconds of preroll for finding a keyframe in recordings with very frequent clusters.
+priv fn recording_bound(m: Movie, wanted: f64, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> u64 fails { Error } {
+    let lower = m.mkv.cluster_end
+    let upper = m.mkv.end
+    for _ in 0u64..24 {
+        if upper-lower <= 131072 || wanted*m.mkv.scale < 30.0 { break }
+        let mid = lower+(upper-lower)/2
+        let bytes = load(mid,65536)?
+        let (delta,time) = nearby_cluster(bytes.view_of()) ?? { break }
+        if (wanted-time)*m.mkv.scale >= 10.0 { lower = mid+delta }
+        else { upper = mid }
+    }
+    lower
+}
+
+// A recording without Cues still has sized clusters. Skip their bodies, then check for a preceding random access point.
+priv fn recording_start(m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> u64 fails { Error } {
+    let video = 0u64
+    for t in m.tracks { if t.kind == .Video { video = t.id; break } }
+    let wanted = (std.num.min(m.target,m.duration)-m.preroll)/m.mkv.scale
+    let offsets: Vec<u64> = []
+    let pos = recording_bound(m,wanted,load)?
+    while pos < m.mkv.end && offsets.len() < 65536 {
+        let left = m.mkv.end-pos
+        let bytes = load(pos,std.num.min(left,64u64))?
+        let cluster = element(bytes.view_of(),left)?
+        if cluster.id != CLUSTER || cluster.unknown { break }
+        let clock = cluster_clock(bytes.view_of(),cluster) ?? { break }
+        if clock > wanted { break }
+        offsets.push(pos)
+        pos += cluster.end
+    }
+    for i in 0u64..std.num.min(4096u64,offsets.len()) {
+        let at = offsets[offsets.len()-i-1]
+        if video == 0 { return at }
+        let left = m.mkv.end-at
+        let bytes = load(at,std.num.min(left,4096u64))?
+        if cluster_key(bytes.view_of(),left,video,wanted) ?? false { return at }
+    }
+    m.mkv.first
+}
+
+test "a seek over a million unindexed clusters verifies a keyframe near the requested time" {
+    let end = 64000000u64
+    let m = Movie { size:end,target:36000.0,duration:40000.0,mkv:Matroska { first:64,cluster_end:128,end },
+        tracks:[Track { id:1,kind:.Video,codec:"VP80" }] }
+    let read = 0u64
+    let start = recording_start(m,|at,n| {
+        read += n
+        if read > 2097152 { return .Err(.Limit) }
+        let bytes = Vec.filled(n+128,0u8)
+        let first = at%64
+        let pos = 0u64
+        while pos < first+n {
+            let frame = at/64+pos/64
+            bytes.put_u32_be(pos,0x1f43b675)
+            bytes[pos+4] = 0xbb
+            bytes[pos+5] = 0xe7
+            bytes[pos+6] = 0x84
+            bytes.put_u32_be(pos+7,(frame*40).to_u32())
+            bytes[pos+11] = 0xa3
+            bytes[pos+12] = 0xb3
+            bytes[pos+13] = 0x81
+            if frame%48 == 0 { bytes[pos+16] = 0x80 }
+            bytes.put_u32_be(pos+20,0x1f43b675)
+            pos += 64
+        }
+        .Ok(std.bytes.Bytes.from_vec(bytes[first..first+n].to_vec()))
+    })?
+    assert start == (35999750u64/40/48)*48*64
+}

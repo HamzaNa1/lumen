@@ -12,6 +12,7 @@ pub enum Kind { Video, Audio, Subtitle }
 pub struct Sample {
     offset: u64
     size: u32
+    priv cts: i32 = NO_OFFSET
     pts: f64
     duration: f64
     key: bool
@@ -23,6 +24,7 @@ pub struct Track {
     kind: Kind
     codec: str
     id: u64
+    priv metadata: Metadata = Metadata {}
     config: Vec<u8> = []
     fonts: Option<Sample> = .None
     width: u64 = 0
@@ -53,7 +55,7 @@ priv const MAX_SAMPLES: u64 = 3000000
 priv const MAX_TRACKS: u64 = 64
 
 @derive(Copy, Eq)
-priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, MpegVideo, Program, Transport }
+priv enum Container { Unknown, Mp4, Matroska, Avi, Asf, Wave, Aiff, Flash, Caf, FlacFile, Monkey, Tagged, Elementary, Ogg, Visual, MpegVideo, Program, Transport, RealMedia, Mxf }
 
 priv fn identify(data: [u8]) -> Container {
     let code = std.bytes.load_u32_be(data,0)
@@ -62,7 +64,10 @@ priv fn identify(data: [u8]) -> Container {
     if code == 0x3026b275 { return .Asf }
     if code == 0x464c5601 { return .Flash }
     if code == tag("fLaC") { return .FlacFile }
+    if code == tag(".RMF") { return .RealMedia }
+    if code == 0x060e2b34 { return .Mxf }
     if code == tag("MAC ") || code == tag("MACF") { return .Monkey }
+    if code == 0x000001b0 || code&0xfffffff0 == 0x00000120 { return .Visual }
     if code == 0x000001b3 { return .MpegVideo }
     if code == 0x000001ba { return .Program }
     if code>>8 == 0x494433 { return .Tagged }
@@ -77,6 +82,11 @@ priv fn identify(data: [u8]) -> Container {
 pub struct Movie {
     size: u64
     tracks: Vec<Track> = []
+    priv headers: bool = false
+    priv ordinal: u64 = 0
+    priv chapters: Vec<Chapter> = []
+    priv chapter_track: u64 = 0
+    priv subtitle: i64 = -1
     duration: f64 = 0.0
     offset: u64 = 0
     needed: u64 = 8
@@ -94,9 +104,12 @@ pub struct Movie {
     priv caf: Caf = Caf {}
     priv sound: SoundFile = SoundFile {}
     priv mkv: Matroska = Matroska {}
+    priv sequences: Vec<MxfSequence> = []
     priv buffered: f64 = 0.0
     priv jumped: bool = false
     priv target: f64 = -1.0
+    priv selected: Option<Selection> = .None
+    priv through: f64 = 0.0
     priv preroll: f64 = 0.25
     priv more: bool = false
 }
@@ -107,7 +120,25 @@ pub fn Movie.window(size: u64, seconds: f64) -> Movie {
     Movie { size, target: std.num.max(0.0,seconds) }
 }
 
+pub fn Movie.interval(size: u64, selected: Selection, through: f64) -> Movie {
+    Movie { size,target:std.num.max(0.0,selected.seconds),selected:.Some(selected),through }
+}
+
 pub fn Movie.with_captions(mut m: Movie) { m.preroll = 10.0 }
+
+pub fn Movie.read_interval(mut m: Movie, load: (u64,u64) -> Result<std.bytes.Bytes,Error>) -> bool fails { Error } {
+    if m.mkv.unindexed {
+        m.mkv.unindexed = false
+        let start = recording_start(m,load)?
+        if start > m.mkv.first {
+            m.jumped = true
+            m.mkv.cluster_end = 0
+            mkv_range(mut m,start)
+        }
+        return false
+    }
+    mp4_interval(mut m,load)?
+}
 
 pub fn Movie.extend(mut m: Movie, through: f64) -> bool {
     if !m.more || m.buffered >= through { return false }
@@ -129,34 +160,42 @@ pub fn Movie.feed(mut movie: Movie, data: [u8]) -> bool fails { Error } {
         .Ogg => ogg_file(mut movie,data)?
         .Tagged => id3v2(mut movie,data)?
         .Elementary => elementary_file(mut movie,data)?
+        .Visual => m4_file(mut movie,data)?
         .MpegVideo => v2_file(mut movie,data)?
         .Program | .Transport => mpeg_mux(mut movie,data)?
         .FlacFile => flac_file(mut movie,data)?
         .Monkey => ape_file(mut movie,data)?
         .Mp4 => mp4_box(mut movie,data)?
         .Matroska => matroska_feed(mut movie,data)?
+        .RealMedia => real_header(mut movie,data)?
+        .Mxf => mxf_header(mut movie,data)?
         .Wave | .Aiff => pcm_file(mut movie,data,movie.format == .Aiff)?
         .Unknown => fail .Unsupported
     }
-    if complete {
-        if movie.tracks.is_empty() { fail .Unsupported }
-        let declared = (movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
-        let lone_audio = movie.tracks.len() == 1
-        for t in mut movie.tracks {
-            if !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
-                let last = t.samples.len()-1
-                t.samples[last].duration += t.delay*0.5
-                if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
-            }
-            t.build_order()
-            if !t.samples.is_empty() && !declared {
-                let last = t.samples[t.decode_index(t.samples.len()-1)]
-                movie.duration = std.num.max(movie.duration, last.pts + last.duration)
-            }
-        }
-        if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
-    }
+    if complete { finish_index(mut movie)? }
     complete
+}
+
+priv fn finish_index(mut movie: Movie) fails { Error } {
+    if movie.tracks.is_empty() { fail .Unsupported }
+    let declared = (movie.headers || movie.format == .Matroska || movie.format == .Elementary || movie.format == .Ogg) && movie.duration > 0.0
+    let lone_audio = movie.tracks.len() == 1
+    for t in mut movie.tracks {
+        if !movie.headers && !movie.more && wma_track_codec(t) && !t.samples.is_empty() {
+            let last = t.samples.len()-1
+            t.samples[last].duration += t.delay*0.5
+            if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
+        }
+        if movie.format == .Matroska && movie.jumped { matroska_pcm_clock(mut t,movie.mkv.scale) }
+        if !movie.headers { t.build_order() }
+        if movie.headers && !declared && t.kind == .Video {
+            for sample in t.samples { movie.duration = std.num.max(movie.duration,sample.pts+sample.duration) }
+        } else if !t.samples.is_empty() && !declared {
+            let last = t.samples[t.decode_index(t.samples.len()-1)]
+            movie.duration = std.num.max(movie.duration, last.pts + last.duration)
+        }
+    }
+    if movie.duration <= 0.0 || movie.duration > 31536000.0 { fail .Malformed }
 }
 
 pub fn index(data: [u8]) -> Movie fails { Error } {

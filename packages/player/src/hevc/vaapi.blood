@@ -1,0 +1,149 @@
+namespace player
+
+priv fn va_hevc_ref(mut b: std.bytes.Bytes, slot: u64, poc: i64, flags: u32) {
+    b.push_u32_le(if slot == 0 { 0xffffffffu32 } else { (slot-1).to_u32() })
+    b.push_u32_le((poc&0xffffffff).to_u32())
+    b.push_u32_le(flags)
+    b.push_bytes([0u8;16])
+}
+
+priv fn va_hevc_parameters(d: Hevc, pic: HPicture, units: [HSliceUnit]) -> std.bytes.Bytes fails { Error } {
+    let s = d.config.s
+    let p = d.config.p
+    let sh = units[0].sh
+    if d.dpb.len() > 15 || s.precise_offsets { fail .Unsupported }
+    let b = std.bytes.Bytes.with_capacity(604)
+    va_hevc_ref(mut b,pic.surface_slot,pic.poc,0)
+    for r in d.dpb {
+        let i = sh.refs.find_index(|ref| sh.poc+ref.delta == r.poc) ?? { fail .Video }
+        let ref = sh.refs[i]
+        let flags = if ref.long { 8u32 } else { 0u32 }
+        if ref.used { flags |= if ref.long { 64u32 } else if ref.delta < 0 { 16u32 } else { 32u32 } }
+        if r.surface_slot == 0 || r.surface_slot > 18 { fail .Video }
+        va_hevc_ref(mut b,r.surface_slot,r.poc,flags)
+    }
+    for _ in d.dpb.len()..15 { va_hevc_ref(mut b,0,0,1) }
+    b.push_u16_le(s.width.to_u16())
+    b.push_u16_le(s.height.to_u16())
+    let flags = 1u64|(yes(!s.scaling.is_empty())<<4)|(yes(p.skip)<<5)|(yes(s.amp)<<6)|(yes(s.smoothing)<<7)|
+        (yes(p.hide)<<8)|(yes(p.constrained)<<9)|(yes(p.delta)<<10)|(yes(p.weighted[0])<<11)|
+        (yes(p.weighted[1])<<12)|(yes(p.bypass)<<13)|(yes(p.tiles)<<14)|(yes(p.wpp)<<15)|
+        (yes(p.filter_slices)<<16)|(yes(p.filter_tiles)<<17)|(yes(s.reorder == 0)<<19)
+    b.push_u32_le(flags.to_u32())
+    b.push_byte((s.buffers-1).to_u8())
+    b.push_byte((s.depth-8).to_u8())
+    b.push_byte((s.chroma_depth-8).to_u8())
+    b.push_u16_le(0)
+    b.push_byte((s.min_cu-3).to_u8())
+    b.push_byte((s.ctb-s.min_cu).to_u8())
+    b.push_byte((s.min_tu-2).to_u8())
+    b.push_byte((s.max_tu-s.min_tu).to_u8())
+    b.push_u16_le(0)
+    b.push_byte(s.hierarchy[1].to_u8())
+    b.push_byte(s.hierarchy[0].to_u8())
+    b.push_byte(((p.qp-26)&255).to_u8())
+    b.push_byte(if p.delta { (s.ctb-p.min_qp).to_u8() } else { 0u8 })
+    b.push_byte((p.chroma[0]&255).to_u8())
+    b.push_byte((p.chroma[1]&255).to_u8())
+    b.push_byte((p.merge_level-2).to_u8())
+    b.push_byte((p.cols.len()-2).to_u8())
+    b.push_byte((p.rows.len()-2).to_u8())
+    dxva_tiles(mut b,p.cols,19,false)
+    dxva_tiles(mut b,p.rows,21,false)
+    let parse = yes(p.modify)|(yes(s.long_term)<<1)|(yes(s.temporal)<<2)|(yes(p.init)<<3)|
+        (yes(p.output)<<4)|(yes(p.dependent)<<5)|(yes(p.offsets)<<6)|(yes(s.sao)<<7)|
+        (yes(p.override)<<8)|(yes(!p.deblock)<<9)|(yes(p.extension)<<10)|(yes(sh.nal >= 16)<<11)|
+        (yes(sh.nal == 19 || sh.nal == 20)<<12)|(yes(units.all(|u| u.sh.kind == 2))<<13)
+    b.push_u32_le(parse.to_u32())
+    b.push_byte((s.poc_bits-4).to_u8())
+    b.push_byte(s.lists.len().to_u8())
+    b.push_byte(s.long.len().to_u8())
+    b.push_byte((p.refs[0]-1).to_u8())
+    b.push_byte((p.refs[1]-1).to_u8())
+    b.push_byte(((p.beta/2)&255).to_u8())
+    b.push_byte(((p.tc/2)&255).to_u8())
+    b.push_byte(p.extra.to_u8())
+    b.push_u32_le(sh.short_bits.to_u32())
+    b.push_bytes([0u8;32])
+    move b
+}
+
+priv fn va_hevc_scaling(cfg: HConfig) -> std.bytes.Bytes {
+    if cfg.s.scaling.is_empty() { return std.bytes.Bytes.new() }
+    let lists = if cfg.p.scaling.is_empty() { cfg.s.scaling.view_of() } else { cfg.p.scaling.view_of() }
+    let b = std.bytes.Bytes.with_capacity(1016)
+    for i in 0u64..22 {
+        if i == 19 || i == 20 { continue }
+        if i < 6 { b.push_bytes(lists[i].values[..16]) }
+        else { b.push_bytes(lists[i].values) }
+    }
+    for i in [12u64,13,14,15,16,17,18,21] { b.push_byte(lists[i].dc.to_u8()) }
+    b.push_bytes([0u8;16])
+    move b
+}
+
+priv fn va_hevc_weights(mut b: std.bytes.Bytes, sh: HSlice) {
+    b.push_byte(sh.denom[0].to_u8())
+    b.push_byte(((sh.denom[1]-sh.denom[0])&255).to_u8())
+    if !sh.weighted { b.push_bytes([0u8;180]); return }
+    for l in 0u64..2 {
+        for plane in [0u64,1] {
+            for gain in [true,false] {
+                for i in 0u64..15 {
+                    for c in plane..(if plane == 0 { 1u64 } else { 3u64 }) {
+                        let w = sh.weights[l][i]
+                        let v = if i >= sh.list[l].len() { 0i64 }
+                            else if gain { w.gain[c]-(1i64<<sh.denom[c]) } else { w.add[c] }
+                        b.push_byte((v&255).to_u8())
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn va_hevc_slice(mut b: std.bytes.Bytes, p: HParams, u: HSliceUnit, last: bool, subset: u64) fails { Error } {
+    let sh = u.sh
+    if sh.entries.is_empty() || sh.escapes > 65535 || subset+sh.lengths.len() > 65535 { fail .Limit }
+    b.push_u32_le((2+sh.entries[0]/8).to_u32())
+    b.push_u32_le(sh.first.to_u32())
+    for l in 0u64..2 {
+        for i in 0u64..sh.list[l].len() { b.push_byte(sh.dpb[l][i].to_u8()) }
+        for _ in sh.list[l].len()..15 { b.push_byte(255) }
+    }
+    b.push_u16_le(0)
+    let flags = yes(last)|(yes(sh.dependent)<<1)|(sh.kind.to_u64()<<2)|(yes(sh.sao[0])<<6)|
+        (yes(sh.sao[1])<<7)|(yes(sh.zero_l1)<<8)|(yes(sh.init != (2-sh.kind).to_u64())<<9)|
+        (yes(sh.temporal)<<10)|(yes(!sh.deblock)<<11)|(yes(sh.collocated == 0)<<12)|(yes(sh.across)<<13)
+    b.push_u32_le(flags.to_u32())
+    b.push_byte(if sh.temporal { sh.col_ref.to_u8() } else { 255u8 })
+    for l in 0u64..2 { b.push_byte((std.num.max(1u64,sh.list[l].len())-1).to_u8()) }
+    b.push_byte(((sh.qp-p.qp)&255).to_u8())
+    for i in 0u64..2 { b.push_byte(((sh.chroma[i]-p.chroma[i])&255).to_u8()) }
+    b.push_byte(((sh.beta/2)&255).to_u8())
+    b.push_byte(((sh.tc/2)&255).to_u8())
+    va_hevc_weights(mut b,sh)
+    b.push_byte((5-sh.merge).to_u8())
+    b.push_byte(0)
+    b.push_u16_le(sh.lengths.len().to_u16())
+    b.push_u16_le(subset.to_u16())
+    b.push_u16_le(sh.escapes.to_u16())
+    b.push_bytes([0u8;10])
+}
+
+priv fn va_hevc_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], format: SurfaceFormat)
+    -> DevicePicture fails { Error } {
+    let stream = std.bytes.Bytes.with_capacity(packet.len()+units.len()*3)
+    let slices = std.bytes.Bytes.with_capacity(units.len()*264)
+    let params = va_hevc_parameters(d,pic,units)?
+    let offset = 0u64
+    for i in 0u64..units.len() {
+        let u = units[i]
+        va_nal(mut slices,mut stream,packet[u.start..u.end])
+        va_hevc_slice(mut slices,d.config.p,u,i+1 == units.len(),offset)?
+        for length in u.sh.lengths { params.push_u32_le((length-1).to_u32()) }
+        offset += u.sh.lengths.len()
+    }
+    DevicePicture { format, slot: pic.surface_slot-1, parameters: move params, scaling: va_hevc_scaling(d.config),
+        stream: move stream, slices: move slices }
+}

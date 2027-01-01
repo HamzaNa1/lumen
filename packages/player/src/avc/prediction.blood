@@ -1,0 +1,220 @@
+namespace player
+
+@inline(always)
+@overflow(wrap)
+priv fn widen8_u8(src: [u8], at: u64) -> simd<i16,8> {
+    let buf = [0u8;16]
+    std.bytes.store_u64_le_slice(mut buf,0,std.bytes.load_u64_le(src,at))
+    let v = std.simd.i16x16.to_array(std.simd.i16x16.widen_u8(std.simd.u8x16.load(buf,0)))
+    std.simd.i16x8.from_array([v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]])
+}
+
+@overflow(wrap)
+pub fn avc_inter_block_u8(src: [u8], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,
+    dx: i16, dy: i16, chroma: bool, mut out: [i16]) {
+    if stride > 8192 || height > 8192 || stride*height > src.len() ||
+        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < std.num.max(8u64,w)*h ||
+        (w != 8 && w != 16 && !(chroma && w == 4)) || h > 16 || (chroma && w > 8) { return }
+    let shift = if chroma { 3i64 } else { 2i64 }
+    let mask = if chroma { 7i64 } else { 3i64 }
+    let sx = x.to_i64()+(dx.to_i64()>>shift)
+    let sy = y.to_i64()+(dy.to_i64()>>shift)
+    let fx = dx.to_i64()&mask
+    let fy = dy.to_i64()&mask
+    if fx == 0 && fy == 0 && sx >= 0 && sy >= 0 && sx+w.to_i64() <= stride.to_i64() && sy+h.to_i64() <= height.to_i64() {
+        let base = sy.to_u64()*stride+sx.to_u64()
+        if w == 16 {
+            for j in 0u64..h { std.simd.i16x16.store_slice(std.simd.i16x16.widen_u8(std.simd.u8x16.load(src,base+j*stride)),mut out,j*16) }
+        } else if w == 8 {
+            for j in 0u64..h { std.simd.i16x8.store_slice(widen8_u8(src,base+j*stride),mut out,j*8) }
+        } else {
+            for j in 0u64..h {
+                let r = base+j*stride
+                for i in 0u64..4 { out[j*4+i] = src[r+i].to_i16() }
+            }
+        }
+        return
+    }
+    if chroma && sx >= 0 && sy >= 0 && sx+w.to_i64()+yes(fx != 0).to_i64() <= stride.to_i64() &&
+        sy+h.to_i64()+yes(fy != 0).to_i64() <= height.to_i64() && w == 8 {
+        let base = sy.to_u64()*stride+sx.to_u64()
+        let wx0 = std.simd.i16x8.splat((8-fx).to_i16())
+        let wx1 = std.simd.i16x8.splat(fx.to_i16())
+        if fy == 0 {
+            let four = std.simd.i16x8.splat(4)
+            let three = std.simd.i16x8.splat(3)
+            for j in 0u64..h {
+                let r = base+j*stride
+                std.simd.i16x8.store_slice((widen8_u8(src,r)*wx0+widen8_u8(src,r+1)*wx1+four)>>three,mut out,j*8)
+            }
+            return
+        }
+        let wy0 = std.simd.i16x8.splat((8-fy).to_i16())
+        let wy1 = std.simd.i16x8.splat(fy.to_i16())
+        if fx == 0 {
+            let four = std.simd.i16x8.splat(4)
+            let three = std.simd.i16x8.splat(3)
+            let prev = widen8_u8(src,base)
+            for j in 0u64..h {
+                let next = widen8_u8(src,base+(j+1)*stride)
+                std.simd.i16x8.store_slice((prev*wy0+next*wy1+four)>>three,mut out,j*8)
+                prev = next
+            }
+            return
+        }
+        let r32 = std.simd.i16x8.splat(32)
+        let six = std.simd.i16x8.splat(6)
+        let prev = widen8_u8(src,base)*wx0+widen8_u8(src,base+1)*wx1
+        for j in 0u64..h {
+            let r = base+(j+1)*stride
+            let next = widen8_u8(src,r)*wx0+widen8_u8(src,r+1)*wx1
+            std.simd.i16x8.store_slice((prev*wy0+next*wy1+r32)>>six,mut out,j*8)
+            prev = next
+        }
+        return
+    }
+    let pad = if chroma { 0i64 } else { 2i64 }
+    let extra = if chroma { 1i64 } else { 5i64 }
+    let pw = (w.to_i64()+extra).to_u64()
+    let ph = (h.to_i64()+extra).to_u64()
+    let patch = [0i16;441]
+    for j in 0u64..ph {
+        let py = std.num.clamp(sy-pad+j.to_i64(),0i64,height.to_i64()-1).to_u64()*stride
+        for i in 0u64..pw {
+            let px = std.num.clamp(sx-pad+i.to_i64(),0i64,stride.to_i64()-1).to_u64()
+            patch[j*pw+i] = src[py+px].to_i16()
+        }
+    }
+    let b = AvcBlock { stride:pw,height:ph,x:pad.to_u64(),y:pad.to_u64(),w,h,origin:0 }
+    let offset = avc_sample_block(patch,Motion { x:fx.to_i16(),y:fy.to_i16(),index:0 },b,8,chroma,mut out)
+    if offset == 0 { return }
+    for j in 0u64..h { copy_samples(mut out,j*w,patch,offset-1+j*pw,w) }
+}
+
+// Encoder and decoder must predict the same samples, including edge extension,
+// subpixel rounding and in-loop filtering. These entry points cover 8-bit 4:2:0.
+pub fn avc_inter_block(src: [i16], stride: u64, height: u64, x: u64, y: u64, w: u64, h: u64,
+    dx: i16, dy: i16, chroma: bool, mut out: [i16]) {
+    if stride > 8192 || height > 8192 || stride*height > src.len() ||
+        x >= stride || y >= height || w == 0 || h == 0 || w > stride-x || h > height-y || out.len() < std.num.max(8u64,w)*h ||
+        (w != 8 && w != 16 && !(chroma && w == 4)) || h > 16 || (chroma && w > 8) { return }
+    let b = AvcBlock { stride,height,x,y,w,h,origin:0 }
+    let offset = avc_sample_block(src,Motion { x:dx,y:dy,index:0 },b,8,chroma,mut out)
+    if offset == 0 { return }
+    for j in 0u64..h { copy_samples(mut out,j*w,src,offset-1+j*stride,w) }
+}
+
+pub struct AvcIntra {
+    priv size: u64
+    priv samples: Edges
+}
+
+pub fn avc_intra(src: [i16], stride: u64, x: u64, y: u64, size: u64, right: bool = false) -> Option<AvcIntra> {
+    if (size != 16 && size != 8 && size != 4) || stride < size ||
+        x > stride-size || src.len()/stride < size || y > src.len()/stride-size { return .None }
+    let samples = edges(src,y*stride+x,stride,size,size,x != 0,y != 0,x != 0 && y != 0,
+        right && x+2*size <= stride,false,8)
+    .Some(AvcIntra { size,samples })
+}
+
+pub fn AvcIntra.predict(i: AvcIntra, mode: u8, mut out: [i16]) -> bool {
+    let n = i.size
+    if out.len() < n*n || mode > (if n == 4 { 8u8 } else { 3u8 }) { return false }
+    if n == 4 {
+        if !intra_available(i.samples,mode,false) { return false }
+        std.simd.i16x16.store_slice(std.simd.i16x16.from_array(predict4(i.samples,mode)),mut out,0)
+        return true
+    }
+    (try predict_intra(mut out,0,n,i.samples,n,n,mode,n == 8,n > 4,[],0,n,false,AVC_EMPTY_RES)).is_ok()
+}
+
+// Rows two and three reuse the first two shifted by one sample. The horizontal
+// modes use the same taps with the predictor transposed.
+@inline(always)
+priv fn angles4(top: [i16;18], left: [i16;18], forward: bool, transpose: bool) -> [i16;16] {
+    let a = angled(top,left,0,0,forward).to_i16()
+    let b = angled(top,left,1,0,forward).to_i16()
+    let c = angled(top,left,2,0,forward).to_i16()
+    let d = angled(top,left,3,0,forward).to_i16()
+    let e = angled(top,left,0,1,forward).to_i16()
+    let f = angled(top,left,1,1,forward).to_i16()
+    let g = angled(top,left,2,1,forward).to_i16()
+    let h = angled(top,left,3,1,forward).to_i16()
+    let x = if forward { 3u64 } else { 0u64 }
+    let i = angled(top,left,x,2,forward).to_i16()
+    let j = angled(top,left,x,3,forward).to_i16()
+    if forward {
+        if transpose { [a,e,b,f, b,f,c,g, c,g,d,h, d,h,i,j] }
+        else { [a,b,c,d, e,f,g,h, b,c,d,i, f,g,h,j] }
+    } else {
+        if transpose { [a,e,i,j, b,f,a,e, c,g,b,f, d,h,c,g] }
+        else { [a,b,c,d, e,f,g,h, i,a,b,c, j,e,f,g] }
+    }
+}
+
+@inline(always)
+priv fn predict4(edge: Edges, mode: u8) -> [i16;16] {
+    if mode == 2 { return [dc_value(edge,0,0,4).to_i16();16] }
+    if mode == 0 || mode == 1 {
+        let v = if mode == 0 { edge.top } else { edge.left }
+        let a = v[1]
+        let b = v[2]
+        let c = v[3]
+        let d = v[4]
+        if mode == 0 { return [a,b,c,d, a,b,c,d, a,b,c,d, a,b,c,d] }
+        return [a,a,a,a, b,b,b,b, c,c,c,c, d,d,d,d]
+    }
+    if mode == 3 || mode == 4 {
+        let v = [0i16;7]
+        for k in 0u64..7 {
+            v[k] = (if mode == 3 { tap(edge.top[k+1].to_i64(),edge.top[k+2].to_i64(),edge.top[k+3].to_i64()) }
+                else if k >= 3 { diagonal(edge,k-3,0) } else { diagonal(edge,0,3-k) }).to_i16()
+        }
+        let a = v[0]
+        let b = v[1]
+        let c = v[2]
+        let d = v[3]
+        let e = v[4]
+        let f = v[5]
+        let g = v[6]
+        if mode == 3 { return [a,b,c,d, b,c,d,e, c,d,e,f, d,e,f,g] }
+        return [d,e,f,g, c,d,e,f, b,c,d,e, a,b,c,d]
+    }
+    if mode&1 == 0 { angles4(edge.left,edge.top,mode == 8,true) }
+    else { angles4(edge.top,edge.left,mode == 7,false) }
+}
+
+pub fn avc_loop_edge(mut pixels: [i16], x: u64, y: u64, stride: u64, vertical: bool, strength: [u8;4], chroma: bool, qp: i64) {
+    if qp < 16 || qp > 51 { return }
+    let n = if chroma { 2u64 } else { 4u64 }
+    let across = if vertical { 1u64 } else { stride }
+    let along = if vertical { stride } else { 1u64 }
+    if stride == 0 || x >= stride || y >= pixels.len()/stride { return }
+    let at = y*stride+x
+    if at < 4*across || at+3*across+(n*4-1)*along >= pixels.len() { return }
+    let i = (qp-16).to_u64()
+    avc_filter_edge(mut pixels,at,across,along,n,AvcLimit { alpha:i,beta:BETA[i] },strength,chroma,8)
+}
+
+pub fn avc_loop_v_mb(mut pixels: [i16], x: u64, y: u64, stride: u64, active: u64, qp0: i64, qp_int: i64, strengths: [u8;16]) {
+    if active == 0 || stride < 16 || x+16 > stride || (y+16)*stride > pixels.len() { return }
+    let lim0 = if active&1 != 0 && qp0 >= 16 && qp0 <= 51 {
+        let i = (qp0-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    let internal = if qp_int >= 16 && qp_int <= 51 {
+        let i = (qp_int-16).to_u64()
+        AvcLimit { alpha:i,beta:BETA[i] }
+    } else { AvcLimit {} }
+    let mask = active
+    if lim0.beta == 0 { mask &= 14 }
+    if internal.beta == 0 { mask &= 1 }
+    if mask == 0 { return }
+    if (mask&(mask-1)) == 0 {
+        let e = mask.trailing_zeros()
+        let lim = if e == 0 { lim0 } else { internal }
+        avc_filter_edge(mut pixels,y*stride+x+e*4,1,stride,4,lim,strengths[e*4..e*4+4],false,8)
+        return
+    }
+    avc_filter_v_mb(mut pixels,y*stride,x,stride,mask,lim0,internal,strengths[..],8)
+}

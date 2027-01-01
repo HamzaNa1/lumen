@@ -7,6 +7,9 @@ inputs:
   legacy:
     description: Run against a released counterpart.
     default: 'false'
+  runtime:
+    description: Use tooling for codec checks, playback for current clients or electron for the released desktop.
+    default: playback
 runs:
   using: composite
   steps:
@@ -21,10 +24,31 @@ runs:
           ~/Library/Caches/ms-playwright
           ~/AppData/Local/ms-playwright
         key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/package-lock.json') }}-${{ inputs.browsers }}
+    - name: Reuse Linux media packages across pull request jobs
+      if: runner.os == 'Linux' && github.event_name == 'pull_request'
+      id: media
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/lumen-media/*.deb
+        key: lumen-media-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/actions/e2e-runtime/action.yml') }}-${{ inputs.runtime }}
+        restore-keys: lumen-media-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/actions/e2e-runtime/action.yml') }}-
     - name: Install Linux media tools
       if: runner.os == 'Linux'
       shell: bash
-      run: sudo apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils
+      env:
+        RUNTIME: ${{ inputs.runtime }}
+      run: |
+        mkdir -p "$RUNNER_TEMP/lumen-media"
+        packages=(ffmpeg)
+        if [[ "$RUNTIME" != tooling ]]; then packages+=(pulseaudio pulseaudio-utils); fi
+        if [[ "$RUNTIME" == electron ]]; then packages+=(mpv libmpv2 xvfb xauth); fi
+        sudo apt-get -o Dir::Cache::archives="$RUNNER_TEMP/lumen-media" install -y --no-install-recommends "${packages[@]}"
+    - name: Share media packages before running tests
+      if: runner.os == 'Linux' && github.event_name == 'pull_request' && steps.media.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/lumen-media/*.deb
+        key: ${{ steps.media.outputs.cache-primary-key }}
     - name: Start a virtual sound device
       if: runner.os == 'Linux' && inputs.browsers != ''
       shell: bash
@@ -39,6 +63,7 @@ runs:
       shell: bash
       run: out/lumen-build ci windows-media
     - name: Install the test driver and browser engines
+      if: inputs.runtime != 'tooling'
       shell: bash
       env:
         BROWSERS: ${{ inputs.browsers }}

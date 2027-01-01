@@ -7,14 +7,46 @@ priv fn chroma_site(mut s: VideoSignal, location: i64) {
 }
 
 @inline(always)
-priv fn centered_chroma(bytes: [u8], wide: [i16], at: u64, mid: i64) -> i16 {
-    (component(bytes,wide,at)-mid).to_i16()
+priv fn centered_chroma(bytes: [u8], wide: [i16], at: u64, mid: i16) -> i16 {
+    component(bytes,wide,at).to_i16()-mid
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chroma_eight(bytes: [u8], wide: [i16], at: u64) -> simd<i16,8> {
+    if wide.is_empty() { std.simd.i16x8.from_array(rgb_luma8(bytes,at)) }
+    else { std.simd.i16x8.load_slice(wide,at) }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn chroma_pairs(bytes: [u8], wide: [i16], at: u64, mid: i16, center: bool) -> (simd<i16,8>,simd<i16,8>) {
+    let a = chroma_eight(bytes,wide,at)
+    let right = chroma_eight(bytes,wide,at+1)
+    let base = (a-std.simd.i16x8.splat(mid))*std.simd.i16x8.splat(4)
+    let even = if center { base+(chroma_eight(bytes,wide,at-1)-a) } else { base }
+    let odd = base+(right-a)*std.simd.i16x8.splat(if center { 1i16 } else { 2i16 })
+    (i16x8_unpcklo(even,odd),i16x8_unpckhi(even,odd))
 }
 
 // The four horizontal weights sum to four. Each input is centered and at most 12 bits.
 @overflow(wrap)
-priv fn chroma_line(mut result: [i16], bytes: [u8], wide: [i16], at: u64, area: u64, width: u64, mid: i64, center: bool) {
-    for k in 0u64..(width+1)/2 {
+priv fn chroma_line(mut result: [i16], bytes: [u8], wide: [i16], at: u64, area: u64, width: u64, mid: i16, center: bool,
+    first: u64 = 0, end: u64 = 0) {
+    let count = if end == 0 { (width+1)/2 } else { end }
+    let k = first
+    while k < count {
+        if (!center || k > 0) && k+4 <= count && k*2+9 <= width {
+            let pos = at+k*2
+            let (ul,uh) = chroma_pairs(bytes,wide,pos,mid,center)
+            let (vl,vh) = chroma_pairs(bytes,wide,pos+area,mid,center)
+            std.simd.i16x8.store_slice(i16x8_unpcklo(ul,vl),mut result,k*8)
+            std.simd.i16x8.store_slice(i16x8_unpckhi(ul,vl),mut result,k*8+8)
+            std.simd.i16x8.store_slice(i16x8_unpcklo(uh,vh),mut result,k*8+16)
+            std.simd.i16x8.store_slice(i16x8_unpckhi(uh,vh),mut result,k*8+24)
+            k += 4
+            continue
+        }
         let start = std.num.min(k*2,if width > 1 { width-2 } else { 0u64 })
         let a = at+start
         let b = at+std.num.min(start+1,width-1)
@@ -32,18 +64,17 @@ priv fn chroma_line(mut result: [i16], bytes: [u8], wide: [i16], at: u64, area: 
             std.simd.i16x8.from_array([3*u+u0,3*v+v0,3*u+u1,3*v+v1,3*u1+u,3*v1+v,3*u1+u2,3*v1+v2])
         } else { std.simd.i16x8.from_array([4*u,4*v,2*(u+u1),2*(v+v1),4*u1,4*v1,2*(u1+u2),2*(v1+v2)]) }
         std.simd.i16x8.store_slice(uv,mut result,k*8)
+        k += 1
     }
 }
 
 priv struct RgbWeights {
     y: simd<i32,4>
-    y8: simd<i32,8>
     y16: simd<i16,8>
     y16_16: simd<i16,16>
     bias: simd<i32,4>
     bias8: simd<i32,8>
-    shift: simd<i32,4>
-    shift8: simd<i32,8>
+    shift: i32
     r: simd<i16,8>
     g: simd<i16,8>
     b: simd<i16,8>
@@ -66,18 +97,16 @@ priv fn channel_weights16(a: i64, b: i64) -> simd<i16,16> {
     std.simd.i16x16.from_array([x,y,x,y,x,y,x,y,x,y,x,y,x,y,x,y])
 }
 
-priv fn rgb_weights(m: Matrix, depth: i64, sdr: bool) -> RgbWeights {
-    let shift = depth+if sdr { 8i64 } else { 6i64 }
+priv fn rgb_weights(m: Matrix, depth: i64, colors: ColorOutput) -> RgbWeights {
+    let shift = depth+if colors.channel_r.is_empty() { 8i64 } else { 6i64-colors.extra_bits }
     let bias = (1i64<<(shift-1))-(m.bias<<(depth-8))*m.y*16
     RgbWeights {
         y: std.simd.i32x4.splat(m.y.to_i32()*16),
-        y8: std.simd.i32x8.splat(m.y.to_i32()*16),
         y16: channel_weights(m.y*4,0),
         y16_16: channel_weights16(m.y*4,0),
         bias: std.simd.i32x4.splat(bias.to_i32()),
         bias8: std.simd.i32x8.splat(bias.to_i32()),
-        shift: std.simd.i32x4.splat(shift.to_i32()),
-        shift8: std.simd.i32x8.splat(shift.to_i32()),
+        shift: shift.to_i32(),
         r: channel_weights(0,m.rv), g: channel_weights(-m.gu,-m.gv), b: channel_weights(m.bu,0),
         r16: channel_weights16(0,m.rv), g16: channel_weights16(-m.gu,-m.gv), b16: channel_weights16(m.bu,0)
     }
@@ -85,10 +114,7 @@ priv fn rgb_weights(m: Matrix, depth: i64, sdr: bool) -> RgbWeights {
 
 @inline(always)
 priv fn store_color(mut pixels: [u8], at: u64, value: u32) {
-    pixels[at] = (value&255).to_u8()
-    pixels[at+1] = ((value>>8)&255).to_u8()
-    pixels[at+2] = ((value>>16)&255).to_u8()
-    pixels[at+3] = (value>>24).to_u8()
+    std.bytes.store_u32_le_slice(mut pixels,at,value)
 }
 
 @inline(always)
@@ -102,8 +128,8 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
     let r = base+std.simd.i16x8.madd(uv,coeff.r)
     let g = base+std.simd.i16x8.madd(uv,coeff.g)
     let blue = base+std.simd.i16x8.madd(uv,coeff.b)
-    let bits = coeff.shift
-    if colors.channel.is_empty() {
+    let bits = std.simd.i32x4.splat(coeff.shift)
+    if colors.channel_r.is_empty() {
         let rr = std.simd.i32x4.clamp(r>>bits,0,255)
         let gg = std.simd.i32x4.clamp(g>>bits,0,255)
         let bb = std.simd.i32x4.clamp(blue>>bits,0,255)
@@ -126,7 +152,7 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
                 previous = i
             }
             if !hdr.is_empty() {
-                store_color(mut hdr,dst+i*4,rr[i].to_u32()|(gg[i].to_u32()<<10)|(bb[i].to_u32()<<20))
+                store_color(mut hdr,dst+i*4,hdr_word(colors,rr[i].to_u64(),gg[i].to_u64(),bb[i].to_u64()))
             }
             store_color(mut out,dst+i*4,color)
         }
@@ -165,7 +191,7 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
         ]
         return scalar_frame(mut colors,signal,bytes,wide,planes,depth,1.0,false)
     }
-    prepare_colors(mut colors,signal)
+    prepare_colors(mut colors,signal,depth)
     let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
     let frame = rgb_frame(signal,m,w,h,depth)
     rgb_rows(mut frame.pixels,mut frame.hdr_codes,colors,m,signal,bytes,wide,depth,stride,rows,left,top,w,h,0,alternating)
@@ -188,8 +214,8 @@ priv fn rgb_frame(signal: VideoSignal, m: Matrix, w: u64, h: u64, depth: i64) ->
 
 priv fn rgb_rows(mut pixels: [u8], mut hdr: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal, bytes: [u8],
     wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
-    let mid = 1i64<<(depth-1)
-    let coeff = rgb_weights(m,depth,colors.channel.is_empty())
+    let mid = (1i64<<(depth-1)).to_i16()
+    let coeff = rgb_weights(m,depth,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let prev = Vec.filled(groups*8,0i16)
@@ -224,60 +250,10 @@ priv fn rgb_rows(mut pixels: [u8], mut hdr: [u8], colors: ColorOutput, m: Matrix
 
 @inline(always)
 @overflow(wrap)
-priv fn chroma_span(mut dst: [i16], at: u64, u: [i16;8], v: [i16;8], mid: i16, center: bool) {
-    let a = std.simd.i16x16.from_array([u[1],v[1],u[1],v[1],u[2],v[2],u[2],v[2],u[3],v[3],u[3],v[3],u[4],v[4],u[4],v[4]])
-    let adjacent = if center {
-        std.simd.i16x16.from_array([u[0],v[0],u[2],v[2],u[1],v[1],u[3],v[3],u[2],v[2],u[4],v[4],u[3],v[3],u[5],v[5]])
-    } else {
-        std.simd.i16x16.from_array([u[1],v[1],u[2],v[2],u[2],v[2],u[3],v[3],u[3],v[3],u[4],v[4],u[4],v[4],u[5],v[5]])
-    }
-    let base = (a-std.simd.i16x16.splat(mid))*std.simd.i16x16.splat(4)
-    let step = std.simd.i16x16.splat(if center { 1i16 } else { 2i16 })
-    std.simd.i16x16.store_slice(base+(adjacent-a)*step,mut dst,at)
-}
-
-@overflow(wrap)
-priv fn chroma_line_wide(mut result: [i16], wide: [i16], at: u64, area: u64, width: u64, mid: i16, center: bool, first: u64 = 0, end: u64 = 0) {
-    let last = width-1
-    let max_s = if width > 1 { width-2 } else { 0u64 }
-    let count = if end == 0 { (width+1)/2 } else { end }
-    let k = first
-    while k < count {
-        if k > 0 && k*2+7 <= width {
-            let pos = at+k*2-1
-            let u = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(wide,pos))
-            let v = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(wide,pos+area))
-            chroma_span(mut result,k*8,u,v,mid,center)
-            k += 2
-            continue
-        }
-        let start = std.num.min(k*2,max_s)
-        let a = at+start
-        let b = at+std.num.min(start+1,last)
-        let c = at+std.num.min(start+2,last)
-        let u = wide[a]-mid
-        let v = wide[a+area]-mid
-        let u1 = wide[b]-mid
-        let v1 = wide[b+area]-mid
-        let u2 = wide[c]-mid
-        let v2 = wide[c+area]-mid
-        let uv = if center {
-            let prev = if start == 0 { at } else { a-1 }
-            let u0 = wide[prev]-mid
-            let v0 = wide[prev+area]-mid
-            std.simd.i16x8.from_array([3*u+u0,3*v+v0,3*u+u1,3*v+v1,3*u1+u,3*v1+v,3*u1+u2,3*v1+v2])
-        } else { std.simd.i16x8.from_array([u<<2,v<<2,(u+u1)<<1,(v+v1)<<1,u1<<2,v1<<2,(u1+u2)<<1,(v1+v2)<<1]) }
-        std.simd.i16x8.store_slice(uv,mut result,k*8)
-        k += 1
-    }
-}
-
-@inline(always)
-@overflow(wrap)
 priv fn pixel_group_wide_sdr(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>, mut out: [u8], dst: u64) {
     let yv = std.simd.i16x8.from_array([wide[at]<<2,0,wide[at+1]<<2,0,wide[at+2]<<2,0,wide[at+3]<<2,0])
     let base = std.simd.i16x8.madd(yv,coeff.y16)+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let rr = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,255)
     let gg = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,255)
     let bb = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.b))>>bits,0,255)
@@ -290,7 +266,7 @@ priv fn pixel_group_wide_sdr(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i
 priv fn pixel_group_wide_managed(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>, colors: ColorOutput, mut out: [u8], dst: u64) {
     let yv = std.simd.i16x8.from_array([wide[at]<<2,0,wide[at+1]<<2,0,wide[at+2]<<2,0,wide[at+3]<<2,0])
     let base = std.simd.i16x8.madd(yv,coeff.y16)+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let lim = colors.input_limit
     let rr = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,lim))
     let gg = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,lim))
@@ -316,7 +292,7 @@ priv fn rgb8_sdr(y: [i16;8], coeff: RgbWeights, uv: simd<i16,16>) -> simd<i32,8>
         y[0]<<2,0,y[1]<<2,0,y[2]<<2,0,y[3]<<2,0,y[4]<<2,0,y[5]<<2,0,y[6]<<2,0,y[7]<<2,0
     ])
     let base = std.simd.i16x16.madd(yv,coeff.y16_16)+coeff.bias8
-    let bits = coeff.shift8
+    let bits = std.simd.i32x8.splat(coeff.shift)
     let rr = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.r16))>>bits,0,255)
     let gg = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.g16))>>bits,0,255)
     let bb = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.b16))>>bits,0,255)
@@ -336,7 +312,7 @@ priv fn rgb_luma8(bytes: [u8], at: u64) -> [i16;8] {
 priv fn pixel_group_bytes_sdr(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<i16,8>, mut out: [u8], dst: u64) {
     let yv = std.simd.i32x4.from_array([bytes[at].to_i32(),bytes[at+1].to_i32(),bytes[at+2].to_i32(),bytes[at+3].to_i32()])
     let base = yv*coeff.y+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let rr = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,255)
     let gg = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,255)
     let bb = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.b))>>bits,0,255)
@@ -349,7 +325,7 @@ priv fn pixel_group_bytes_sdr(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<
 priv fn pixel_group_bytes_managed(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<i16,8>, colors: ColorOutput, mut out: [u8], dst: u64) {
     let yv = std.simd.i32x4.from_array([bytes[at].to_i32(),bytes[at+1].to_i32(),bytes[at+2].to_i32(),bytes[at+3].to_i32()])
     let base = yv*coeff.y+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let lim = colors.input_limit
     let rr = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,lim))
     let gg = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,lim))
@@ -368,47 +344,9 @@ priv fn pixel_group_bytes_managed(bytes: [u8], at: u64, coeff: RgbWeights, uv: s
     std.simd.i32x4.store(std.simd.i32x4.from_array(cols),mut out,dst)
 }
 
-@overflow(wrap)
-priv fn chroma_line_bytes(mut result: [i16], bytes: [u8], at: u64, area: u64, width: u64, center: bool, first: u64 = 0, end: u64 = 0) {
-    let last = width-1
-    let max_s = if width > 1 { width-2 } else { 0u64 }
-    let count = if end == 0 { (width+1)/2 } else { end }
-    let k = first
-    while k < count {
-        if k > 0 && k*2+7 <= width {
-            let pos = at+k*2-1
-            let u = rgb_luma8(bytes,pos)
-            let v = rgb_luma8(bytes,pos+area)
-            chroma_span(mut result,k*8,u,v,128,center)
-            k += 2
-            continue
-        }
-        let start = std.num.min(k*2,max_s)
-        let a = at+start
-        let b = at+std.num.min(start+1,last)
-        let c = at+std.num.min(start+2,last)
-        let u = bytes[a].to_i16()-128i16
-        let v = bytes[a+area].to_i16()-128i16
-        let u1 = bytes[b].to_i16()-128i16
-        let v1 = bytes[b+area].to_i16()-128i16
-        let u2 = bytes[c].to_i16()-128i16
-        let v2 = bytes[c+area].to_i16()-128i16
-        let uv = if center {
-            let prev = if start == 0 { at } else { a-1 }
-            let u0 = bytes[prev].to_i16()-128i16
-            let v0 = bytes[prev+area].to_i16()-128i16
-            std.simd.i16x8.from_array([3*u+u0,3*v+v0,3*u+u1,3*v+v1,3*u1+u,3*v1+v,3*u1+u2,3*v1+v2])
-        } else { std.simd.i16x8.from_array([u<<2,v<<2,(u+u1)<<1,(v+v1)<<1,u1<<2,v1<<2,(u1+u2)<<1,(v1+v2)<<1]) }
-        std.simd.i16x8.store_slice(uv,mut result,k*8)
-        k += 1
-    }
-}
-
 @inline(always)
 priv fn rgb_chroma_span(mut row: [i16], s: PlanarSource, at: u64, gap: u64, width: u64, mid: i16, first: u64, last: u64) {
-    let center = s.signal.horizontal == 2
-    if !s.samples.is_empty() { chroma_line_wide(mut row,s.samples,at,gap,width,mid,center,first,last) }
-    else { chroma_line_bytes(mut row,s.bytes,at,gap,width,center,first,last) }
+    chroma_line(mut row,s.bytes,s.samples,at,gap,width,mid,s.signal.horizontal == 2,first,last)
 }
 
 @overflow(wrap)
@@ -484,8 +422,8 @@ priv fn rgb_runs(mut pixels: [u8], coeff: RgbWeights, s: PlanarSource, depth: i6
 priv fn rgb_rows_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
     let mid = (1i64<<(depth-1)).to_i16()
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,depth,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,depth,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let bulk8 = w/8
@@ -502,11 +440,11 @@ priv fn rgb_rows_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: 
     let down16 = std.simd.i16x16.splat(2i16-up_s)
     let four16 = std.simd.i16x16.splat(4)
     let above = if begin == 0 { 0u64 } else { begin-1 }
-    chroma_line_wide(mut prev,wide,start+above*c_stride,gap,w/2,mid,center)
-    chroma_line_wide(mut row,wide,start+begin*c_stride,gap,w/2,mid,center)
+    chroma_line(mut prev,[],wide,start+above*c_stride,gap,w/2,mid,center)
+    chroma_line(mut row,[],wide,start+begin*c_stride,gap,w/2,mid,center)
     let row_bytes = w*4
     for j in begin..begin+pixels.len()/(8*w) {
-        if j+1 < h/2 { chroma_line_wide(mut next,wide,start+(j+1)*c_stride,gap,w/2,mid,center) }
+        if j+1 < h/2 { chroma_line(mut next,[],wide,start+(j+1)*c_stride,gap,w/2,mid,center) }
         else { copy_samples(mut next,0,row,0,groups*8) }
         let y_row0 = (2*j+top)*stride+left
         let y_row1 = y_row0+stride
@@ -553,8 +491,8 @@ priv fn rgb_rows_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: 
 @overflow(wrap)
 priv fn rgb_rows_bytes(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     bytes: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,8,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,8,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let bulk8 = w/8
@@ -571,11 +509,11 @@ priv fn rgb_rows_bytes(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal:
     let down16 = std.simd.i16x16.splat(2i16-up_s)
     let four16 = std.simd.i16x16.splat(4)
     let above = if begin == 0 { 0u64 } else { begin-1 }
-    chroma_line_bytes(mut prev,bytes,start+above*c_stride,gap,w/2,center)
-    chroma_line_bytes(mut row,bytes,start+begin*c_stride,gap,w/2,center)
+    chroma_line(mut prev,bytes,[],start+above*c_stride,gap,w/2,128,center)
+    chroma_line(mut row,bytes,[],start+begin*c_stride,gap,w/2,128,center)
     let row_bytes = w*4
     for j in begin..begin+pixels.len()/(8*w) {
-        if j+1 < h/2 { chroma_line_bytes(mut next,bytes,start+(j+1)*c_stride,gap,w/2,center) }
+        if j+1 < h/2 { chroma_line(mut next,bytes,[],start+(j+1)*c_stride,gap,w/2,128,center) }
         else { copy_samples(mut next,0,row,0,groups*8) }
         let y_row0 = (2*j+top)*stride+left
         let y_row1 = y_row0+stride
@@ -623,8 +561,8 @@ priv fn rgb_rows_bytes(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal:
 priv fn rgb_rows_422_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     wide: [i16], depth: i64, stride: u64, u_offset: u64, v_offset: u64, c_stride: u64, w: u64, begin: u64) {
     let mid = (1i64<<(depth-1)).to_i16()
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,depth,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,depth,colors)
     let groups = (w+3)/4
     let bulk8 = w/8
     let line_len = std.num.max(groups*8,bulk8*16)
@@ -636,7 +574,7 @@ priv fn rgb_rows_422_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, sign
     let row_bytes = w*4
     let count = pixels.len()/row_bytes
     for j in begin..begin+count {
-        chroma_line_wide(mut row,wide,u_offset+j*c_stride,area,w/2,mid,center)
+        chroma_line(mut row,[],wide,u_offset+j*c_stride,area,w/2,mid,center)
         let y_row = j*stride
         let d_row = (j-begin)*row_bytes
         if sdr {
@@ -661,7 +599,7 @@ priv fn rgb_rows_422_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, sign
     }
 }
 
-priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: u64, depth: i64, move rgb_buf: Vec<u8>, input: [u8] = [], keep: [u32] = []) -> Frame needs { std.tasks.Tasks } {
+priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: u64, depth: i64, move rgb_buf: Vec<u8>, input: [u8] = [], keep: [u32] = [], scaled: bool = false) -> Frame needs { std.tasks.Tasks } {
     let bytes = if input.is_empty() { s.bytes.view_of() } else { input }
     let signal = s.signal
     let hdr = signal.transfer == 16 || signal.transfer == 18
@@ -674,7 +612,7 @@ priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: 
             ]
             return scalar_frame(mut colors,signal,[],s.samples,planes,depth,1.0,false)
         }
-        prepare_colors(mut colors,signal)
+        prepare_colors(mut colors,signal,depth)
         let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
         let need = w*h*4
         let pixels = if rgb_buf.len() == need { move rgb_buf } else { Vec.filled(need,0u8) }
@@ -687,17 +625,17 @@ priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: 
         })
         return frame
     }
-    if w*h < 524288 || (w|h)&1 != 0 || depth > 12 || w < 4 || hdr {
+    if (!scaled && (w*h < 524288 || hdr)) || (w|h)&1 != 0 || depth > 12 || w < 4 {
         return output420(mut colors,signal,bytes,s.samples,depth,s.stride,s.rows,s.left,s.top,w,h,s.alternating)
     }
-    prepare_colors(mut colors,signal)
+    prepare_colors(mut colors,signal,depth)
     let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
     let need = w*h*4
     let pixels = if rgb_buf.len() == need { move rgb_buf } else { Vec.filled(need,0u8) }
     let frame = Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0,
         primaries: signal.primaries, transfer: signal.transfer, pixels: move pixels }
-    if !keep.is_empty() && colors.channel.is_empty() {
-        let coeff = rgb_weights(m,depth,true)
+    if !keep.is_empty() && colors.channel_r.is_empty() {
+        let coeff = rgb_weights(m,depth,colors)
         std.tasks.par_for_chunks_mut<u8>(mut frame.pixels,64*w,|i, mut pixels| {
             rgb_runs(mut pixels,coeff,s,depth,w,h,i*8,keep)
         })

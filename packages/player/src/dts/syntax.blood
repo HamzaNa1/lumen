@@ -2,6 +2,10 @@ namespace player
 
 priv const DTS_FREQ: [u64;16] = [0,8000,16000,32000,0,0,11025,22050,44100,0,0,12000,24000,48000,0,0]
 priv const DTS_LAYOUT: [u64;10] = [1,2,2,2,2,3,3,4,4,5]
+// ETSI TS 102 114 table 5-7. The remaining rate codes are open or variable.
+priv const DTS_BITRATE: [u64;25] = [32000,56000,64000,96000,112000,128000,192000,224000,
+    256000,320000,384000,448000,512000,576000,640000,768000,960000,1024000,1152000,
+    1280000,1344000,1408000,1411200,1472000,1536000]
 priv const DTS_QBASE: [u64;11] = [0,0,1,4,7,10,13,20,27,34,41]
 priv const DTS_LEVELS: [i64;8] = [0,3,5,7,9,13,17,25]
 priv const DTS_BLOCK: [i64;8] = [0,7,10,12,13,15,17,19]
@@ -41,6 +45,7 @@ priv struct DtsFrame {
     continuous: bool
     perfect: bool
     lossless: bool
+    bitrate: u64
     fixed: bool = false
     wide: bool = false
     front_sum: bool
@@ -56,7 +61,8 @@ priv fn dts_prefix(mut b: Bits) -> DtsFrame fails { Error } {
     let size = bits(mut b,14)?.to_u64()+1
     let mode = bits(mut b,6)?.to_u64()
     let rate = DTS_FREQ[bits(mut b,4)?.to_u64()]
-    let lossless = bits(mut b,5)? == 31
+    let code = bits(mut b,5)?.to_u64()
+    let lossless = code == 31
     if mode >= DTS_LAYOUT.len() || rate == 0 { fail .Unsupported }
     if size < 96 || blocks < 6 || (normal && last != 32) { fail .Malformed }
     b.pos += 1
@@ -75,7 +81,7 @@ priv fn dts_prefix(mut b: Bits) -> DtsFrame fails { Error } {
     let subframes = bits(mut b,4)?.to_u64()+1
     DtsFrame {
         rate, size, mode, lfe, subframes, crc, dynamic, sync, continuous, perfect, lossless, front_sum, back_sum,
-        samples: (blocks-1)*32+last
+        samples: (blocks-1)*32+last, bitrate:if code < DTS_BITRATE.len() { DTS_BITRATE[code] } else { 0 }
     }
 }
 

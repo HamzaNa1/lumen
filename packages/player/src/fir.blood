@@ -50,10 +50,8 @@ priv fn fir_narrow(sum: Sum8) -> simd<i16,8> {
 @inline(always)
 @overflow(wrap)
 priv fn fir_pair(x: simd<i16,8>, y: simd<i16,8>, weights: simd<i16,8>) -> Sum8 {
-    let a = std.simd.i16x8.to_array(x)
-    let b = std.simd.i16x8.to_array(y)
-    let lo = std.simd.i16x8.from_array([a[0],b[0],a[1],b[1],a[2],b[2],a[3],b[3]])
-    let hi = std.simd.i16x8.from_array([a[4],b[4],a[5],b[5],a[6],b[6],a[7],b[7]])
+    let lo = i16x8_unpcklo(x,y)
+    let hi = i16x8_unpckhi(x,y)
     Sum8 { lo: std.simd.i16x8.madd(lo,weights), hi: std.simd.i16x8.madd(hi,weights) }
 }
 
@@ -72,51 +70,27 @@ priv fn fir_shift(s: Sum8, bias: i32, shift: i32) -> Sum8 {
 @inline(always)
 @overflow(wrap)
 priv fn fir_row(data: [i16], at: u64, kernel: Kernel, four: bool) -> Sum8 {
-    let a = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(data,at))
-    if four {
-        let b = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(data,at+3))
-        let v0 = std.simd.i16x8.from_array([a[0],a[1],a[1],a[2],a[2],a[3],a[3],a[4]])
-        let v2 = std.simd.i16x8.from_array([a[2],a[3],a[3],a[4],a[4],a[5],a[5],a[6]])
-        let v4 = std.simd.i16x8.from_array([a[4],a[5],a[5],a[6],a[6],a[7],a[7],b[5]])
-        let v6 = std.simd.i16x8.from_array([a[6],a[7],a[7],b[5],b[5],b[6],b[6],b[7]])
-        return Sum8 {
-            lo: std.simd.i16x8.madd(v0,kernel.ab)+std.simd.i16x8.madd(v2,kernel.cd),
-            hi: std.simd.i16x8.madd(v4,kernel.ab)+std.simd.i16x8.madd(v6,kernel.cd)
-        }
+    // Adjacent pairs already line up for the even outputs. Offset the loads by
+    // one sample for the odd outputs, then interleave just the two final sums.
+    let row = data[at..at+(if four { 11u64 } else { 15u64 })]
+    let even = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,0),kernel.ab)+
+        std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,2),kernel.cd)
+    let odd = std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,1),kernel.ab)+
+        std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,3),kernel.cd)
+    if !four {
+        even += std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,4),kernel.ef)+
+            std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,6),kernel.gh)
+        odd += std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,5),kernel.ef)+
+            std.simd.i16x8.madd(std.simd.i16x8.load_slice(row,7),kernel.gh)
     }
-    let b = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(data,at+7))
-    let v0 = std.simd.i16x8.from_array([a[0],a[1],a[1],a[2],a[2],a[3],a[3],a[4]])
-    let v2 = std.simd.i16x8.from_array([a[2],a[3],a[3],a[4],a[4],a[5],a[5],a[6]])
-    let v4 = std.simd.i16x8.from_array([a[4],a[5],a[5],a[6],a[6],a[7],a[7],b[1]])
-    let v6 = std.simd.i16x8.from_array([a[6],a[7],a[7],b[1],b[1],b[2],b[2],b[3]])
-    let v8 = std.simd.i16x8.from_array([b[1],b[2],b[2],b[3],b[3],b[4],b[4],b[5]])
-    let v10 = std.simd.i16x8.from_array([b[3],b[4],b[4],b[5],b[5],b[6],b[6],b[7]])
-    Sum8 {
-        lo: (std.simd.i16x8.madd(v0,kernel.ab)+std.simd.i16x8.madd(v2,kernel.cd))+
-            (std.simd.i16x8.madd(v4,kernel.ef)+std.simd.i16x8.madd(v6,kernel.gh)),
-        hi: (std.simd.i16x8.madd(v4,kernel.ab)+std.simd.i16x8.madd(v6,kernel.cd))+
-            (std.simd.i16x8.madd(v8,kernel.ef)+std.simd.i16x8.madd(v10,kernel.gh))
-    }
+    Sum8 { lo: i32x4_unpcklo(even,odd), hi: i32x4_unpckhi(even,odd) }
 }
 
 @inline(always)
 @overflow(wrap)
 priv fn fir_row4(data: [i16], at: u64, kernel: Kernel, four: bool) -> simd<i32,4> {
-    if four {
-        let d0 = data[at]; let d1 = data[at+1]; let d2 = data[at+2]; let d3 = data[at+3]
-        let d4 = data[at+4]; let d5 = data[at+5]; let d6 = data[at+6]
-        let v0 = std.simd.i16x8.from_array([d0,d1,d1,d2,d2,d3,d3,d4])
-        let v2 = std.simd.i16x8.from_array([d2,d3,d3,d4,d4,d5,d5,d6])
-        return std.simd.i16x8.madd(v0,kernel.ab)+std.simd.i16x8.madd(v2,kernel.cd)
-    }
-    let a = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(data,at))
-    let b = std.simd.i16x8.to_array(std.simd.i16x8.load_slice(data,at+3))
-    let v0 = std.simd.i16x8.from_array([a[0],a[1],a[1],a[2],a[2],a[3],a[3],a[4]])
-    let v2 = std.simd.i16x8.from_array([a[2],a[3],a[3],a[4],a[4],a[5],a[5],a[6]])
-    let v4 = std.simd.i16x8.from_array([a[4],a[5],a[5],a[6],a[6],a[7],a[7],b[5]])
-    let v6 = std.simd.i16x8.from_array([a[6],a[7],a[7],b[5],b[5],b[6],b[6],b[7]])
-    (std.simd.i16x8.madd(v0,kernel.ab)+std.simd.i16x8.madd(v2,kernel.cd))+
-        (std.simd.i16x8.madd(v4,kernel.ef)+std.simd.i16x8.madd(v6,kernel.gh))
+    let row = data[at..at+(if four { 7u64 } else { 11u64 })]
+    fir_column4_direct(row,0,1,kernel,four)
 }
 
 @inline(always)

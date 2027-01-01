@@ -40,15 +40,8 @@ priv fn n9_ahead_header(mut next: Vp9, packet: [u8]) -> (N9Header,N9Probs) fails
 priv fn n9_follow(mut next: Vp9, h: N9Header, p: N9Probs, packet: [u8]) -> (N9Header,N9Probs) fails { Error } {
     if !h.parallel || h.tile_y != 0 || h.tile_x < 1 || h.tile_x > 3 { fail .Video }
     n9_save(mut next,h,p)
-    next.format = h.format
-    next.delta = h.delta
-    next.features = h.features
-    next.visible = h.visible
-    let used = [false;10]
-    for i in 0u64..8 { if (h.refresh>>i)&1 == 0 { used[next.slots[i]] = true } }
-    let index = 0u64
-    while used[index] { index += 1 }
-    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { next.slots[i] = index } }
+    let (_,index,slots) = n9_refresh(mut next,h)
+    next.slots = slots
     if index == next.pictures.len() { next.pictures.push(N9Picture { format: h.format }) }
     else { next.pictures[index].format = h.format }
     let (b,seed) = n9_ahead_header(mut next,packet)?

@@ -64,7 +64,7 @@ priv fn store_item(conn: db.Connection, src: db.Row, name: MediaName, duration: 
     entry
 }
 
-priv fn store_stream(conn: db.Connection, id: str, source: str, stream: Stream) needs { db.Native } fails { wire.Error } {
+priv fn store_stream(conn: db.Connection, id: str, source: str, stream: player.StreamInfo) needs { db.Native } fails { wire.Error } {
     conn.run("""
         INSERT INTO streams(id,source_id,kind,codec,language,title,ordinal,is_default,bitrate,sample_rate_hz,channels,width,height,
             commentary,forced,hearing_impaired)
@@ -74,19 +74,19 @@ priv fn store_stream(conn: db.Connection, id: str, source: str, stream: Stream) 
             ordinal=excluded.ordinal,is_default=excluded.is_default,bitrate=excluded.bitrate,sample_rate_hz=excluded.sample_rate_hz,
             channels=excluded.channels,width=excluded.width,height=excluded.height,commentary=excluded.commentary,
             forced=excluded.forced,hearing_impaired=excluded.hearing_impaired
-    """,[id.clone(),source.clone(),stream.kind.clone(),stream.codec.clone(),stream.language.clone(),stream.title.clone(),
-        "${stream.ordinal}",wire.bit(stream.selected),stream.bitrate.clone(),stream.rate.clone(),stream.channels.clone(),
-        stream.width.clone(),stream.height.clone(),stream.commentary.clone(),stream.forced.clone(),stream.hearing.clone()])?
+    """,[id.clone(),source.clone(),match stream.kind { .Video => "video",.Audio => "audio",.Subtitle => "subtitle" },stream.codec.clone(),stream.language.clone(),stream.title.clone(),
+        "${stream.ordinal.to_i64()}",wire.bit(stream.selected),media_number(stream.bitrate),media_number(stream.rate),media_number(stream.channels),
+        media_number(stream.width),media_number(stream.height),wire.bit(stream.commentary),wire.bit(stream.forced),wire.bit(stream.hearing)])?
 }
 
-priv fn store_streams(conn: db.Connection, source: str, primary: str, media: MediaDetails) -> str needs { db.Native } fails { wire.Error } {
+priv fn store_streams(conn: db.Connection, source: str, primary: str, media: player.Probe) -> str needs { db.Native } fails { wire.Error } {
     let previous = conn.rows("SELECT id,ordinal FROM streams WHERE source_id=?",[source.clone()])?
     let selected = -1i64
     for stream in media.streams {
-        if stream.kind == "subtitle" { continue }
-        if selected == -1 { selected = stream.ordinal }
+        if stream.kind == .Subtitle { continue }
+        if selected == -1 { selected = stream.ordinal.to_i64() }
         for row in previous {
-            if row.get("id") == primary && row.has("ordinal") && row.int("ordinal") == stream.ordinal { selected = stream.ordinal }
+            if row.get("id") == primary && row.has("ordinal") && row.int("ordinal") == stream.ordinal.to_i64() { selected = stream.ordinal.to_i64() }
         }
     }
     if selected == -1 { fail wire.internal("No playable stream") }
@@ -95,10 +95,10 @@ priv fn store_streams(conn: db.Connection, source: str, primary: str, media: Med
     let first = ""
     for stream in media.streams {
         let id = ""
-        if stream.ordinal == selected { id = primary.clone() }
+        if stream.ordinal.to_i64() == selected { id = primary.clone() }
         if id.is_empty() {
             for row in previous {
-                if row.has("ordinal") && row.int("ordinal") == stream.ordinal && row.get("id") != primary {
+                if row.has("ordinal") && row.int("ordinal") == stream.ordinal.to_i64() && row.get("id") != primary {
                     id = row.get("id")
                     break
                 }
@@ -106,7 +106,7 @@ priv fn store_streams(conn: db.Connection, source: str, primary: str, media: Med
         }
         if id.is_empty() { id = db.uuid()? }
         store_stream(conn,id,source,stream)?
-        if stream.ordinal == selected { first = id }
+        if stream.ordinal.to_i64() == selected { first = id }
     }
     conn.run("DELETE FROM streams WHERE source_id=? AND ordinal IS NULL",[source.clone()])?
     conn.run("DELETE FROM chapters WHERE stream_id=?", [first.clone()])?
@@ -118,7 +118,7 @@ priv fn store_streams(conn: db.Connection, source: str, primary: str, media: Med
     first
 }
 
-priv fn store_track(conn: db.Connection, src: db.Row, media: MediaDetails, now: i64) -> str needs { db.Native } fails { wire.Error } {
+priv fn store_track(conn: db.Connection, src: db.Row, media: player.Probe, now: i64) -> str needs { db.Native } fails { wire.Error } {
     let source = src.get("id")
     let lib = src.get("library_id")
     let relative = src.get("relative_path")
@@ -172,7 +172,7 @@ priv fn verify_file(src: db.Row) -> std.sys.Stat needs { std.sys.Fs } fails { wi
     info
 }
 
-priv fn ingest(conn: db.Connection, cfg: Config, job: db.Row) needs { net.Http, db.Native, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { wire.Error } {
+priv fn ingest(conn: db.Connection, cfg: Config, job: db.Row) needs { std.sys.Net,std.sys.Poll,net.Http, db.Native, std.sys.Fs, std.sys.Clock } fails { wire.Error } {
     let id = job.get("source_id")
     let src = conn.one("""
         SELECT m.*,r.path AS root_path,coalesce(p.kind,'movies') AS library_kind
@@ -181,8 +181,7 @@ priv fn ingest(conn: db.Connection, cfg: Config, job: db.Row) needs { net.Http, 
     """,[id.clone()])?
     let info = verify_file(src)?
     let path = src.get("absolute_path")
-    let timeout = if cfg.probe_timeout < cfg.scan_lease { cfg.probe_timeout } else { cfg.scan_lease*9/10 }
-    let details = ffprobe(cfg.ffprobe,path,timeout,cfg.probe_limit.to_u64(),cfg.shutdown)?
+    let details = scan_probe(cfg,path)?
     let name = media_name(src.get("library_kind"),src.get("relative_path"))
     let files = side_files(src,name)?
     let fingerprint = db.digest("$path:${info.len}:${info.modified.ns/1000000}")?

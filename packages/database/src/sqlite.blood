@@ -1,6 +1,6 @@
 namespace db
 
-pub extern service Native {
+pub shareable extern service Native {
     priv fn new_key(ctx: u64, query: u64, kind: std.ffi.CStr, ...curve: u64) -> u64 = "EVP_PKEY_Q_keygen"
     priv fn free_key(key: u64) = "EVP_PKEY_free"
     priv fn x509() -> u64 = "X509_new"

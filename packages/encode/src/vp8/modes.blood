@@ -1,0 +1,82 @@
+namespace encode
+
+priv fn vp_block_code(mut b: VpBits, value: u8, p: [u8]) {
+    for k in 0u64..3 {
+        vp_bit(mut b,p[k],value != k.to_u8())
+        if value == k.to_u8() { return }
+    }
+    let diagonal = value == 3 || value == 5 || value == 6
+    vp_bit(mut b,p[3],!diagonal)
+    if diagonal {
+        vp_bit(mut b,p[4],value != 3)
+        if value != 3 { vp_bit(mut b,p[5],value == 6) }
+    } else {
+        vp_bit(mut b,p[6],value != 4)
+        if value == 4 { return }
+        vp_bit(mut b,p[7],value != 7)
+        if value != 7 { vp_bit(mut b,p[8],value == 9) }
+    }
+}
+
+priv fn vp_intra_code(mut b: VpBits, m: player.VpMode, top: player.VpMode, left: player.VpMode, key: bool) {
+    let prob: [u8;4] = if key { [145,156,163,128] } else { [112,86,140,37] }
+    let short = m.mode == (if key { 4u64 } else { 0u64 })
+    vp_bit(mut b,prob[0],!short)
+    if !short {
+        let v = m.mode-set(!key)
+        vp_bit(mut b,prob[1],v >= 2)
+        vp_bit(mut b,prob[2+v/2],v&1 != 0)
+    }
+    if m.mode == 4 {
+        for i in 0u64..16 {
+            if key {
+                let t = if i < 4 { top.blocks[12+i] } else { m.blocks[i-4] }
+                let l = if i%4 == 0 { left.blocks[i+3] } else { m.blocks[i-1] }
+                vp_block_code(mut b,m.blocks[i],player.VP8_KEY_MODE[(t.to_u64()*10+l.to_u64())*9..])
+            } else {
+                vp_block_code(mut b,m.blocks[i],[120u8,90,79,133,87,85,80,111,151])
+            }
+        }
+    }
+    let uv: [u8;3] = if key { [142,114,183] } else { [162,101,204] }
+    for k in 0u64..std.num.min(3u64,m.chroma+1) { vp_bit(mut b,uv[k],m.chroma > k) }
+}
+
+priv fn vp_component_code(mut b: VpBits, p: [u8], mut counts: [VpBin], value: i32) {
+    let v = value.to_i64().unsigned_abs()/2
+    vp_observe(mut b,p[0],mut counts[0],v >= 8)
+    if v < 8 {
+        let a = v>>2
+        let mid = (v>>1)&1
+        vp_observe(mut b,p[2],mut counts[2],a != 0)
+        vp_observe(mut b,p[3+3*a],mut counts[3+3*a],mid != 0)
+        vp_observe(mut b,p[4+3*a+mid],mut counts[4+3*a+mid],v&1 != 0)
+    } else {
+        for k in 0u64..3 { vp_observe(mut b,p[9+k],mut counts[9+k],(v>>k)&1 != 0) }
+        for k in 0u64..6 { vp_observe(mut b,p[18-k],mut counts[18-k],(v>>(9-k))&1 != 0) }
+        if v >= 16 { vp_observe(mut b,p[12],mut counts[12],v&8 != 0) }
+    }
+    if v != 0 { vp_observe(mut b,p[1],mut counts[1],value < 0) }
+}
+
+priv fn vp_mode_code(mut b: VpBits, model: VpModel, mut stats: VpStats, key: bool, pos: player.VpPos, mut m: player.VpMode,
+    top: player.VpMode, left: player.VpMode, corner: player.VpMode, skip: bool) {
+    vp_observe(mut b,model.skip,mut stats.skip,skip)
+    if !key { vp_observe(mut b,model.intra,mut stats.intra,m.reference != 0) }
+    if m.reference == 0 {
+        vp_intra_code(mut b,m,top,left,key)
+        return
+    }
+    vp_observe(mut b,model.last,mut stats.last,m.reference != 1)
+    if m.reference == 2 { vp_bit(mut b,245,false) }
+    let ctx = player.vp_context(pos,top,left,corner,m.reference)
+    m.mode = 3
+    for i in 0u64..3 {
+        if m.mv[0] == ctx.candidates[i] { m.mode = i; break }
+    }
+    for i in 0u64..m.mode+1 { vp_bit(mut b,ctx.prob[i],i < m.mode) }
+    if m.mode == 3 {
+        vp_component_code(mut b,model.mv,mut stats.mv,m.mv[0].y-ctx.best.y)
+        vp_component_code(mut b,model.mv[19..],mut stats.mv[19..],m.mv[0].x-ctx.best.x)
+    }
+}

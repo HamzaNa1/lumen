@@ -2,6 +2,7 @@ namespace build
 
 priv fn desktop_binary(dev: bool) needs { Hash, std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } fails { wire.Error } {
     if !http_ready() { http_library()? }
+    va_headers("apps/desktop/main/out")?
     compile("desktop.main", "out/lumen-desktop", dev)?
     std.sys.Stdio.eprintln("Built native Blood UI desktop client out/lumen-desktop")
 }

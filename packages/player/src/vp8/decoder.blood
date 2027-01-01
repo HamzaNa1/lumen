@@ -334,7 +334,7 @@ priv fn vp_reconstruct(d: Vp8, mut pixels: [u8], h: VpHeader, work: VpWork, w: u
     channels.drain_with(|move ch| { std.sync.Channel.close(ch); std.sync.Channel.release(move ch) })
 }
 
-priv fn vp_picture(mut d: Vp8, data: [u8], move plan: VideoPlan = .None) -> bool needs { std.tasks.Tasks } fails { Error } {
+priv fn vp_frame_tag(mut d: Vp8, data: [u8]) -> (u64,u64,u64) fails { Error } {
     if data.len() < 3 { fail .Truncated }
     let tag = std.bytes.load_u16_le(data,0).to_u64()+(data[2].to_u64()<<16)
     let key = tag&1 == 0
@@ -351,6 +351,18 @@ priv fn vp_picture(mut d: Vp8, data: [u8], move plan: VideoPlan = .None) -> bool
         d.config = VpConfig { seg: Vec.filled(((d.width+15)/16)*((d.height+15)/16),0u8) }
         d.entropy = VpProbs {}
     } else if d.pictures.len() != 4 { fail .Video }
+    (tag,start,end)
+}
+
+priv fn vp_refresh(mut d: Vp8, h: VpHeader, slot: u64) {
+    d.slot[0] = slot
+    if h.copy[3] != 0 { d.slot[3] = d.slot[h.copy[3]] }
+    if h.copy[2] != 0 { d.slot[2] = if h.copy[2] == 1 { d.slot[1] } else { d.slot[3] } }
+    for i in 1u64..4 { if h.refresh[i] { d.slot[i] = slot } }
+}
+
+priv fn vp_picture(mut d: Vp8, data: [u8], move plan: VideoPlan = .None) -> bool needs { std.tasks.Tasks } fails { Error } {
+    let (tag,start,end) = vp_frame_tag(mut d,data)?
     let w = (d.width+15)/16
     let rows = (d.height+15)/16
     let r = vp_reader(data[start..end])?
@@ -418,10 +430,7 @@ priv fn vp_picture(mut d: Vp8, data: [u8], move plan: VideoPlan = .None) -> bool
         vp_filter(mut pixels,h,filters,w,rows)
     }
     d.pictures[slot] = move pixels
-    d.slot[0] = slot
-    if h.copy[3] != 0 { d.slot[3] = d.slot[h.copy[3]] }
-    if h.copy[2] != 0 { d.slot[2] = if h.copy[2] == 1 { d.slot[1] } else { d.slot[3] } }
-    for i in 1u64..4 { if h.refresh[i] { d.slot[i] = slot } }
+    vp_refresh(mut d,h,slot)
     h.visible
 }
 

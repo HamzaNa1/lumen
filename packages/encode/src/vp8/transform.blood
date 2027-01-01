@@ -1,0 +1,430 @@
+namespace encode
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_madd_pair_both(d: simd<i16,8>, c: simd<i16,8>, bias: i32, shift: i32) -> (simd<i16,8>,simd<i16,8>) {
+    let lo_in = player.i16x8_unpcklo(d,c)
+    let hi_in = player.i16x8_unpckhi(d,c)
+    let wt = std.simd.i16x8.from_array([5352i16,2217,5352,2217,5352,2217,5352,2217])
+    let wu = std.simd.i16x8.from_array([2217i16,-5352,2217,-5352,2217,-5352,2217,-5352])
+    let b = std.simd.i32x4.splat(bias)
+    let s = std.simd.i32x4.splat(shift)
+    let tlo = std.simd.i32x4.to_array((std.simd.i16x8.madd(lo_in,wt)+b)>>s)
+    let thi = std.simd.i32x4.to_array((std.simd.i16x8.madd(hi_in,wt)+b)>>s)
+    let ulo = std.simd.i32x4.to_array((std.simd.i16x8.madd(lo_in,wu)+b)>>s)
+    let uhi = std.simd.i32x4.to_array((std.simd.i16x8.madd(hi_in,wu)+b)>>s)
+    let t = std.simd.i16x8.from_array([
+        tlo[0].to_i16(),tlo[1].to_i16(),tlo[2].to_i16(),tlo[3].to_i16(),
+        thi[0].to_i16(),thi[1].to_i16(),thi[2].to_i16(),thi[3].to_i16()])
+    let u = std.simd.i16x8.from_array([
+        ulo[0].to_i16(),ulo[1].to_i16(),ulo[2].to_i16(),ulo[3].to_i16(),
+        uhi[0].to_i16(),uhi[1].to_i16(),uhi[2].to_i16(),uhi[3].to_i16()])
+    (t,u)
+}
+
+// Two adjacent 4x4 VP8 DCTs in i16x8 using pmaddwd (avoids emulated SSE2 i32x4 multiply).
+@inline(always)
+@overflow(wrap)
+priv fn vp_forward_pair(x: [simd<i16,8>;4], horizontal: bool) -> [simd<i16,8>;4] {
+    let a = x[0]+x[3]
+    let b = x[1]+x[2]
+    let c = x[1]-x[2]
+    let d = x[0]-x[3]
+    if horizontal {
+        let three = std.simd.i16x8.splat(3)
+        let (t,u) = vp_madd_pair_both(d,c,256,9)
+        [(a+b)<<three,t,(a-b)<<three,u]
+    } else {
+        let four = std.simd.i16x8.splat(4)
+        let eight = std.simd.i16x8.splat(8)
+        let (t,u) = vp_madd_pair_both(d,c,32768,16)
+        [(a+b+eight)>>four,t,(a-b+eight)>>four,u]
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_pair_dct(input: [i16], at: u64, pitch: u64, prediction: [i16], offset: u64, stride: u64) -> [simd<i16,8>;4] {
+    let rows = [std.simd.i16x8.splat(0);4]
+    if stride == 4 {
+        for j in 0u64..4 {
+            let a = at+j*pitch
+            let p = offset+j*4
+            rows[j] = std.simd.i16x8.from_array([
+                input[a]-prediction[p],input[a+1]-prediction[p+1],
+                input[a+2]-prediction[p+2],input[a+3]-prediction[p+3],0,0,0,0])
+        }
+    } else {
+        for j in 0u64..4 {
+            rows[j] = std.simd.i16x8.load_slice(input,at+j*pitch)-std.simd.i16x8.load_slice(prediction,offset+j*stride)
+        }
+    }
+    vp_forward_pair(pair_transpose(vp_forward_pair(pair_transpose(rows),true)),false)
+}
+
+@derive(Copy)
+priv struct VpQuantizer {
+    dc: i32
+    ac: i32
+    zero_dc: i32
+    zero_ac: i32
+    reciprocal: i32
+    dc_recip: i32
+}
+
+priv struct VpSteps {
+    q: u64
+    luma: VpQuantizer
+    uv: VpQuantizer
+    y2: VpQuantizer
+}
+
+priv fn vp_quantizer(dc: i32, ac: i32, extra: i32) -> VpQuantizer {
+    // At the last quantizer increase the dead zone without changing the decoder's step.
+    VpQuantizer { dc,ac,zero_dc:dc-dc/2+dc*extra/32,zero_ac:ac-ac*3/8+ac*extra/32,reciprocal:65536/ac,dc_recip:65536/dc }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_quant_dc_level(dc: i32, step: VpQuantizer) -> i32 {
+    let size = if dc < 0 { -dc } else { dc }
+    if size < step.zero_dc { return 0 }
+    let n = size+(step.dc>>1)
+    let q = (n*step.dc_recip)>>16
+    if n-q*step.dc >= step.dc { q += 1 }
+    let level = if q > 2047 { 2047i32 } else { q }
+    if dc < 0 { -level } else { level }
+}
+
+priv fn vp_steps(q: u64) -> VpSteps {
+    let index = std.num.min(127u64,q)
+    let extra = (q-index).to_i32()
+    let dc = player.VP8_DC[index].to_i32()
+    let ac = player.VP8_AC[index].to_i32()
+    VpSteps { q,
+        luma:vp_quantizer(dc,ac,extra),
+        uv:vp_quantizer(std.num.min(132i32,dc),ac,extra),
+        y2:vp_quantizer(2*dc,std.num.max(8i32,ac*155/100),extra) }
+}
+
+@inline
+@overflow(wrap)
+priv fn vp_quantize_pair(rows: [simd<i16,8>;4], mut coeffs: [[i32;16]], mut dc_out: [i32],
+    mut tokens: VpTokens, block: u64, step: VpQuantizer, separate: bool, two_blocks: bool) {
+    let zero = std.simd.i16x8.splat(0)
+    let r0 = std.simd.i16x8.to_array(rows[0])
+    let dc0 = r0[0].to_i32()
+    let dc1 = r0[4].to_i32()
+    dc_out[0] = dc0
+    if two_blocks { dc_out[1] = dc1 }
+    let mask_dc = std.simd.i16x8.from_array([0i16,-1,-1,-1,0,-1,-1,-1])
+    let ac0 = rows[0]&mask_dc
+    let peak = player.i16x8_max(player.i16x8_max(ac0,zero-ac0),
+        player.i16x8_max(player.i16x8_max(rows[1],zero-rows[1]),
+        player.i16x8_max(player.i16x8_max(rows[2],zero-rows[2]),player.i16x8_max(rows[3],zero-rows[3]))))
+    let thr = std.simd.i16x8.splat((step.zero_ac-1).to_i16())
+    let has_ac = std.simd.boolx8.bitmask(peak > thr) != 0
+    let nblocks = if two_blocks { 2u64 } else { 1u64 }
+    if !has_ac {
+        for b in 0u64..nblocks {
+            let dc = if b == 0 { dc0 } else { dc1 }
+            let level = if !separate { vp_quant_dc_level(dc,step) } else { 0i32 }
+            let last = set(level != 0).to_u8()
+            let blk = block+b
+            tokens.values[blk][0] = level.to_i16()
+            coeffs[b][0] = level*step.dc
+            tokens.end[blk] = last
+            if last != 0 { tokens.mask |= 1u32<<blk.to_u32() }
+        }
+        return
+    }
+    let q_rows = [zero;4]
+    let f = step.reciprocal.to_i16()
+    let bias = std.simd.i16x8.splat((step.ac*3/8).to_i16())
+    let scale16 = std.simd.i16x8.splat(step.ac.to_i16())
+    let scale_minus1 = std.simd.i16x8.splat((step.ac-1).to_i16())
+    let fvec_lo = std.simd.i16x8.from_array([f,0,f,0,f,0,f,0])
+    let fvec_hi = std.simd.i16x8.from_array([0,f,0,f,0,f,0,f])
+    let sh16 = std.simd.i32x4.splat(16)
+    let sign_bit = std.simd.i16x8.splat(15)
+    let src_rows = [ac0,rows[1],rows[2],rows[3]]
+    for i in 0u64..4 {
+        let v = src_rows[i]
+        let sign = v>>sign_bit
+        let abs = player.i16x8_max(v,zero-v)
+        let num = abs+bias
+        let lo = std.simd.i16x8.madd(num,fvec_lo)>>sh16
+        let hi = std.simd.i16x8.madd(num,fvec_hi)>>sh16
+        let low = player.i32x4_to_i16x8(lo|(hi<<sh16))
+        let adjust = (scale_minus1-(num-low*scale16))>>sign_bit
+        let mag = (low-adjust)&((thr-abs)>>sign_bit)
+        q_rows[i] = (mag^sign)-sign
+    }
+    let qa0 = std.simd.i16x8.to_array(q_rows[0])
+    let qa1 = std.simd.i16x8.to_array(q_rows[1])
+    let qa2 = std.simd.i16x8.to_array(q_rows[2])
+    let qa3 = std.simd.i16x8.to_array(q_rows[3])
+    for b in 0u64..nblocks {
+        let dc = if b == 0 { dc0 } else { dc1 }
+        let level = if !separate { vp_quant_dc_level(dc,step) } else { 0i32 }
+        let last = set(level != 0).to_u8()
+        let blk = block+b
+        let k = b*4
+        let lv = [level.to_i16(),qa0[k+1],qa1[k],qa2[k],qa1[k+1],qa0[k+2],qa0[k+3],qa1[k+2],
+            qa2[k+1],qa3[k],qa3[k+1],qa2[k+2],qa1[k+3],qa2[k+3],qa3[k+2],qa3[k+3]]
+        let mask = coefficient_mask(lv)&0xfffe
+        if mask != 0 {
+            last = (32-mask.leading_zeros()).to_u8()
+            tokens.values[blk] = lv
+            let bits = mask
+            while bits != 0 {
+                let i = bits.trailing_zeros().to_u64()
+                bits &= bits-1
+                coeffs[b][player.SCAN4[i].to_u64()] = lv[i].to_i32()*step.ac
+            }
+        } else {
+            tokens.values[blk][0] = level.to_i16()
+        }
+        coeffs[b][0] = level*step.dc
+        tokens.end[blk] = last
+        if last != 0 { tokens.mask |= 1u32<<blk.to_u32() }
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn vp_quantize(mut coeff: [i32;16], mut tokens: VpTokens, block: u64, step: VpQuantizer, separate: bool) {
+    let dc = coeff[0]
+    let level = 0i32
+    let size = if dc < 0 { -dc } else { dc }
+    if !separate && size >= step.zero_dc {
+        level = std.num.min(2047i32,(size+step.dc/2)/step.dc)
+        if dc < 0 { level = -level }
+    }
+    let last = set(level != 0).to_u8()
+    tokens.values[block][0] = level.to_i16()
+    coeff[0] = 0
+    let rows = rows4(coeff)
+    let zero = std.simd.i32x4.splat(0)
+    let threshold = std.simd.i32x4.splat(step.zero_ac-1)
+    let peak = zero
+    for v in rows { peak = std.simd.i32x4.max(peak,std.simd.i32x4.max(v,zero-v)) }
+    if !std.simd.boolx4.any(peak > threshold) { coeff = [0i32;16] }
+    else {
+        let factor = std.simd.i32x4.splat(step.reciprocal)
+        let bias = std.simd.i32x4.splat(step.ac*3/8)
+        let scale = std.simd.i32x4.splat(step.ac)
+        let sign_bit = std.simd.i32x4.splat(31)
+        let one = std.simd.i32x4.splat(1)
+        for i in 0u64..4 {
+            let v = rows[i]
+            let sign = v>>sign_bit
+            let abs = std.simd.i32x4.max(v,zero-v)
+            let numerator = abs+bias
+            let low = (numerator*factor)>>std.simd.i32x4.splat(16)
+            let adjust = (scale-one-(numerator-low*scale))>>sign_bit
+            let mag = (low-adjust)&((threshold-abs)>>sign_bit)
+            let value = (mag^sign)-sign
+            rows[i] = value
+            std.simd.i32x4.store_slice(value*scale,mut coeff,i*4)
+        }
+        let levels = square4(rows)
+        for i in 1u64..16 {
+            let value = levels[player.SCAN4[i].to_u64()]
+            if value != 0 { last = (i+1).to_u8() }
+            tokens.values[block][i] = value.to_i16()
+        }
+    }
+    coeff[0] = level*step.dc
+    tokens.end[block] = last
+    if last != 0 { tokens.mask |= 1u32<<block.to_u32() }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn vp_store_pair(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
+    c0: [i32], c1: [i32], l0: u8, l1: u8) {
+    let zero = std.simd.i16x8.splat(0)
+    let hi = std.simd.i16x8.splat(255)
+    if l0 <= 1 && l1 <= 1 {
+        let d0 = ((c0[0]+4)>>3).to_i16()
+        let d1 = ((c1[0]+4)>>3).to_i16()
+        let rv = std.simd.i16x8.from_array([d0,d0,d0,d0,d1,d1,d1,d1])
+        for y in 0u64..4 {
+            let pv = std.simd.i16x8.load_slice(pred,offset+y*pitch)
+            let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rv)))
+            let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+                c[0].to_u8(),c[1].to_u8(),c[2].to_u8(),c[3].to_u8(),
+                c[4].to_u8(),c[5].to_u8(),c[6].to_u8(),c[7].to_u8(),
+                0,0,0,0,0,0,0,0]))
+            std.bytes.store_u64_le_slice(mut recon,at+y*stride,std.bytes.load_u64_le(p,0))
+        }
+        return
+    }
+    let r0 = [0i16;16]
+    let r1 = [0i16;16]
+    if l0 > 1 { player.vp_idct4_into(c0,mut r0,0) } else { r0 = [((c0[0]+4)>>3).to_i16();16] }
+    if l1 > 1 { player.vp_idct4_into(c1,mut r1,0) } else { r1 = [((c1[0]+4)>>3).to_i16();16] }
+    let a01 = std.simd.i16x8.load_slice(r0,0)
+    let b01 = std.simd.i16x8.load_slice(r1,0)
+    let a23 = std.simd.i16x8.load_slice(r0,8)
+    let b23 = std.simd.i16x8.load_slice(r1,8)
+    let rows = [
+        player.combine_lo64_i16(a01,b01),
+        player.combine_hi64_i16(a01,b01),
+        player.combine_lo64_i16(a23,b23),
+        player.combine_hi64_i16(a23,b23)]
+    for y in 0u64..4 {
+        let pv = std.simd.i16x8.load_slice(pred,offset+y*pitch)
+        let c = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pv+rows[y])))
+        let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+            c[0].to_u8(),c[1].to_u8(),c[2].to_u8(),c[3].to_u8(),
+            c[4].to_u8(),c[5].to_u8(),c[6].to_u8(),c[7].to_u8(),
+            0,0,0,0,0,0,0,0]))
+        std.bytes.store_u64_le_slice(mut recon,at+y*stride,std.bytes.load_u64_le(p,0))
+    }
+}
+
+@overflow(wrap)
+priv fn vp_store_block(mut recon: [u8], at: u64, stride: u64, pred: [i16], offset: u64, pitch: u64,
+    coeff: [i32], last: u8) {
+    let residual = [0i16;16]
+    if last > 1 { player.vp_idct4_into(coeff,mut residual,0) }
+    else { residual = [((coeff[0]+4)>>3).to_i16();16] }
+    let zero = std.simd.i16x8.splat(0)
+    let hi = std.simd.i16x8.splat(255)
+    for pair in 0u64..2 {
+        let y0 = pair*2
+        let y1 = y0+1
+        let p0 = offset+y0*pitch
+        let p1 = offset+y1*pitch
+        let pvec = std.simd.i16x8.from_array([
+            pred[p0],pred[p0+1],pred[p0+2],pred[p0+3],
+            pred[p1],pred[p1+1],pred[p1+2],pred[p1+3]])
+        let rvec = std.simd.i16x8.load_slice(residual,y0*4)
+        let clamped = std.simd.i16x8.to_array(std.simd.i16x8.min(hi,std.simd.i16x8.max(zero,pvec+rvec)))
+        let p = std.simd.u8x16.to_array(std.simd.u8x16.from_array([
+            clamped[0].to_u8(),clamped[1].to_u8(),clamped[2].to_u8(),clamped[3].to_u8(),
+            clamped[4].to_u8(),clamped[5].to_u8(),clamped[6].to_u8(),clamped[7].to_u8(),
+            0,0,0,0,0,0,0,0]))
+        std.bytes.store_u32_le_slice(mut recon,at+y0*stride,std.bytes.load_u32_le(p,0))
+        std.bytes.store_u32_le_slice(mut recon,at+y1*stride,std.bytes.load_u32_le(p,4))
+    }
+}
+
+// The DCT amplifies the largest error by at most eight. Each luma DC is the rounded
+// half sum of 16 errors and the second transform halves their signed sums again.
+@overflow(wrap)
+priv fn vp_plane_clear(original: [i16], pred: [i16], luma: bool, steps: VpSteps) -> bool {
+    let limit = if luma { steps.luma.zero_ac } else { std.num.min(steps.uv.zero_dc,steps.uv.zero_ac) }
+    let bound = std.simd.i16x16.splat(((limit-1)/8).to_i16())
+    let zero = std.simd.i16x16.splat(0)
+    let sum = zero
+    for row in 0u64..original.len()/16 {
+        let diff = std.simd.i16x16.load_slice(original,row*16)-std.simd.i16x16.load_slice(pred,row*16)
+        let mag = i16x16_max(diff,zero-diff)
+        if std.simd.boolx16.bitmask(mag > bound) != 0 { return false }
+        if luma { sum += mag }
+    }
+    if !luma { return true }
+    let total = std.simd.i16x16.reduce_add(sum).to_i32()&65535
+    total == 0 || (total+18)/4 < std.num.min(steps.y2.zero_dc,steps.y2.zero_ac)
+}
+
+@overflow(wrap)
+priv fn vp_code_plane(original: [i16], pred: [i16], mut recon: [u8], pos: player.VpPos, plane: u64,
+    steps: VpSteps, mut tokens: VpTokens, inter: bool = false) {
+    let y = plane == 0
+    if !y {
+        let stride = pos.w*8
+        let base = 12+4*plane
+        let start = (pos.y*stride+pos.x)*8+(plane+3)*stride*8*pos.h
+        if inter && vp_plane_clear(original[base*16..base*16+64],pred[base*16..base*16+64],false,steps) { return }
+        let coeff = [[0i32;16];4]
+        let dc = [0i32;4]
+        for pair in 0u64..2 {
+            let i = pair*2
+            let at = base*16+(i>>1)*32+(i&1)*4
+            let rows = vp_pair_dct(original,at,8,pred,at,8)
+            vp_quantize_pair(rows,mut coeff[i..],mut dc[i..],mut tokens,base+i,steps.uv,false,true)
+        }
+        for pair in 0u64..2 {
+            let i = pair*2
+            let l0 = tokens.end[base+i]
+            let l1 = tokens.end[base+i+1]
+            let a0 = !inter || l0 != 0 || coeff[i][0] != 0
+            let a1 = !inter || l1 != 0 || coeff[i+1][0] != 0
+            if !a0 && !a1 { continue }
+            let row = (i>>1)*4
+            let offset = base*16+row*8
+            if a0 && a1 {
+                vp_store_pair(mut recon,start+row*stride,stride,pred,offset,8,coeff[i][..],coeff[i+1][..],l0,l1)
+            } else if a0 {
+                vp_store_block(mut recon,start+row*stride,stride,pred,offset,8,coeff[i][..],l0)
+            } else {
+                vp_store_block(mut recon,start+row*stride+4,stride,pred,offset+4,8,coeff[i+1][..],l1)
+            }
+        }
+        return
+    }
+    let stride = pos.w*16
+    let start = (pos.y*stride+pos.x)*16
+    if inter && vp_plane_clear(original[..256],pred[..256],true,steps) { return }
+    let coeff = [[0i32;16];16]
+    let dc = [0i32;16]
+    for pair in 0u64..8 {
+        let i = pair*2
+        let at = (i>>2)*64+(i&3)*4
+        let rows = vp_pair_dct(original,at,16,pred,at,16)
+        vp_quantize_pair(rows,mut coeff[i..],mut dc[i..],mut tokens,i,steps.luma,true,true)
+    }
+    dc = square4(hadamard(transpose4(hadamard(transpose4(rows4(dc))))))
+    for i in 0u64..16 { dc[i] = (dc[i]+1)>>1 }
+    vp_quantize(mut dc,mut tokens,24,steps.y2,false)
+    if tokens.end[24] != 0 { player.vp_walsh(mut dc) }
+    for pair in 0u64..8 {
+        let i = pair*2
+        coeff[i][0] = dc[i]; coeff[i+1][0] = dc[i+1]
+        let l0 = tokens.end[i]
+        let l1 = tokens.end[i+1]
+        let a0 = !inter || l0 != 0 || coeff[i][0] != 0
+        let a1 = !inter || l1 != 0 || coeff[i+1][0] != 0
+        if !a0 && !a1 { continue }
+        let x = (i&3)*4
+        let row = (i>>2)*4
+        let offset = row*16+x
+        if a0 && a1 {
+            vp_store_pair(mut recon,start+row*stride+x,stride,pred,offset,16,coeff[i][..],coeff[i+1][..],l0,l1)
+        } else if a0 {
+            vp_store_block(mut recon,start+row*stride+x,stride,pred,offset,16,coeff[i][..],l0)
+        } else {
+            vp_store_block(mut recon,start+row*stride+x+4,stride,pred,offset+4,16,coeff[i+1][..],l1)
+        }
+    }
+}
+
+priv fn vp_code_small(original: [i16], mut recon: [u8], pos: player.VpPos, steps: VpSteps, mut mode: player.VpMode,
+    mut tokens: VpTokens) {
+    let stride = pos.w*16
+    let start = (pos.y*stride+pos.x)*16
+    let penalty = steps.q/3+1
+    let coeff = [[0i32;16];1]
+    let dc_tmp = [0i32;1]
+    for block in 0u64..16 {
+        let prediction = [0i16;160]
+        player.vp8_small(recon,pos,block,mut prediction)
+        let at = block/4*64+block%4*4
+        let best = 0u64
+        let cost = std.u64.MAX
+        for i in 0u64..10 {
+            let score = satd4(original,at,16,prediction,16*i,4)+set(i != 0)*penalty
+            if score < cost { best = i; cost = score }
+        }
+        mode.blocks[block] = best.to_u8()
+        coeff[0] = [0i32;16]
+        let rows = vp_pair_dct(original,at,16,prediction,16*best,4)
+        vp_quantize_pair(rows,mut coeff,mut dc_tmp,mut tokens,block,steps.luma,false,false)
+        let dst = start+block/4*4*stride+block%4*4
+        vp_store_block(mut recon,dst,stride,prediction,16*best,4,coeff[0][..],tokens.end[block])
+    }
+}

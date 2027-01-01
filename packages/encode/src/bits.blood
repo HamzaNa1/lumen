@@ -1,0 +1,69 @@
+namespace encode
+
+priv struct Writer {
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    word: u64 = 0
+    used: u64 = 0
+}
+
+@inline
+priv fn bit_count(b: Writer) -> u64 { b.data.len()*8+b.used }
+
+@inline(always)
+@overflow(wrap)
+priv fn flush_writer(mut b: Writer) {
+    while b.used >= 8 {
+        b.used -= 8
+        b.data.push_byte(((b.word>>b.used)&255).to_u8())
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn put(mut b: Writer, count: u64, value: u64) {
+    if b.used+count >= 64 { flush_writer(mut b) }
+    b.word = (b.word<<count) | (value&((1u64<<count)-1))
+    b.used += count
+    if b.used >= 32 {
+        b.used -= 32
+        b.data.push_u32_be(((b.word>>b.used)&0xffffffff).to_u32())
+    }
+}
+
+@inline
+priv fn flag(mut b: Writer, yes: bool) { put(mut b,1,if yes {1} else {0}) }
+
+@inline
+priv fn ue(mut b: Writer, n: u64) {
+    let v = n+1
+    put(mut b,127-2*v.leading_zeros(),v)
+}
+
+@inline
+priv fn se(mut b: Writer, n: i64) {
+    ue(mut b,if n > 0 { n.to_u64()*2-1 } else { n.unsigned_abs()*2 })
+}
+
+priv fn align(mut b: Writer) {
+    let rem = b.used&7
+    if rem != 0 { put(mut b,8-rem,0) }
+    flush_writer(mut b)
+}
+
+priv fn trailing(mut b: Writer) { flag(mut b,true); align(mut b) }
+
+@derive(Copy)
+priv struct Codeword {
+    bits: u64 = 0
+    len: u64 = 0
+}
+
+priv fn reverse_tree(mut codes: [Codeword], tree: [i16], root: u64, node: u64, prefix: Codeword) {
+    for branch in 0u64..2 {
+        let v = tree[node+branch].to_i64()
+        let next = Codeword { len:prefix.len+1,bits:prefix.bits*2+branch }
+        if v == -32768 { continue }
+        if v < 0 { codes[root+(-1-v).to_u64()] = next }
+        else { reverse_tree(mut codes,tree,root,v.to_u64(),next) }
+    }
+}

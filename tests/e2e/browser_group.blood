@@ -12,6 +12,21 @@ priv fn wait_people(mut owner:Peer, n:u64) needs { std.sys.Clock,std.sys.Random,
     while wire.elements(wire.field(owner.group,"members")).len() != n { let _ = message(mut owner,end)? }
 }
 
+priv fn offset_viewer(mut d:pw.Driver, second:pw.Page, playback:wire.WatchPlayback, by:f64, rate:f64, label:str)
+    needs { std.sys.Clock } fails { wire.Error } {
+    let target = wire.watch_position(playback,std.sys.Clock.wall().ns/1000000)+by
+    d.perform(second,pw.dom("video").assign("currentTime","$target"))?
+    d.text_is(second,info_value("Correction"),label)?
+    let before = playback_seconds(mut d,second)?
+    let end = pw.deadline(pw.TIMEOUT)
+    while playback_seconds(mut d,second)? < before+0.3 {
+        pending(end,"the corrected video to keep advancing")?
+    }
+    check(video_property(mut d,second,"preservesPitch")? == "true","Pitch preservation was disabled during a correction.")?
+    let measured = std.num.parse_f64(video_property(mut d,second,"playbackRate")?) ?? 0.0
+    check((measured-rate).abs() < 0.00001,"Expected the second viewer to play at $rate, got $measured.")?
+}
+
 priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,std.sys.Random,std.sys.Net,std.sys.Poll,std.sys.Fs } fails { wire.Error } {
     let token = register(mut d,lab)?
     let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
@@ -73,6 +88,9 @@ priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,
     command(mut owner,group_pause(film,false))?
     playing(mut d,p)?
     playing(mut d,second)?
+    wait_group(mut owner,r#"{"playback":{"paused":false}}"#)?
+    let revision = wire.integer(owner.group,"revision")
+    let playback = std.json.decode<wire.WatchPlayback>(wire.field(owner.group,"playback")) ?? { fail wire.bad("Missing group playback.") }
     let ahead = playback_seconds(mut d,second)?+3.0
     d.perform(second,pw.dom("video").assign("currentTime","$ahead"))?
     let sync = pw.deadline(pw.TIMEOUT)
@@ -85,12 +103,17 @@ priv fn browser_group(mut d:pw.Driver, lab:Lab, name:str) needs { std.sys.Clock,
     d.text_like(second,info_value("Drift"),"^[0-9]+ ms( behind| ahead)?$")?
     d.text_like(second,info_value("Round trip"),"^[0-9]+ ms [(]best [0-9]+ ms[)]$")?
     d.text_like(second,info_value("Clock offset"),"^[+-]?[0-9]+ ms$")?
+    offset_viewer(mut d,second,playback,0.65,0.99,"Easing back (0.990×)")?
+    offset_viewer(mut d,second,playback,-0.35,1.01,"Catching up (1.010×)")?
+    ping(mut owner)?
+    check(revision == wire.integer(owner.group,"revision"),"A local correction moved the whole group.")?
     d.screenshot(second,"${lab.config.artifacts}/sync.png")?
     d.click(second,within(INFO_PANEL,pw.button("Close playback info")))?
     command(mut owner,"{\"type\":\"play\",\"itemId\":\"$other\",\"positionSeconds\":0,\"replaces\":\"$film\"}")?
     for member in [p.clone(),second.clone()] {
         d.contains(member,MEDIA_PLAYER,"Other")?
         playing(mut d,member)?
+        wait_video(mut d,member,"playbackRate","1")?
     }
     d.pointer(second,300,300)?
     d.activate(second,"Together, 3 people")?

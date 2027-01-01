@@ -1,0 +1,204 @@
+namespace encode
+
+@derive(Copy)
+pub struct Video {
+    width: u64
+    height: u64
+    rate: u64 = 24
+    divisor: u64 = 1
+    bitrate: u64 = 4000000
+    gop: u64 = 48
+    main: bool = false
+}
+
+pub fn Video.valid(v: Video) -> bool {
+    v.width > 0 && v.height > 0 && (v.width|v.height)&1 == 0 &&
+    v.width <= 8192 && v.height <= 8192 && v.width*v.height <= 16777216 &&
+    v.rate > 0 && v.rate <= 65535 && v.divisor > 0 && v.divisor <= 65535 &&
+    v.bitrate > 0 && v.bitrate <= 100000000 && v.gop > 0 && v.gop <= 100000
+}
+
+pub fn Video.level(v: Video) -> u64 {
+    let mbs = ((v.width+15)/16)*((v.height+15)/16)
+    if mbs <= 8192 && mbs*v.rate <= 245760*v.divisor { if v.bitrate <= 20000000 { 40 } else { 41 } }
+    else if mbs <= 8704 && mbs*v.rate <= 522240*v.divisor { 42 }
+    else if mbs <= 36864 && mbs*v.rate <= 983040*v.divisor { 51 }
+    else { 52 }
+}
+
+priv fn nal(mut output: std.bytes.Bytes, header: u8, data: [u8]) {
+    output.push_u32_be(1)
+    output.push_byte(header)
+    let zeros = 0u64
+    let from = 0u64
+    let i = 0u64
+    let len = data.len()
+    let zero16 = std.simd.u8x16.splat(0)
+    while i < len {
+        if zeros == 0 && i+16 <= len {
+            let mask = std.simd.boolx16.bitmask(std.simd.u8x16.load(data,i) == zero16)
+            if mask == 0 { i += 16; continue }
+            i += mask.trailing_zeros().to_u64()
+        }
+        let c = data[i]
+        if zeros == 2 && c <= 3 {
+            output.push_bytes(data[from..i])
+            output.push_byte(3)
+            from = i
+            zeros = 0
+        }
+        zeros = if c == 0 { zeros+1 } else { 0 }
+        i += 1
+    }
+    output.push_bytes(data[from..])
+}
+
+priv fn vui(mut b: Writer, v: Video) {
+    flag(mut b,true)
+    flag(mut b,true)
+    put(mut b,8,1)
+    flag(mut b,false)
+    flag(mut b,true)
+    put(mut b,3,5)
+    flag(mut b,false)
+    flag(mut b,true)
+    put(mut b,24,0x010101)
+    flag(mut b,false)
+    flag(mut b,true)
+    put(mut b,32,v.divisor)
+    put(mut b,32,v.rate*2)
+    flag(mut b,true)
+    put(mut b,3,0)
+    flag(mut b,true)
+    flag(mut b,true)
+    ue(mut b,2)
+    ue(mut b,1)
+    ue(mut b,16)
+    ue(mut b,16)
+    ue(mut b,0)
+    ue(mut b,1)
+    trailing(mut b)
+}
+
+pub struct Headers {
+    sps: std.bytes.Bytes
+    pps: std.bytes.Bytes
+}
+
+pub fn avc_headers(v: Video, cabac: bool) -> Headers fails { player.Error } {
+    // The device drivers use the default chroma quantizer.
+    parameter_sets(v,cabac,0)?
+}
+
+priv fn parameter_sets(v: Video, cabac: bool, chroma_offset: i64) -> Headers fails { player.Error } {
+    if !v.valid() || (cabac && !v.main) { fail .Video }
+    let b = Writer {}
+    put(mut b,8,if v.main { 77 } else { 66 })
+    put(mut b,8,if v.main { 0x40 } else { 0xc0 })
+    put(mut b,8,v.level())
+    ue(mut b,0)
+    ue(mut b,4)
+    ue(mut b,0)
+    ue(mut b,4)
+    ue(mut b,1)
+    flag(mut b,false)
+    ue(mut b,(v.width-1)/16)
+    ue(mut b,(v.height-1)/16)
+    flag(mut b,true)
+    flag(mut b,true)
+    let crop = (v.width|v.height)&15 != 0
+    flag(mut b,crop)
+    if crop {
+        ue(mut b,0)
+        ue(mut b,(16-v.width%16)%16/2)
+        ue(mut b,0)
+        ue(mut b,(16-v.height%16)%16/2)
+    }
+    vui(mut b,v)
+    let sps = std.bytes.Bytes.new()
+    nal(mut sps,0x67,b.data.view_of())
+    let p = Writer {}
+    ue(mut p,0)
+    ue(mut p,0)
+    flag(mut p,cabac)
+    flag(mut p,false)
+    ue(mut p,0)
+    ue(mut p,0)
+    ue(mut p,0)
+    put(mut p,3,0)
+    se(mut p,0)
+    se(mut p,0)
+    se(mut p,chroma_offset)
+    flag(mut p,true)
+    put(mut p,2,0)
+    trailing(mut p)
+    let pps = std.bytes.Bytes.new()
+    nal(mut pps,0x68,p.data.view_of())
+    Headers { sps, pps }
+}
+
+// Drivers that construct the SPS themselves can omit colour signalling or choose a different POC width.
+pub fn device_picture(v: Video, data: [u8], key: bool) -> std.bytes.Bytes fails { player.Error } {
+    if !v.valid() || data.is_empty() || data.len() > 16777216 { fail .Video }
+    let out = std.bytes.Bytes.with_capacity(data.len()+64)
+    out.push_u32_be(1)
+    out.push_byte(9)
+    out.push_byte(if key { 16 } else { 48 })
+    let start: [u8;3] = [0,0,1]
+    let at = std.bytes.find(data,0,data.len(),start)
+    let picture = false
+    let sps = false
+    let pps = false
+    let count = 0u64
+    while at < data.len() {
+        let from = at+3
+        at = std.bytes.find(data,from,data.len(),start)
+        let end = at
+        while end > from && data[end-1] == 0 { end -= 1 }
+        count += 1
+        if from >= end || count > 4096 { fail .Video }
+        let kind = data[from]&31
+        if kind == 9 { continue }
+        if kind == 7 {
+            let code = player.avc_parameters(data[from..end])?
+            if code.width != v.width || code.height != v.height { fail .Video }
+            let b = Writer {}
+            let n = code.vui_bit/8
+            b.data.push_bytes(code.bytes.view_of()[0..n])
+            let left = code.vui_bit%8
+            if left != 0 { put(mut b,left,code.bytes[n].to_u64()>>(8-left)) }
+            vui(mut b,v)
+            nal(mut out,0x67,b.data.view_of())
+            sps = true
+            continue
+        }
+        if kind == 8 { pps = true }
+        if kind == 5 || kind == 1 {
+            if (kind == 5) != key { fail .Video }
+            picture = true
+        }
+        out.push_u32_be(1)
+        out.push_bytes(data[from..end])
+    }
+    if !picture || (key && (!sps || !pps)) { fail .Video }
+    move out
+}
+
+test "hardware parameter sets preserve cropped dimensions and escape RBSP" {
+    for main in [false,true] {
+        let v = Video { width:854,height:480,main,rate:24000,divisor:1001 }
+        let h = avc_headers(v,main)?
+        let s = player.avc_parameters(h.sps.view_range(4,h.sps.len()))?
+        assert s.width == v.width && s.height == v.height
+        assert s.bytes[0] == (if main { 77 } else { 66 })
+        assert (try device_picture(v,h.sps.view_of(),true)).is_err()
+        let access = std.bytes.Bytes.new()
+        access.push_bytes(h.sps.view_of())
+        access.push_bytes(h.pps.view_of())
+        access.push_u32_be(1)
+        access.push_byte(0x65)
+        let normalized = device_picture(v,access.view_of(),true)?
+        assert normalized.view_range(6,normalized.len()) == access.view_of()
+        assert (try device_picture(v,access.view_of(),false)).is_err()
+    }
+}

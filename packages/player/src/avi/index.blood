@@ -30,7 +30,7 @@ priv struct AviLane {
 }
 
 @derive(Copy, Eq)
-priv enum AviPhase { Headers, Indexes, Scan, Frames }
+priv enum AviPhase { Headers, Rates, Indexes, Scan, Frames }
 
 priv struct Avi {
     phase: AviPhase = .Headers
@@ -101,6 +101,34 @@ priv fn avi_legacy(mut m: Movie, data: [u8]) fails { Error } {
         if start < m.avi.start || start+size.to_u64() > m.avi.end { fail .Malformed }
         avi_append(mut m,lane,start,size,flags&16 != 0)?
     }
+}
+
+// The AVI stream header gives a frame clock but no video bitrate. Sample the trailing index without reading movi.
+priv fn avi_rates(mut m: Movie, data: [u8]) -> bool {
+    let size = std.bytes.load_u32_le(data,4).to_u64()
+    if size > m.size-m.offset-8 { return true }
+    if std.bytes.load_u32_be(data,0) != tag("idx1") {
+        m.offset += 8+size+(size&1)
+        m.needed = 8
+        return m.offset+8 > m.size
+    }
+    let rows = std.num.min(16384u64,size/16)
+    if data.len() < 8+16*rows { m.needed = 8+16*rows; return false }
+    let bytes = [0u64;64]
+    let packets = [0u64;64]
+    for i in 0u64..rows {
+        let at = 8+16*i
+        let lane = avi_lane(data[at..])
+        if lane >= m.tracks.len() || m.tracks[lane].kind != .Video || std.bytes.load_u32_le(data,at+4)&256 != 0 { continue }
+        bytes[lane] += std.bytes.load_u32_le(data,at+12).to_u64()
+        packets[lane] += 1
+    }
+    for i in 0u64..m.tracks.len() {
+        if packets[i] <= 1 || bytes[i] > m.size { continue }
+        let span = (packets[i]-1).to_f64()*m.tracks[i].frame_duration
+        m.tracks[i].metadata.bitrate = (8.0*bytes[i].to_f64()/span).round().to_u64()
+    }
+    true
 }
 
 priv fn avi_indx(mut m: Movie, data: [u8], lane: u64) fails { Error } {
@@ -175,6 +203,16 @@ priv fn avi_headers(mut m: Movie, data: [u8]) -> bool fails { Error } {
             if size > MAX_INDEX_BYTES { fail .Limit }
             if data.len() < 8+size { m.needed = 8+size; return false }
             avi_hdrl(mut m,data[12..8+size])?
+            if m.headers && m.duration > 0.0 {
+                let ready = true
+                for t in m.tracks {
+                    if t.needs_preview() || (t.kind == .Video && t.config.is_empty() && t.codec != "jpeg") { ready = false }
+                }
+                if ready {
+                    if !m.tracks.any(|t| t.kind == .Video) { return true }
+                    m.avi.phase = .Rates
+                }
+            }
         } else if kind == tag("movi") {
             if m.avi.start != 0 || m.tracks.is_empty() { fail .Malformed }
             m.avi.start = m.offset+12
@@ -190,6 +228,7 @@ priv fn avi_headers(mut m: Movie, data: [u8]) -> bool fails { Error } {
     m.offset += 8+size+(size&1)
     m.needed = 8
     if m.offset+8 > m.size || name == tag("RIFF") {
+        if m.avi.phase == .Rates { return true }
         if m.avi.end <= m.avi.start { fail .Truncated }
         m.avi.phase = .Scan
         m.offset = m.avi.start
@@ -201,6 +240,7 @@ priv fn avi_headers(mut m: Movie, data: [u8]) -> bool fails { Error } {
 priv fn avi_file(mut m: Movie, data: [u8]) -> bool fails { Error } {
     match m.avi.phase {
         .Headers => avi_headers(mut m,data)?
+        .Rates => avi_rates(mut m,data)
         .Scan => avi_scan(mut m,data)?
         .Indexes => {
             let index = m.avi.indexes[m.avi.cursor]

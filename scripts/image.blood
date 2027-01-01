@@ -1,33 +1,138 @@
 namespace build
 
-priv fn web_result(origin:str, path:str, expected:i32) -> str needs { std.sys.Process } fails { wire.Error } {
-    let result = host.capture(["curl","--disable","--silent","--max-time","5","--noproxy","*","-w","\n%{http_code}",
-        "--url","$origin$path"])?
+priv fn web_result(origin:str, path:str, expected:i32, token:str="", body:str="", method:str="") -> str needs { std.sys.Process } fails { wire.Error } {
+    let args:Vec<str> = ["curl","--disable","--silent","--max-time","5","--noproxy","*","-w","\n%{http_code}","--url","$origin$path"]
+    if !token.is_empty() { args.append_move(["-H","Authorization: Bearer $token"]) }
+    if !body.is_empty() { args.append_move(["--json",body.clone()]) }
+    if !method.is_empty() { args.append_move(["--request",method.clone()]) }
+    let result = host.capture(args)?
     if result == "$expected" { return "" }
     let pair = result.rsplit_once("\n") ?? { fail wire.internal("Missing response status for $path") }
     if pair.after != "$expected" { fail wire.internal("$path returned ${pair.after}. Expected $expected.") }
     pair.before
 }
 
-priv fn smoke_image(name:str) needs { std.sys.Process,std.sys.Stdio } fails { wire.Error } {
+priv fn image_device(encoder:str, device:str) -> wire.Transcoding fails { wire.Error } {
+    if encoder != "vaapi" && encoder != "nvenc" { fail wire.bad("Choose vaapi or nvenc and a GPU.") }
+    let settings = wire.Transcoding { softwareVideo:false,encoder:encoder.clone(),gpus:[device.clone()] }
+    wire.conversion_settings(std.json.encode(settings))?
+}
+
+priv fn image_download(url:str, grant:str, path:str) needs { std.sys.Process } fails { wire.Error } {
+    host.run(["curl","--disable","--silent","--show-error","--fail","--noproxy","*","--max-time","35","--max-filesize","16777216",
+        "-H","Authorization: Bearer $grant","-o",path.clone(),url.clone()])?
+}
+
+priv fn check_device_video(path:str, progressive:bool) needs { std.sys.Process } fails { wire.Error } {
+    let args:Vec<str> = ["ffmpeg","-v","error","-xerror","-nostdin","-i",path.clone(),"-map","0:v"]
+    if progressive { args.append_move(["-map","0:a"]) }
+    args.append_move(["-f","null","-"])
+    host.run(args)?
+    let report = host.capture(["ffprobe","-v","error","-select_streams","v","-show_entries",
+        "stream=codec_name,profile,width,height,pix_fmt,color_range,color_space:packet=pts,flags","-of","json",path.clone()])?
+    let video = wire.elements(wire.field(report,"streams"))
+    let profile = if progressive { "Constrained Baseline" } else { "Main" }
+    if video.len() != 1 || wire.text(video[0],"codec_name") != "h264" || wire.text(video[0],"profile") != profile ||
+        wire.integer(video[0],"width") != 640 || wire.integer(video[0],"height") != 360 ||
+        wire.text(video[0],"pix_fmt") != "yuv420p" || wire.text(video[0],"color_range") != "tv" ||
+        wire.text(video[0],"color_space") != "bt709" { fail wire.bad("Invalid hardware video format in $path.") }
+    let packets = wire.elements(wire.field(report,"packets"))
+    if packets.len() != 96 { fail wire.bad("Expected 96 video frames in $path, got ${packets.len()}.") }
+    for i in 0u64..packets.len() {
+        let expected = i.to_i64()*3750+if progressive { 0 } else { 126000 }
+        let key = i == 0 || (progressive && i == 48)
+        if wire.integer(packets[i],"pts") != expected || wire.text(packets[i],"flags").contains("K") != key {
+            fail wire.bad("Incorrect timestamp or keyframe at frame $i in $path.")
+        }
+    }
+}
+
+priv fn image_media(origin:str, settings:wire.Transcoding) needs { std.sys.Process,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { wire.Error } {
+    let api = "$origin/api/v1"
+    let id = "0b951637-2d42-4bc8-bfaa-4efb7526c13b"
+    let secret = host.suffix()?
+    let user = web_result(api,"/auth/register",201,"","""
+        {"username":"smoke","displayName":"Smoke","password":"image-$secret","deviceId":"$id","deviceName":"Image check","platform":"desktop","platformDeviceId":null}
+    """)?
+    let token = wire.text(user,"accessToken")
+    if settings.encoder != "cpu" {
+        let candidate = wire.EncoderTest { encoder:settings.encoder.clone(),gpus:settings.gpus.clone() }
+        let tested = web_result(api,"/admin/transcoding-settings/test",200,token,std.json.encode(candidate))?
+        if wire.encoder_test(tested)? != candidate { fail wire.bad("The encoder test checked the wrong GPU.") }
+        let current = web_result(api,"/admin/transcoding-settings",200,token)?
+        if wire.conversion_settings(current)?.encoder != "cpu" { fail wire.bad("Testing an encoder changed the server settings.") }
+        let saved = web_result(api,"/admin/transcoding-settings",200,token,std.json.encode(settings),"PUT")?
+        if wire.conversion_settings(saved)? != settings { fail wire.bad("The image did not select the requested GPU.") }
+    }
+    let _ = web_result(api,"/libraries",201,token,"""
+        {"id":"$id","slug":"image","name":"Image","kind":"movies"}
+    """)?
+    let _ = web_result(api,"/libraries/$id/roots",201,token,"""
+        {"id":"5f52e3e3-bf69-4a56-8418-297a8cebe4bb","libraryId":"$id","path":"/media","priority":0}
+    """)?
+    let run = web_result(api,"/scans",202,token,"""
+        {"libraryId":"$id","mode":"incremental"}
+    """)?
+    let scan = wire.text(run,"runId")
+    let until = std.sys.Clock.now()+30000000000
+    loop {
+        let state = wire.text(web_result(api,"/scans/$scan",200,token)?,"status")
+        if state == "succeeded" { break }
+        if !wire.one_of(state,["running","queued"]) || std.sys.Clock.now() >= until { fail wire.bad("Image scan ended in $state.") }
+    }
+    let catalog = web_result(api,"/items?libraryId=$id",200,token)?
+    let items = wire.elements(wire.field(catalog,"items"))
+    if items.len() != 1 { fail wire.bad("The image failed to catalog the fixture.") }
+    let track = wire.text(items[0],"id")
+    let session = web_result(api,"/playback/sessions",201,token,"""
+        {"trackId":"$track"}
+    """)?
+    let grant = wire.text(session,"grantToken")
+    let media = wire.text(session,"streamUrl")
+    for level in ["360p","audio"] {
+        let output = "out/image-$secret-$level.ts"
+        defer { std.sys.Fs.remove(output) ?? () }
+        image_download("$origin$media/adaptive/0/$level/0.ts",grant,output)?
+        let ts = std.sys.Fs.read(output) ?? { fail wire.bad("Missing $level segment.") }
+        let spec = stream.Segment { index:0,duration:wire.PIECE_MS,audio:level == "audio",width:640,height:360 }
+        let _ = stream.fragment(ts,spec)?
+        if settings.encoder != "cpu" && !spec.audio { check_device_video(output,false)? }
+    }
+    if settings.encoder != "cpu" {
+        let output = "out/image-$secret.mp4"
+        defer { std.sys.Fs.remove(output) ?? () }
+        image_download("$origin$media?transcode=1&video=h264&audio=aac&start=16",grant,output)?
+        check_device_video(output,true)?
+    }
+}
+
+priv fn smoke_image(name:str, move settings:wire.Transcoding) needs { std.sys.Process,std.sys.Stdio,std.sys.Fs,std.sys.Clock,std.sys.Random } fails { wire.Error } {
     if name.is_empty() || name.starts_with("-") { fail wire.bad("Specify a server image.") }
-    let id = host.capture(["docker","run","--detach","--read-only","--tmpfs","/tmp:rw,noexec,nosuid","--publish","127.0.0.1::3210",
-        "--env","LUMEN_LAN_DISCOVERY=off",name.clone()])?
+    let clip = std.path.resolve("tests/fixtures/playback.mp4") ?? { fail wire.bad("Missing media fixture.") }
+    let args:Vec<str> = ["docker","run","--detach","--read-only","--tmpfs","/tmp:rw,noexec,nosuid","--publish","127.0.0.1::3210",
+        "--volume","$clip:/media/Probe.mp4:ro",
+        "--env","LUMEN_LAN_DISCOVERY=off"]
+    if settings.encoder == "vaapi" {
+        let group = host.capture(["stat","-c","%g",settings.gpus[0].clone()])?
+        // Make reads of untouched coded buffer metadata reproducible on Mesa.
+        args.append_move(["--device",settings.gpus[0].clone(),"--group-add",group,"--env","MALLOC_PERTURB_=92"])
+    } else if settings.encoder == "nvenc" {
+        args.append_move(["--gpus","device=${settings.gpus[0]}"])
+        // A single visible GPU is CUDA device zero inside the container.
+        settings.gpus = ["0"]
+    }
+    args.push(name.clone())
+    let id = host.capture(args)?
     defer { let _ = try host.capture(["docker","rm","--force","--volumes",id.clone()]) }
     errdefer { let _ = try host.run(["docker","logs",id.clone()]) }
-    let codecs = host.capture(["docker","exec",id.clone(),"ffmpeg","-hide_banner","-encoders"])?
-    for codec in ["libx264","h264_nvenc","h264_vaapi","libvpx","aac","libopus"] {
-        if !codecs.contains(" $codec ") { fail wire.bad("The image is missing $codec.") }
-        if !codec.starts_with("h264_") { continue }
-        let profile = if codec == "h264_nvenc" { "baseline" } else { "constrained_baseline" }
-        let options = host.capture(["docker","exec",id.clone(),"ffmpeg","-hide_banner","-h","encoder=$codec"])?
-        if !options.contains(" $profile ") { fail wire.bad("Missing $profile support in $codec.") }
-    }
+    let installed = host.capture(["docker","exec",id.clone(),"sh","-c","command -v ffmpeg || command -v ffprobe || true"])?
+    if !installed.is_empty() { fail wire.bad("Unexpected external media tool in the server image: $installed") }
     let port = host.capture(["docker","port",id.clone(),"3210/tcp"])?
     if !port.starts_with("127.0.0.1:") { fail wire.internal("Missing loopback port.") }
     let origin = "http://$port"
-    let _ = host.capture(["curl","--disable","--noproxy","*","--silent","--fail","--retry-connrefused","--retry","60",
-        "--retry-delay","1","--retry-max-time","60","--max-time","5","$origin/health/ready"])?
+    // Docker's published port can accept and reset connections before the server binds.
+    let _ = host.capture(["docker","exec",id.clone(),"curl","--disable","--noproxy","*","--silent","--fail","--retry-connrefused","--retry","60",
+        "--retry-delay","1","--retry-max-time","60","--max-time","5","http://127.0.0.1:3210/health/ready"])?
     let _ = web_result(origin,"/web",308)?
     let page = web_result(origin,"/web/",200)?
     let urls = image_assets(page)?
@@ -39,7 +144,9 @@ priv fn smoke_image(name:str) needs { std.sys.Process,std.sys.Stdio } fails { wi
     let info = web_result(origin,"/api/v1/server",200)?
     if !wire.flag(wire.field(info,"capabilities"),"browserSessions") { fail wire.bad("Missing browser sessions.") }
     let _ = web_result(origin,"/api/v1/auth/browser/session",401)?
-    host.output("Verified $name on $origin with ${urls.len()} bundled assets.")
+    if !wire.flag(wire.field(info,"capabilities"),"builtInTranscoding") { fail wire.bad("Missing built-in media support.") }
+    image_media(origin,settings)?
+    host.output("Verified $name on $origin with ${urls.len()} bundled assets, a built-in scan and ${settings.encoder} playback.")
 }
 
 priv fn image_assets(page:str) -> Vec<str> fails { wire.Error } {
@@ -70,4 +177,12 @@ test "image checks fetch bundled assets and reject external URLs" {
     assert (try image_assets("<link href=\"https://example.test/other.css\">")) is .Err(_)
     assert (try image_assets("<script src=\"#lumen\"></script>")) is .Err(_)
     assert (try image_assets("$head<link href=\"\">")) is .Err(_)
+}
+
+test "image hardware checks only pass validated GPU devices to Docker" {
+    assert !image_device("vaapi","/dev/dri/renderD128")?.softwareVideo
+    assert !image_device("nvenc","1")?.softwareVideo
+    for (backend,device) in [("cpu","0"),("vaapi","/dev/null"),("vaapi","/dev/dri/renderD128:/dev/null"),("nvenc","all")] {
+        assert (try image_device(backend,device)).is_err()
+    }
 }

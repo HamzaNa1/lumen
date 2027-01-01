@@ -33,6 +33,12 @@ priv fn hevc_reference(name: str) -> (i64,i64,Vec<u32>) {
     }
 }
 
+// An hvcC with no arrays leaves the parameter sets in the first sync sample.
+priv fn in_band_hevc(mut track: Track) {
+    track.config.truncate(23)
+    track.config[22] = 0
+}
+
 test "HEVC preserves plane precision, cropping and presentation order when seeking" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["hevc-rows.mp4","motion-hevc.mp4","hevc-444.mp4","hevc-422.mp4","hevc-gray.mkv"] {
@@ -87,8 +93,14 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
         }
         let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
         let movie = index(data)?
+        let transport = Track { kind:.Video,codec:"hvc1",id:1,frame_duration:0.041 }
+        annex_config(mut transport,movie.tracks[0].config)?
+        assert video_info(transport).fps == 24.0
+        transport.frame_duration = 1.0/23.983
+        assert (video_info(transport).fps-23.983).abs() < 0.00001
         // An intra picture can be marked as a sync sample without resetting references.
         movie.tracks[0].samples[1].key = true
+        in_band_hevc(mut movie.tracks[0])
         let p = Playback.open(move movie,Selection {})?
         let frames: Vec<u32> = []
         for _ in 0u64..24 {
@@ -247,7 +259,8 @@ test "grouped CABAC bypass reads preserve the arithmetic offset across refills a
         cabac_start(mut c)?
         let grouped = Entropy { b: Bits { data }, cabac: true, range: c.range }
         cabac_start(mut grouped)?
-        cabac_refill(mut grouped,width)?
+        cabac_refill(mut grouped,width)
+        assert !grouped.truncated
         let quotient = grouped.offset.to_u64()/grouped.range.to_u64()
         h_commit_bypass(mut grouped,quotient,width)
         let b = Bits { data }
@@ -299,6 +312,196 @@ test "HEVC skip and merge shortcut commits only complete CABAC intervals" {
                     assert c.range == range && c.offset == offset
                     assert c.avail == avail && c.state == initial
                 }
+            }
+        }
+    }
+}
+
+test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in presentation order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-hevc.mp4","hevc-rows.mp4","hevc-tiles.mkv"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            let order: Vec<u64> = []
+            for i in 0u64..movie.tracks[0].samples.len() { order.push(movie.tracks[0].decode_index(i)) }
+            if name != "hevc-tiles.mkv" {
+                movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            }
+            if name == "motion-hevc.mp4" { in_band_hevc(mut movie.tracks[0]) }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let mode = p.hardware_mode()
+            assert mode == .Pending
+            let decoded = 0u64
+            let owners = [0u64;18]
+            let slots = [0i64;20]
+            let shown = 0u64
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let jobs = p.supply_hardware(move bytes,mode)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
+                        let fmt = job.format
+                        assert fmt.depth == 10 && fmt.display_w > 0 && fmt.display_h > 0
+                        mode = .Active { format: fmt }
+                        let b = job.parameters.view_of()
+                        assert b.len() == 232 && job.stream.len()%128 == 0 && job.slices.len()%10 == 0
+                        if name == "hevc-tiles.mkv" {
+                            assert fmt.display_w == 3840 && fmt.display_h == 2160 && job.slices.len() == 40
+                            assert b[28]&128 != 0 && b[29]&2 != 0 && b[34] == 1 && b[35] == 1
+                        }
+                        let dest = b[6].to_u64()
+                        assert dest < fmt.surfaces
+                        for j in 0u64..15 {
+                            let ref = b[124+j]&127
+                            if ref != 127 {
+                                assert dest != ref.to_u64() && slots[ref] == std.bytes.load_u32_le(b,140+4*j).to_i64()
+                            }
+                        }
+                        for j in 200u64..224 {
+                            let ref = b[j].to_u64()
+                            assert ref == 255 || (ref < 15 && b[124+ref] != 255)
+                        }
+                        let end = 0u64
+                        for j in 0u64..job.slices.len()/10 {
+                            let start = std.bytes.load_u32_le(job.slices,j*10).to_u64()
+                            assert start == end && job.stream.view_of()[start..start+3] == [0u8,0,1]
+                            end += std.bytes.load_u32_le(job.slices,j*10+4).to_u64()
+                        }
+                        assert end == job.stream.len()
+                        slots[dest] = std.bytes.load_u32_le(b,120).to_i64()
+                        decoded += 1
+                        owners[dest] = decoded
+                    }
+                    .Present { chunk } => {
+                        if chunk.frame.width == 0 { continue }
+                        assert chunk.frame.surface_slot > 0 && owners[chunk.frame.surface_slot-1] == order[shown]+1
+                        let frame = move chunk.frame
+                        let (w,h) = frame.surface_size(1278,1360)
+                        assert frame.read_surface(RgbBuffer.empty(),w,h,|slot,mut pixels| {
+                            pixels[0] = owners[slot].to_u8()
+                            true
+                        })
+                        let (_,_,texture) = frame.texture()
+                        assert texture.len() == w*h*4 && texture[0].to_u64() == order[shown]+1
+                        shown += 1
+                    }
+                }
+            }
+            assert shown == order.len() && decoded == shown
+            if name == "motion-hevc.mp4" {
+                // The second IDR has no parameter sets. Only that IDR should reach the device.
+                p.seek(Selection { seconds: 0.512, audio: 0 })?
+                assert p.hardware_mode() == .Pending
+                for (i,picture) in [(12u64,false),(0u64,false),(12u64,true)] {
+                    let .Read { sample } = p.advance()? else { fail Error.Video }
+                    assert sample.offset == p.movie.tracks[0].samples[i].offset
+                    let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                    assert !p.supply_hardware(move bytes,.Pending)?.is_empty() == picture
+                }
+            }
+        }
+    }
+}
+
+test "DXVA sizes the transfer to the view and preserves source geometry across resizes" {
+    let frame = Frame { width: 3840, height: 2160, surface_slot: 2 }
+    assert frame.surface_size(0,0) == (3840u64,2160u64)
+    assert frame.surface_size(4096,2400) == (3840u64,2160u64)
+    assert frame.surface_size(2560,1440) == (2560u64,1440u64)
+    assert frame.surface_size(1920,720) == (1280u64,720u64)
+    let (w,h) = frame.surface_size(1278,1360)
+    assert w == 1280 && h == 720
+    assert !frame.read_surface(RgbBuffer.empty(),w,h,|_,mut _| false)
+    assert frame.read_surface(RgbBuffer.empty(),w,h,|slot,mut pixels| {
+        pixels[0] = 87
+        slot == 1 && pixels.len() == 1280*720*4
+    })
+    let (tw,th,pixels) = frame.texture_for(3840,2160)
+    assert frame.width == 3840 && frame.height == 2160 && tw == w && th == h
+    assert pixels.len() == w*h*4 && pixels[0] == 87
+    let reuse = frame.take_rgb()
+    assert reuse.pixels.len() == w*h*4 && reuse.pixels[0] == 87
+}
+
+test "DXVA format changes and readback failures resume software at the first unsent B picture" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for format_change in [true,false] {
+            let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let selection = Selection { audio: 0 }
+            let p = Playback.open_deferred(move movie,selection)?
+            let mode = p.hardware_mode()
+            assert mode == .Pending
+            let reference = index(data)?
+            reference.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let direct = Playback.open(move reference,selection)?
+            let sent = 0u64
+            loop {
+                match p.advance()? {
+                    .End => fail Error.Truncated
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        if format_change && sent >= 4 {
+                            let .Active { format } = mode else { fail Error.Video }
+                            format.depth = 8
+                            assert (try p.supply_hardware(move bytes,.Active { format })) is .Err(.Unsupported)
+                            break
+                        }
+                        for job in p.supply_hardware(move bytes,mode)? { mode = .Active { format: job.format } }
+                    }
+                    .Present { chunk } => {
+                        if !format_change && sent == 4 {
+                            let (w,h) = chunk.frame.surface_size(0,0)
+                            assert chunk.frame.hardware() && !chunk.frame.read_surface(RgbBuffer.empty(),w,h,|_,mut _| false)
+                            assert selection.seconds == chunk.start
+                            break
+                        }
+                        let expected = present(mut direct,data)?
+                        assert chunk.end == expected.end
+                        selection.seconds = chunk.end
+                        sent += 1
+                    }
+                }
+            }
+            p.seek(selection)?
+            let renderer = VideoRenderer.new()
+            for _ in 0u64..10 {
+                let expected = present(mut direct,data)?
+                let recovered = present(mut p,data)?
+                assert !recovered.frame.hardware() && recovered.start == expected.start && recovered.end == expected.end
+                renderer.render(mut recovered.frame,0,0)
+                assert recovered.frame.rgba() == expected.frame.rgba()
+            }
+        }
+    }
+}
+
+test "HEVC offers HDR and full-range 4:2:0 to the GPU while preserving software-only formats" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-hevc.mp4","hevc-422.mp4","hevc-444.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            let high = name == "motion-hevc.mp4"
+            movie.tracks[0].signal = VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            if !high { assert p.hardware_mode() == .Software; continue }
+            assert p.hardware_mode() == .Pending && p.hardware_mode(.Vaapi) == .Pending
+            for signal in [VideoSignal { primaries: 9, transfer: 18, matrix: 9, range: 1 },
+                VideoSignal { primaries: 1, transfer: 13, matrix: 1, range: 2 }] {
+                let clip = index(data)?
+                clip.tracks[0].signal = signal
+                let colored = Playback.open_deferred(move clip,Selection { audio: 0 })?
+                assert colored.hardware_mode() == .Pending
+                let flipped = Playback.into_index(move colored)
+                flipped.tracks[0].layout.flip_x = true
+                let rotated = Playback.open_deferred(move flipped,Selection { audio: 0 })?
+                assert rotated.hardware_mode() == .Pending
             }
         }
     }

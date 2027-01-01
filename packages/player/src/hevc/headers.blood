@@ -8,6 +8,9 @@ priv struct HRef {
 }
 
 priv struct HSequence {
+    profile: i64 = 0
+    level: i64 = 0
+    interlaced: bool = false
     id: i64 = -1
     max_layer: u64 = 0
     width: i64 = 0
@@ -49,6 +52,7 @@ priv struct HSequence {
     persistent: bool = false
     aligned: bool = false
     aspect: f64 = 1.0
+    fps: f64 = 0.0
     full: bool = false
     matrix: i64 = 2
     transfer: i64 = 2
@@ -84,6 +88,7 @@ priv struct HParams {
     bypass: bool = false
     wpp: bool = false
     tiles: bool = false
+    uniform: bool = false
     cols: Vec<i64> = []
     rows: Vec<i64> = []
     filter_tiles: bool = true
@@ -118,12 +123,14 @@ priv fn h_profile(mut b: Bits, layers: u64) fails { Error } {
     b.pos += size
 }
 
-priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> Vec<HRef> fails { Error } {
+priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> (Vec<HRef>,u64) fails { Error } {
     let refs: Vec<HRef> = []
+    let predicted = 0u64
     if !lists.is_empty() && flag(mut b)? {
         let back = if slice { ue(mut b)?.to_u64()+1 } else { 1u64 }
         if back > lists.len() { fail .Video }
         let prev = lists[lists.len()-back]
+        predicted = prev.len()
         let sign = 1-2*bit(mut b)?
         let shift = sign*(1+ue(mut b)?)
         if shift.abs() > 32768 { fail .Video }
@@ -153,7 +160,7 @@ priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> Vec<HRe
             }
         }
     }
-    refs
+    (move refs,predicted)
 }
 
 priv fn h_hrd(mut b: Bits, layers: u64) fails { Error } {
@@ -190,7 +197,7 @@ priv fn h_sequence_id(mut b: Bits) -> (i64,u64) fails { Error } {
 priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
     let b = Bits { data }
     let (id,layers) = h_sequence_id(mut b)?
-    let s = HSequence { id, max_layer: layers }
+    let s = HSequence { id, max_layer: layers, profile: (data[1]&31).to_i64(), level: data[12].to_i64(), interlaced: data[6]&64 != 0 }
     s.format = ue(mut b)?
     if s.format > 3 || (s.format == 3 && flag(mut b)?) { fail .Unsupported }
     s.width = ue(mut b)?
@@ -250,7 +257,7 @@ priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
     let count = ue(mut b)?
     if count > 64 { fail .Limit }
     for _ in 0i64..count {
-        let refs = h_short_refs(mut b,s.lists,false)?
+        let (refs,_) = h_short_refs(mut b,s.lists,false)?
         s.lists.push(move refs)
     }
     s.long_term = flag(mut b)?
@@ -277,11 +284,16 @@ priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
             s.location = ue(mut b)?
             let _ = ue(mut b)?
         }
-        b.pos += 3
+        b.pos += 1
+        let fields = flag(mut b)?
+        s.interlaced = s.interlaced || fields
+        b.pos += 1
         if flag(mut b)? { for _ in 0u64..4 { let _ = ue(mut b)? } }
         if flag(mut b)? {
-            b.pos += 64
-            if flag(mut b)? { let _ = ue(mut b)? }
+            let tick = bits(mut b,32)?
+            let scale = bits(mut b,32)?
+            let ticks = if flag(mut b)? { ue(mut b)?.to_f64()+1.0 } else { 1.0 }
+            if tick > 0 { s.fps = scale.to_f64()/(tick.to_f64()*ticks*(if fields { 2.0 } else { 1.0 })) }
             if flag(mut b)? { h_hrd(mut b,layers)? }
         }
         if flag(mut b)? {
@@ -353,9 +365,9 @@ priv fn h_params(data: [u8], s: HSequence) -> HParams fails { Error } {
     if p.tiles {
         let columns = ue(mut b)?+1
         let rows = ue(mut b)?+1
-        let uniform = flag(mut b)?
-        p.cols = h_tile_boundaries(mut b,columns,s.cols,uniform)?
-        p.rows = h_tile_boundaries(mut b,rows,s.rows,uniform)?
+        p.uniform = flag(mut b)?
+        p.cols = h_tile_boundaries(mut b,columns,s.cols,p.uniform)?
+        p.rows = h_tile_boundaries(mut b,rows,s.rows,p.uniform)?
         p.filter_tiles = flag(mut b)?
     } else {
         p.cols = [0,s.cols]

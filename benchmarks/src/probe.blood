@@ -1,0 +1,154 @@
+namespace bench
+
+priv fn probe_number(entry: str, name: str) -> i64 {
+    let v = wire.field(entry,name)
+    std.num.parse_i64(if v.starts_with("\"") { wire.text(entry,name) } else { v.clone() }) ?? 0
+}
+
+priv fn probe_ratio(value: str, separator: str) -> f64 {
+    let parts = value.split_once(separator) ?? { return 0.0 }
+    let num = std.num.parse_f64(parts.before) ?? 0.0
+    let den = std.num.parse_f64(parts.after) ?? 0.0
+    if den > 0.0 { num/den } else { 0.0 }
+}
+
+priv fn default_stream(streams: [str], kind: str) -> i64 {
+    let first = -1i64
+    for s in streams {
+        let flags = wire.field(s,"disposition")
+        if wire.text(s,"codec_type") != kind || wire.integer(flags,"attached_pic") == 1 { continue }
+        if wire.integer(flags,"default") == 1 { return wire.integer(s,"index") }
+        if first < 0 && kind != "subtitle" { first = wire.integer(s,"index") }
+    }
+    first
+}
+
+priv fn differences(info: player.Probe, json: str) -> (str,bool) {
+    let errors: Vec<str> = []
+    let layout = true
+    let duration = std.num.parse_f64(wire.text(wire.field(json,"format"),"duration")) ?? 0.0
+    let delta = info.duration-(duration*1000.0).round().to_i64()
+    if duration > 0.0 && delta.abs() > 1 { errors.push("duration ${delta}ms") }
+    let streams = wire.elements(wire.field(json,"streams"))
+    let count = 0u64
+    for s in streams {
+        if wire.integer(wire.field(s,"disposition"),"attached_pic") == 1 ||
+            !wire.one_of(wire.text(s,"codec_type"),["audio","video","subtitle"]) { continue }
+        count += 1
+        if count > info.streams.len() { continue }
+        let t = info.streams[count-1]
+        if t.ordinal.to_i64() != wire.integer(s,"index") { errors.push("index"); layout = false }
+        let kind = wire.text(s,"codec_type")
+        let actual_kind = match t.kind { .Audio => "audio",.Video => "video",.Subtitle => "subtitle" }
+        if actual_kind != kind { errors.push("kind $actual_kind/$kind"); layout = false }
+        if t.selected != (default_stream(streams,kind) == t.ordinal.to_i64()) { errors.push("default $kind") }
+        let bitrate = probe_number(s,"bit_rate")
+        if bitrate > 0 && (t.bitrate.to_f64()/bitrate.to_f64()-1.0).abs() > 0.01 { errors.push("bitrate ${t.bitrate}/$bitrate") }
+        let name = wire.text(s,"codec_name")
+        if t.codec != name { errors.push("${t.codec}/$name"); layout = false }
+        for key in ["sample_rate","channels","width","height"] {
+            let actual = match key { "channels" => t.channels,"sample_rate" => t.rate,"width" => t.width,_ => t.height }
+            let expected = probe_number(s,key)
+            if actual.to_i64() != expected { errors.push("$key $actual/$expected"); layout = false }
+        }
+        let tags = wire.field(s,"tags")
+        let lang = wire.text(tags,"language")
+        if !lang.is_empty() && lang != t.language { errors.push("language ${t.language}/$lang") }
+        let title = wire.text(tags,"title")
+        if !title.is_empty() && title != t.title { errors.push("title") }
+        let flags = wire.field(s,"disposition")
+        if (wire.integer(flags,"forced") == 1) != t.forced || (wire.integer(flags,"hearing_impaired") == 1) != t.hearing ||
+            (wire.integer(flags,"comment") == 1) != t.commentary { errors.push("disposition") }
+        if t.kind != .Video { continue }
+        let profile = wire.text(s,"profile")
+        if !profile.is_empty() && t.video.profile != profile { errors.push("profile ${t.video.profile}/$profile") }
+        let level = probe_number(s,"level")
+        if level > 0 && t.video.level != level { errors.push("level ${t.video.level}/$level") }
+        let depth = probe_number(s,"bits_per_raw_sample")
+        if depth > 0 && t.video.bits != depth { errors.push("depth ${t.video.bits}/$depth") }
+        let field = wire.text(s,"field_order")
+        if !wire.one_of(field,["","unknown"]) && (field != "progressive") != t.video.interlaced { errors.push("interlaced") }
+        let sar = probe_ratio(wire.text(s,"sample_aspect_ratio"),":")
+        if sar > 0.0 && (t.video.aspect != 1.0 && t.video.aspect > 0.0) != (sar != 1.0) { errors.push("SAR ${t.video.aspect}/$sar") }
+        let fps = probe_ratio(wire.text(s,"avg_frame_rate"),"/")
+        if fps == 0.0 { fps = probe_ratio(wire.text(s,"r_frame_rate"),"/") }
+        if fps > 0.0 && (fps*1000.0).round() != (t.video.fps*1000.0).round() { errors.push("fps ${t.video.fps}/$fps") }
+        let tag = wire.text(s,"codec_tag_string")
+        if !tag.starts_with("[") && tag != t.video.tag { errors.push("tag ${t.video.tag}/$tag") }
+        let refs = probe_number(s,"refs")
+        if refs > 0 && t.video.refs != refs { errors.push("refs ${t.video.refs}/$refs") }
+        let transfer = wire.text(s,"color_transfer")
+        if (t.video.transfer == 16) != (transfer == "smpte2084") || (t.video.transfer == 18) != (transfer == "arib-std-b67") { errors.push("transfer") }
+        let dolby = -1i64
+        for side in wire.elements(wire.field(s,"side_data_list")) {
+            if wire.text(side,"side_data_type") == "DOVI configuration record" {
+                dolby = probe_number(side,"dv_bl_signal_compatibility_id")
+            }
+        }
+        if t.video.dolby != dolby { errors.push("dolby ${t.video.dolby}/$dolby") }
+    }
+    if count != info.streams.len() { errors.push("streams ${info.streams.len()}/$count"); layout = false }
+    let chapters = wire.elements(wire.field(json,"chapters"))
+    if chapters.len() != info.chapters.len() { errors.push("chapters ${info.chapters.len()}/${chapters.len()}") }
+    for i in 0u64..std.num.min(chapters.len(),info.chapters.len()) {
+        let start = std.num.parse_f64(wire.text(chapters[i],"start_time")) ?? -1.0
+        let end = std.num.parse_f64(wire.text(chapters[i],"end_time")) ?? -1.0
+        if info.chapters[i].start != (start*1000.0).round().to_i64() ||
+            (end > 0.0 && info.chapters[i].end != (end*1000.0).round().to_i64()) { errors.push("chapter $i time") }
+        if info.chapters[i].title != wire.text(wire.field(chapters[i],"tags"),"title") { errors.push("chapter $i title") }
+    }
+    (std.text.join(errors,", "),layout)
+}
+
+priv fn probes(paths: [str]) needs { std.sys.Fs,std.sys.Process,std.sys.Clock,std.sys.Stdio } fails { wire.Error } {
+    let files: Vec<str> = paths.to_vec()
+    if files.is_empty() {
+        let entries = std.sys.Fs.list("tests/fixtures") ?? { fail wire.internal("No test fixtures.") }
+        for entry in entries {
+            if entry.kind == .File && !entry.name.ends_with(".json") { files.push("tests/fixtures/${entry.name}") }
+        }
+    }
+    files.sort()
+    let results: Vec<str> = []
+    let start = std.sys.Clock.now()
+    for path in files {
+        let cmd = std.sys.argv_command(["ffprobe","-v","error","-show_format","-show_streams","-show_chapters","-of","json",path.clone()])
+        cmd.stdout = .Capture
+        cmd.stderr = .Capture
+        let probe = std.sys.Process.run_status(cmd) ?? { fail wire.internal("Cannot start ffprobe") }
+        results.push(if probe.status == .Code(0) { move probe.stdout } else { "" })
+    }
+    let baseline = std.sys.Clock.now()-start
+    let read = 0u64
+    let ns = 0u64
+    let equal = 0u64
+    let comparable = 0u64
+    let layouts = 0u64
+    let summary = "file\tbytes_read\tprobe_us\tduration_ms\tcodecs\tdifferences\n"
+    for i in 0u64..files.len() {
+        let path = files[i]
+        let begin = std.sys.Clock.now()
+        let result = try server.probe_source(path,|| false)
+        let took = std.sys.Clock.now()-begin
+        ns += took
+        match move result {
+            .Ok(info) => {
+                let names: Vec<str> = []
+                for t in info.streams { names.push(t.codec.clone()) }
+                let (diff,layout) = if results[i].is_empty() { ("ffprobe rejected",false) }
+                    else { comparable += 1; differences(info,results[i]) }
+                if layout { layouts += 1 }
+                if diff.is_empty() { equal += 1 } else { host.output("$path\t$diff") }
+                summary.push("$path\t${info.read}\t${took/1000}\t${info.duration}\t${std.text.join(names,",")}\t$diff\n")
+                read += info.read
+            }
+            .Err(e) => {
+                host.output("$path\tBlood rejected $e")
+                summary.push("$path\t0\t${took/1000}\t0\t\tBlood rejected $e\n")
+            }
+        }
+    }
+    host.write("$MEDIA_DIR/probes.tsv",summary)?
+    host.output("${files.len()} fixtures\tffprobe ${baseline/1000000} ms\tBlood ${ns/1000} us\t$read bytes\t$equal with no differences")
+    host.output("$layouts/$comparable comparable files agree on stream count, order, kind, codec, dimensions, sample rate and channels")
+}

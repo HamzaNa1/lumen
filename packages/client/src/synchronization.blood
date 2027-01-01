@@ -59,7 +59,7 @@ pub struct Correction {
     speed: f64 = 1.0
 }
 
-pub fn Drift.correct(mut drift: Drift, position: i64, target: i64, paused: bool, now: i64) -> Correction {
+pub fn Drift.correct(mut drift: Drift, position: i64, target: i64, paused: bool, now: i64, taper: bool = true) -> Correction {
     let ms = target-position
     let amount = if ms >= 0 { ms } else { -ms }
     if amount >= 1000 || (paused && amount > 80) {
@@ -76,7 +76,7 @@ pub fn Drift.correct(mut drift: Drift, position: i64, target: i64, paused: bool,
         if now-drift.since < 1500 { return Correction {} }
         drift.adjusting = true
     }
-    let change = if amount >= 250 { 0.01 } else { (amount.to_f64()*0.04).round()/1000.0 }
+    let change = if !taper || amount >= 250 { 0.01 } else { (amount.to_f64()*0.04).round()/1000.0 }
     Correction {speed:1.0+direction.to_f64()*change}
 }
 

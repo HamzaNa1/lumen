@@ -66,6 +66,10 @@ priv fn released_electron(mut d: pw.Driver, mut lab: Lab, name: str)
 priv fn native_sign_in(mut app: pw.NativeApp, origin: str, username: str) needs { std.sys.Clock } fails { wire.Error } {
     app.field("server_address", origin)?
     let _ = app.submit("server")?
+    native_login(mut app, username)?
+}
+
+priv fn native_login(mut app: pw.NativeApp, username: str) needs { std.sys.Clock } fails { wire.Error } {
     let st = app.state()?
     check(wire.text(st, "phase") == "login", "Desktop did not transition to login phase: $st")?
     app.field("username", username)?
@@ -105,16 +109,76 @@ priv fn native_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(wire.integer(rect, "width") == 1200 && wire.integer(rect, "height") == 760, "Restored bounds mismatch: $b")?
 }
 
-priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
-    let _ = register(mut d, lab)?
+priv fn saved_route_fallback(lab: Lab, secure: str)
+    needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
+    let app = pw.launch_native(native_options(lab,"fallback")?)?
+    defer app.quit()
+    let origin = wire.parse_origin(edge.origin)?.text()
+    native_sign_in(mut app,origin,ADMIN)?
+    let saved = only(wire.field(wire.field(app.local("GET","/local/accounts","")?,"body"),"accounts"))?
+    check(wire.text(saved,"origin") == origin,"A manually entered loopback proxy was bypassed.")?
+    let cid = wire.text(saved,"connectionId")
+    let alternate = "{\"connectionId\":\"$cid\",\"origin\":${wire.quote(secure)}}"
+    let selection = "{\"connectionId\":\"$cid\"}"
+    check(wire.flag(app.local("POST","/local/routes",alternate)?,"ok"),"Cannot save an encrypted alternative.")?
+    network(edge,r#"{"reset":true}"#)?
+    let active = app.local("POST","/local/activate",selection)?
+    check(wire.text(wire.field(active,"body"),"origin") == secure,"The last-used address beat a preferred, reachable address.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok") && requests_since(snapshot(edge)?,"/api/").is_empty(),
+        "The desktop still sent API requests through the proxy after switching.")?
+
+    // Even an endpoint with the right public server ID must prove it holds this session.
+    set_rules(edge,[fixture_rule("/api/v1/server/verify",200,r#"{"proof":"wrong"}"#)])?
+    let rejected = app.local("DELETE","/local/routes",alternate)?
+    let recorded = snapshot(edge)?
+    check(!wire.flag(rejected,"ok") && !requests_since(recorded,"/api/v1/server/verify").is_empty(),
+        "Removing the active address switched to an unverified server.")?
+    check(!requests_since(recorded,"/api/").any(|r| wire.flag(r,"authorized")),"The desktop leaked its bearer before route verification.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok"),"A failed route switch took the working connection offline.")?
+    set_rules(edge,[])?
+    let removed = app.local("DELETE","/local/routes",alternate)?
+    let updated = only(wire.field(wire.field(removed,"body"),"accounts"))?
+    check(wire.flag(removed,"ok") && wire.text(updated,"origin") == origin && wire.elements(wire.field(updated,"routes")).len() == 1,
+        "Removing an active address did not fall back to the verified server.")?
+    check(wire.flag(app.api("GET","/libraries","")?,"ok") && !requests_since(snapshot(edge)?,"/api/v1/libraries").is_empty(),
+        "The desktop did not send requests through the fallback address.")?
+}
+
+priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
+    let token = register(mut d, lab)?
     let opts = native_options(lab, "routes")?
+    let origin = wire.parse_origin(lab.origin)?.text()
+    let routes = get(mut d,lab,token,"/server/routes")?
+    let secure = wire.text(at(wire.field(wire.field(routes,"tls"),"routes"),"0"),"origin")
+    check(secure.starts_with("https://"),"The test server did not advertise an encrypted route.")?
+    if lab.config.released_server {
+        // The released launcher does not report its ephemeral UDP port.
+        opts.env.push("LUMEN_E2E_LOCAL_ORIGINS=$origin")
+    } else {
+        check(lab.discovery > 0,"The test server did not open a discovery socket.")?
+        opts.env.push("LUMEN_E2E_DISCOVERY_PORT=${lab.discovery}")
+    }
+    {
+        let nearby = pw.launch_native(opts)?
+        defer nearby.quit()
+        let found = wire.field(nearby.local("GET","/local/discover-lan","")?,"body")
+        check(wire.text(only(found)?,"origin") == origin,"Desktop did not discover the local server.")?
+        nearby.action("nearby",origin)?
+        native_login(mut nearby,ADMIN)?
+        let saved = only(wire.field(wire.field(nearby.local("GET","/local/accounts","")?,"body"),"accounts"))?
+        check(wire.text(saved,"origin") == secure,"Desktop did not select the advertised, pinned route at sign-in.")?
+        check(wire.flag(nearby.api("GET","/libraries","")?,"ok"),"An API request failed on the discovered route.")?
+    }
     let app = pw.launch_native(opts)?
     defer app.quit()
-    native_sign_in(mut app, lab.origin, ADMIN)?
+    check(wire.text(app.state()?,"phase") == "ready","The saved account did not reconnect.")?
     let accts = wire.field(app.local("GET", "/local/accounts", "")?, "body")
     let cid = wire.text(accts, "activeConnectionId")
     check(!cid.is_empty(), "Missing activeConnectionId.")?
     let account = at(wire.field(accts, "accounts"), "0")
+    check(wire.text(account,"origin") == secure,"Reopening the desktop lost the preferred route.")?
     let route = at(wire.field(account, "routes"), "0")
     check(wire.text(route, "scope") == "local", "Loopback server was not identified as a local route.")?
     let added = app.local("POST", "/local/routes", "{\"connectionId\":${wire.quote(cid)},\"origin\":\"http://127.0.0.1:9999\"}")?
@@ -123,6 +187,7 @@ priv fn native_routes_and_accounts(mut d: pw.Driver, lab: Lab) needs { std.sys.R
     check(wire.flag(removed, "ok"), "Removing route failed: $removed")?
     let out = app.local("POST", "/local/logout", "{}")?
     check(wire.flag(out, "ok"), "Logout failed.")?
+    saved_route_fallback(lab,secure)?
 }
 
 priv fn native_downloads(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
@@ -291,6 +356,31 @@ priv fn select_player_track(mut app: pw.NativeApp, name: str, value: str) -> str
     settled_video(mut app)?
 }
 
+priv fn verify_decoder(info: str) fails { wire.Error } {
+    let backend = if host.windows() { "D3D11" } else if host.macos() { "VideoToolbox" } else { "VA-API" }
+    let decoder = wire.text(info,"decoder")
+    check(decoder.starts_with("$backend ") || decoder.contains("$backend unavailable"),
+        "Expected a $backend picture or an unavailable hardware decoder ($info).")?
+}
+
+priv fn verify_hevc_playback(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.nav("/item/$id")?
+    app.action("play-item",id)?
+    app.action("player-play-pause","")?
+    for (time,channel) in [(1.375f64,2u64),(0.375f64,0u64)] {
+        let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$time}")?
+        let sample = settled_video(mut app)?
+        let info = wire.field(sample,"info")
+        let pixel = std.json.decode<Vec<u8>>(wire.field(sample,"rgba")) ?? { fail wire.bad("Invalid HEVC sample.") }
+        check(pixel.len() == 4 && pixel[channel] > 220 && pixel[2-channel] < 30 && pixel[3] == 255,
+            "The Main 10 picture after seeking to $time was incorrect ($sample).")?
+        check(wire.text(info,"pixelFormat") == "YUV 420 · 10-bit" && wire.text(info,"videoResolution") == "3840×2160" &&
+            wire.integer(sample,"audioFrames") > 0,"Expected UHD Main 10 video and decoded E-AC-3 audio ($sample).")?
+        verify_decoder(info)?
+    }
+    app.action("player-back","")?
+}
+
 priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
     let _ = app.nav("/item/$id")?
     app.action("play-item",id)?
@@ -299,9 +389,9 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(pixel.len() == 4 && pixel[0] > 240 && pixel[1] < 12 && pixel[2] < 12 && pixel[3] == 255, "Expected the decoded red frame.")?
     check(wire.integer(first,"audioFrames") > 0,"Expected PCM audio alongside the video.")?
     let state = wire.field(first,"state")
-    let buffered = client.buffered_ranges(state)
-    check(!buffered.is_empty() && buffered[0].end >= 0.085,"The playback clock started without a full audio buffer.")?
+    check(client.real(first,"decodedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
     let info = wire.field(first,"info")
+    verify_decoder(info)?
     check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
         wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
         "Playback info did not describe the original stream ($info).")?
@@ -311,17 +401,15 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     check(wire.flag(first_frame,"paused") && client.real(first_frame,"positionSeconds") == 0.0,"Paused seek did not settle on the first frame.")?
     let until = pw.deadline(pw.TIMEOUT)
     loop {
-        let ranges = client.buffered_ranges(video_state(mut app)?)
-        if !ranges.is_empty() && ranges[0].end >= 0.16 { break }
+        if client.real(settled_video(mut app)?,"decodedEnd") >= 0.16 { break }
         pending(until,"desktop player to buffer four pictures while paused")?
     }
     for (key,pts) in [(".",0.042f64),(".",0.083),(".",0.125),(",",0.083),(",",0.042),(",",0.0)] {
         let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
         let probe = app.call(r#"{"cmd":"video_probe"}"#)?
         let step = wire.field(probe,"state")
-        let ranges = client.buffered_ranges(step)
         check(wire.flag(probe,"rendered") && wire.flag(step,"paused") && !wire.flag(step,"seeking") &&
-            !ranges.is_empty() && ranges[0].end >= 0.16,"Stepping within buffered video discarded a ready picture.")?
+            client.real(probe,"decodedEnd") >= 0.16,"Stepping within buffered video discarded a ready picture.")?
         check((client.real(step,"positionSeconds")-pts).abs() < 0.000001,"Expected the paused picture at $pts seconds.")?
     }
     let audio: Vec<str> = []
@@ -388,10 +476,22 @@ priv fn native_video(mut app: pw.NativeApp, expected: str) -> str needs { std.sy
     state
 }
 
-priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { wire.Error } {
+priv fn buffered_video(mut app: pw.NativeApp, seconds: f64, paused: bool) needs { std.sys.Clock } fails { wire.Error } {
+    let until = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = video_state(mut app)?
+        let position = client.real(state,"positionSeconds")
+        let ranges = client.buffered_ranges(state)
+        check(wire.flag(state,"paused") == paused,"Reading ahead changed the play state.")?
+        if !ranges.is_empty() && ranges[0].start <= position && ranges[0].end >= position+seconds { return }
+        pending(until,"$seconds seconds of ${wire.text(state,"quality")} video ahead of $position (${std.json.encode(ranges)})")?
+    }
+}
+
+priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Poll } fails { wire.Error } {
     let token = register(mut d, lab)?
-    // Keep repeated 720p conversions within a small runner's budget while checking the playhead to 250 ms.
-    let movies = quality_movie(mut d, lab, token, true, 10)?
+    // Include a full minute after resume without raising the frame rate of repeated conversions.
+    let movies = quality_movie(mut d, lab, token, true, 10, 80)?
     let items = wire.elements(wire.field(get(mut d, lab, token, "/items?libraryId=${movies.id}")?, "items"))
     let movie_id = id_of(items[0])?
     watch(mut d, lab, token, movie_id, 12, false)?
@@ -402,9 +502,11 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
         {"volume":91,"muted":true,"audioOutput":"stereo","titleVolumes":[
             {"titleId":"other","volume":31,"muted":false},{"titleId":"$movie_id","volume":45,"muted":false}]}
     """)?
+    let edge = proxy(lab)?
+    defer close_listener(move edge)
     let app = pw.launch_native(opts)?
     defer app.quit()
-    native_sign_in(mut app, lab.origin, ADMIN)?
+    native_sign_in(mut app, edge.origin, ADMIN)?
     let _ = app.nav("/item/$movie_id")?
     app.action("play-item", movie_id)?
     let st = app.state()?
@@ -420,15 +522,40 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check(memory.for_title(movie_id).muted && memory.for_title("other").volume == 31, "Muting a movie overwrote another title’s volume")?
     let at = client.real(original, "positionSeconds")
     check(at >= 11.9, "Did not resume at the saved position: $at")?
+    buffered_video(mut app,60.0,true)?
+    check(!requests_since(snapshot(edge)?,MEDIA_PREFIX).is_empty(),"Playback bypassed the test proxy.")?
+    hold(edge,MEDIA_PREFIX)?
+    app.action("player-play-pause","")?
+    let until = pw.deadline(pw.TIMEOUT)
+    while client.real(video_state(mut app)?,"positionSeconds") < at+4.0 {
+        pending(until,"cached playback to cross a cluster boundary without new media responses")?
+    }
+    app.action("player-play-pause","")?
+    let near_end = at+55.0
+    let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$near_end}")?
+    let cached = native_video(mut app,"original")?
+    check((client.real(cached,"positionSeconds")-near_end).abs() < 0.25,"A seek inside the buffered minute needed the stalled network.")?
+    set_rules(edge,[])?
+    let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$at}")?
+    let _ = native_video(mut app,"original")?
+    buffered_video(mut app,60.0,true)?
     for quality in ["360p", "720p"] {
         app.action("player-quality", quality)?
         let converted = native_video(mut app, quality)?
+        verify_decoder(wire.field(settled_video(mut app)?,"info"))?
         check(wire.text(converted, "selectedSubtitleStreamId") == wire.text(original,"selectedSubtitleStreamId")
             && wire.text(settled_video(mut app)?,"caption") == "After the seek", "Switching quality lost the saved caption.")?
         check(wire.flag(converted, "paused"), "Switching to $quality did not keep the movie paused")?
         let position = client.real(converted, "positionSeconds")
         check((position - at).abs() < 0.25, "Switching to $quality moved the playhead from $at to $position")?
+        buffered_video(mut app,3.5,true)?
     }
+    let current = client.media_clock(at)/wire.PIECE_MS
+    let received = 0u64
+    for request in requests_since(snapshot(edge)?,MEDIA_PREFIX) {
+        if wire.text(request,"path").contains("/audio/$current.ts?") { received += 1 }
+    }
+    check(received == 1,"Quality switches fetched the same audio segment $received times.")?
     for (key, target) in [("left", at - 10.0), ("right", at)] {
         let _ = app.call("{\"cmd\":\"player_key\",\"key\":\"$key\"}")?
         let sought = native_video(mut app, "720p")?
@@ -467,9 +594,33 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     app.action("player-back", "")?
     app.action("play-item", movie_id)?
     let _ = native_video(mut app, "auto")?
+    buffered_video(mut app,5.0,false)?
     app.action("player-back", "")?
+    // Start near the end of a piece. A full minute then needs sixteen pieces, including the partial one.
+    ffmpeg(["-f","lavfi","-i","testsrc2=size=640x360:rate=2","-t","72","-c:v","libx264","-preset","ultrafast","-g","8"],
+        std.path.join(movies.path,"Short GOP.mkv"))?
+    // Keep the in-band headers and the original presentation timestamps of the reordered pictures.
+    ffmpeg(["-copyts","-fflags","+nofillin","-i","tests/fixtures/hevc-tiles.mkv",
+        "-f","lavfi","-i","anullsrc=r=48000:cl=5.1","-t","2","-c:a","eac3","-b:a","640k","-c:v","copy"],
+        std.path.join(movies.path,"Ten bit.mkv"))?
     let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
     let _ = scan(mut d,lab,token,movies)?
+    let short = item_id(mut d,lab,token,movies,"Short GOP")?
+    watch(mut d,lab,token,short,7,false)?
+    let _ = app.nav("/item/$short")?
+    app.action("play-item",short)?
+    app.action("player-play-pause","")?
+    app.action("player-quality","360p")?
+    let paused = native_video(mut app,"360p")?
+    check((client.real(paused,"positionSeconds")-7.0).abs() < 0.25,"Adaptive playback did not resume inside a segment.")?
+    buffered_video(mut app,60.0,true)?
+    hold(edge,MEDIA_PREFIX)?
+    let _ = app.call(r#"{"cmd":"seek","seconds":5.0}"#)?
+    let back = native_video(mut app,"360p")?
+    check((client.real(back,"positionSeconds")-5.0).abs() < 0.25,"Buffering a minute evicted the paused segment.")?
+    set_rules(edge,[])?
+    app.action("player-back","")?
+    verify_hevc_playback(mut app,item_id(mut d,lab,token,movies,"Ten bit")?)?
     let tracks = item_id(mut d,lab,token,movies,"Tracks")?
     verify_player_tracks(mut app,tracks)?
 }
@@ -501,8 +652,29 @@ priv fn native_parity(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sy
     app.field("watch_name", "Film night")?
     let _ = app.submit("watch-create")?
     while wire.text(app.state()?, "groupName") != "Film night" { pending(until, "watch group creation")? }
+    app.action("play-item",item_id(mut d,lab,token,movies,"Film")?)?
+    let _ = video_state(mut app)?
+    let _ = app.call(r#"{"cmd":"seek","seconds":5}"#)?
+    let started = pw.deadline(pw.TIMEOUT)
+    let pos = 0.0
+    loop {
+        let state = video_state(mut app)?
+        pos = client.real(state,"positionSeconds")
+        if !wire.flag(state,"paused") && pos > 5.2 { break }
+        pending(started,"group playback after a shared seek ($state)")?
+    }
+    // Move just the native playhead. A shared seek would also change the group's clock.
+    let _ = app.call("{\"cmd\":\"seek\",\"local\":true,\"seconds\":${pos-0.4}}")?
+    let correction = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = video_state(mut app)?
+        if client.real(state,"speed") == 1.01 && !wire.flag(state,"paused") { break }
+        pending(correction,"desktop player to catch up ($state)")?
+    }
     app.action("watch-leave", "")?
     check(wire.text(app.state()?, "groupName").is_empty(), "Watch group is still active after leaving.")?
+    check(client.real(video_state(mut app)?,"speed") == 1.0, "Leaving the group kept the watch correction active.")?
+    app.action("player-back","")?
     for route in ["/", "/search", "/library/${movies.id}", "/downloads", "/admin", "/admin/users", "/admin/jobs"] {
         let res = app.nav(route)?
         check(wire.text(res, "path") == route, "Failed to navigate to $route: $res")?

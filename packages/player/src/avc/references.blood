@@ -4,52 +4,81 @@ priv struct RefLists {
     frames: [[u64;32];2] = [[0;32];2]
 }
 
-priv fn picture_order(avc: Avc, sh: Slice) -> i64 {
-    let n = avc.config.sps.poc_bits
+priv fn picture_order_from(s: Sps, last_poc: i64, sh: Slice) -> i64 {
+    let n = s.poc_bits
     if sh.idr { return sh.poc }
-    if n == 0 { return avc.last_poc + (if sh.reference { 2 } else { 1 }) }
+    if n == 0 { return last_poc + (if sh.reference { 2 } else { 1 }) }
     let wrap = 1i64<<n
-    let low = avc.last_poc&(wrap-1)
+    let low = last_poc&(wrap-1)
     let delta = sh.poc-low
     if delta <= -(wrap/2) { delta += wrap }
     if delta > wrap/2 { delta -= wrap }
-    avc.last_poc+delta
+    last_poc+delta
 }
 
-priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error } {
+priv fn picture_order(avc: Avc, sh: Slice) -> i64 {
+    picture_order_from(avc.config.sps,avc.last_poc,sh)
+}
+
+@inline(always)
+priv fn avc_ref_yuv(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> [i16] from { avc, extra, extra2 } {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].yuv.view_of() }
+    else if idx < n0+extra.len() { extra[idx-n0].yuv.view_of() }
+    else { extra2[idx-n0-extra.len()].yuv.view_of() }
+}
+
+@inline(always)
+priv fn avc_ref_poc(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> i64 {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].poc }
+    else if idx < n0+extra.len() { extra[idx-n0].poc }
+    else { extra2[idx-n0-extra.len()].poc }
+}
+
+@inline(always)
+priv fn avc_ref_frame(avc: Avc, extra: [Picture], idx: u64, extra2: [Picture] = []) -> i64 {
+    let n0 = avc.refs.len()
+    if idx < n0 { avc.refs[idx].frame }
+    else if idx < n0+extra.len() { extra[idx-n0].frame }
+    else { extra2[idx-n0-extra.len()].frame }
+}
+
+priv fn reference_lists_active(avc: Avc, extra: [Picture], active: [u64], sh: Slice, poc: i64, extra2: [Picture] = []) -> RefLists fails { Error } {
     let lists = RefLists {}
     if sh.kind == 2 { return lists }
-    let refs = avc.refs
-    if refs.is_empty() { fail .Video }
+    if active.is_empty() { fail .Video }
     let wrap = 1i64<<avc.config.sps.frame_bits
     let order: Vec<u64> = []
-    for i in 0u64..refs.len() { order.push(i) }
+    for idx in active { order.push(idx) }
     for list in 0u64..=sh.kind.to_u64() {
         order.sort_by(|x,y| {
-            let a = refs[x]
-            let b = refs[y]
+            let af = avc_ref_frame(avc,extra,x,extra2)
+            let bf = avc_ref_frame(avc,extra,y,extra2)
+            let ap = avc_ref_poc(avc,extra,x,extra2)
+            let bp = avc_ref_poc(avc,extra,y,extra2)
             if sh.kind == 0 {
-                ((sh.frame+wrap-a.frame-1)%wrap).cmp((sh.frame+wrap-b.frame-1)%wrap)
-            } else if (a.poc < poc) != (b.poc < poc) {
-                if (a.poc < poc) == (list == 0) { .Less } else { .Greater }
-            } else if a.poc < poc { b.poc.cmp(a.poc) }
-            else { a.poc.cmp(b.poc) }
+                ((sh.frame+wrap-af-1)%wrap).cmp((sh.frame+wrap-bf-1)%wrap)
+            } else if (ap < poc) != (bp < poc) {
+                if (ap < poc) == (list == 0) { .Less } else { .Greater }
+            } else if ap < poc { bp.cmp(ap) }
+            else { ap.cmp(bp) }
         })
-        if list == 1 && order.len() > 1 && (refs[order[0]].poc < poc) == (refs[order[order.len()-1]].poc < poc) {
+        if list == 1 && order.len() > 1 && (avc_ref_poc(avc,extra,order[0],extra2) < poc) == (avc_ref_poc(avc,extra,order[order.len()-1],extra2) < poc) {
             let tmp = order[0]
             order[0] = order[1]
             order[1] = tmp
         }
         let count = 0u64
         for num in sh.reorder[list] {
-            let .Some(idx) = refs.find_index(|r| r.frame == num) else { fail .Video }
-            lists.frames[list][count] = idx
+            let .Some(pos) = active.find_index(|idx| avc_ref_frame(avc,extra,idx,extra2) == num) else { fail .Video }
+            lists.frames[list][count] = active[pos]
             count += 1
         }
-        for i in order {
+        for idx in order {
             if count == 32 { break }
-            if !sh.reorder[list].contains(refs[i].frame) {
-                lists.frames[list][count] = i
+            if !sh.reorder[list].contains(avc_ref_frame(avc,extra,idx,extra2)) {
+                lists.frames[list][count] = idx
                 count += 1
             }
         }
@@ -58,9 +87,27 @@ priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error
     lists
 }
 
+priv fn reference_lists(avc: Avc, sh: Slice, poc: i64) -> RefLists fails { Error } {
+    let active: Vec<u64> = Vec.with_capacity(avc.refs.len())
+    for i in 0u64..avc.refs.len() { active.push(i) }
+    reference_lists_active(avc,[],active.view_of(),sh,poc)?
+}
+
+priv fn recycle_mv(mut pool: Vec<AvcMotionField>, move mv: AvcMotionField) {
+    if mv.offsets.cap() == 0 || pool.len() >= AVC_AHEAD+4 { return }
+    pool.push(move mv)
+}
+
 priv fn avc_retire(mut avc: Avc, mut queued: Vec<QueuedFrame>, move pic: Picture) {
-    release_samples(mut queued,pic.display_id,mut pic.yuv)
-    recycle_wide(mut avc.pool,move pic.yuv)
+    if !pic.bytes.is_empty() {
+        release_bytes(mut queued,pic.display_id,mut pic.bytes)
+        recycle_bytes(mut avc.byte_pool,move pic.bytes)
+    }
+    if !pic.yuv.is_empty() {
+        release_samples(mut queued,pic.display_id,mut pic.yuv)
+        recycle_wide(mut avc.pool,move pic.yuv)
+    }
+    recycle_mv(mut avc.mv_pool,move pic.mv)
 }
 
 priv fn avc_clear_refs(mut avc: Avc, mut queued: Vec<QueuedFrame>) {
@@ -70,12 +117,16 @@ priv fn avc_clear_refs(mut avc: Avc, mut queued: Vec<QueuedFrame>) {
 
 priv fn store_reference(mut avc: Avc, mut queued: Vec<QueuedFrame>, move pic: Picture) {
     if !pic.reference {
+        recycle_bytes(mut avc.byte_pool,move pic.bytes)
         recycle_wide(mut avc.pool,move pic.yuv)
+        recycle_mv(mut avc.mv_pool,move pic.mv)
         return
     }
     avc.last_poc = pic.poc
     if avc.config.sps.refs == 0 {
+        recycle_bytes(mut avc.byte_pool,move pic.bytes)
         recycle_wide(mut avc.pool,move pic.yuv)
+        recycle_mv(mut avc.mv_pool,move pic.mv)
         return
     }
     while avc.refs.len() >= avc.config.sps.refs.to_u64() {

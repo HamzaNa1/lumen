@@ -2,6 +2,9 @@ namespace player
 
 @derive(Copy)
 priv struct A1Sequence {
+    profile: i64 = 0
+    level: i64 = 0
+    still: bool = false
     reduced: bool = false
     equal: bool = false
     removal: i64 = 0
@@ -63,7 +66,9 @@ priv fn a1_timing(mut b: Bits, mut s: A1Sequence) fails { Error } {
     s.ops = 1+bits(mut b,5)?.to_u64()
     for i in 0u64..s.ops {
         let mask = bits(mut b,12)?
-        if bits(mut b,5)? > 7 { let _ = flag(mut b)? }
+        let level = bits(mut b,5)?
+        if i == 0 { s.level = level }
+        if level > 7 { let _ = flag(mut b)? }
         if delay != 0 && flag(mut b)? {
             s.masks[i] = mask
             let _ = bits(mut b,delay)?
@@ -78,10 +83,11 @@ priv fn a1_sequence(data: [u8]) -> A1Sequence fails { Error } {
     let b = Bits { data }
     let s = A1Sequence {}
     let profile = bits(mut b,3)?
-    let still = flag(mut b)?
+    s.profile = profile
+    s.still = flag(mut b)?
     s.reduced = flag(mut b)?
-    if profile > 2 || (s.reduced && !still) { fail .Malformed }
-    if s.reduced { let _ = bits(mut b,5)? }
+    if profile > 2 || (s.reduced && !s.still) { fail .Malformed }
+    if s.reduced { s.level = bits(mut b,5)? }
     else { a1_timing(mut b,mut s)? }
     s.wb = 1+bits(mut b,4)?
     s.hb = 1+bits(mut b,4)?

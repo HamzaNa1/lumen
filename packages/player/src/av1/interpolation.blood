@@ -265,7 +265,7 @@ priv fn a1_fast_prediction(d: Av1, h: A1Header, dest: VideoPlane, mut pixels: [i
                 std.simd.i16x8.store_slice(v,mut pixels,out+col)
                 col += 8
             }
-        } else if pair { blend_samples(mut pixels,out,w,one[i..i+w],two[k..k+w],true) }
+        } else if pair { blend_samples(mut pixels,out,w,one[i..i+w],two[k..k+w]) }
         else { copy_samples(mut pixels,out,one,i,w) }
     }
     true

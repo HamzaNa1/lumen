@@ -75,8 +75,23 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
         let dec = Avc.new(track.config)?
         let queued: Vec<QueuedFrame> = []
         let sums: Vec<u32> = []
-        for s in track.samples {
-            let pic = access_unit(mut dec,mut queued,data[s.offset..s.offset+s.size.to_u64()])?
+        let packets: Vec<VideoPacket> = []
+        for s in track.samples { packets.push(VideoPacket { data: data[s.offset..s.offset+s.size.to_u64()].to_vec() }) }
+        for i in 0u64..packets.len() {
+            if i == 1 {
+                let start = avc_slice_offset(packets[i].data,dec.config.length_size)?
+                let padded = avc_prepare(dec,packets[i].data[start..],AvcScratch {})?
+                padded.bytes.resize_u8(1024*1024,0)
+                avc_continue(dec,mut padded,1)?
+                // A padded slice must not leave the read-ahead pool sized to the packet.
+                assert padded.batch.coeffs.cap() <= padded.batch.jobs.len()*384
+            }
+            if i%12 == 1 {
+                avc_plan_packets(dec,mut packets[i..i+AVC_AHEAD])
+                for j in i..i+AVC_AHEAD { assert packets[j].plan is .Avc { .. } }
+            }
+            let plan = std.mem.replace(mut packets[i].plan,.None)
+            let pic = access_unit(mut dec,mut queued,packets[i].data,move plan)?
             let plane: Vec<u8> = []
             for v in pic.yuv { plane.push(v.to_u8()) }
             sums.push(std.hash.crc32(plane))
@@ -86,6 +101,39 @@ test "moving bars reconstruct all reference and reordered pictures across a seco
         assert track.decode_index(1) != 1
         assert track.keyframe(15) == 12
         for i in 0u64..24 { assert sums[track.decode_index(i)] == reference[i] }
+    }
+}
+
+test "AVC motion neighbors and prediction regions agree across changing partition sizes" {
+    let field = AvcMotionField {}
+    let sizes = [4u64,2,1,2,4]
+    for addr in 0u64..sizes.len() {
+        let n = sizes[addr]
+        let pos = MbPos { addr,width:sizes.len(),first:0 }
+        if n == 4 { avc_append_uniform(mut field,[Motion {};2]) }
+        else { avc_append_grid(mut field,n == 2,Motion {}) }
+        for y in 0u64..4/n {
+            for x in 0u64..4/n {
+                let part = Part { x:x*n,y:y*n,w:n,h:n }
+                set_zone(mut field,pos,part,0,Motion { index:0,x:addr.to_i16(),y:y.to_i16() })
+                set_zone(mut field,pos,part,1,Motion { index:1,x:x.to_i16() })
+            }
+        }
+    }
+    for addr in 0u64..sizes.len() {
+        let seen = [0u8;16]
+        avc_regions(field,addr,sizes[addr] == 4,|part,mv| {
+            for y in part.y..part.y+part.h {
+                for x in part.x..part.x+part.w {
+                    let i = y*4+x
+                    seen[i] += 1
+                    assert same_prediction(mv,avc_motion(field,addr*16+i))
+                    assert mv[0].x == addr.to_i16() && mv[0].y == (y/sizes[addr]).to_i16()
+                    assert mv[1].x == (x/sizes[addr]).to_i16()
+                }
+            }
+        })
+        assert seen == [1u8;16]
     }
 }
 
@@ -128,9 +176,13 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                     let start = if plane == 0 { 0u64 } else { area+(plane-1)*(area>>(x+y)) }
                     for row in 0u64..(t.height>>y) {
                         for col in 0u64..(t.width>>x) {
-                            let sample = pic.yuv[start+row*(stride>>x)+col]
-                            if bytes == 1 { image[pos] = sample.to_u8() }
-                            else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            let idx = start+row*(stride>>x)+col
+                            if !pic.bytes.is_empty() { image[pos] = pic.bytes[idx] }
+                            else {
+                                let sample = pic.yuv[idx]
+                                if bytes == 1 { image[pos] = sample.to_u8() }
+                                else { std.bytes.store_u16_le(mut image.items,pos,sample.to_u16()) }
+                            }
                             pos += bytes
                         }
                     }
@@ -144,9 +196,14 @@ test "AVC chroma planes and deblocking match the visible samples in presentation
                 let rgb = RgbBuffer {}
                 for j in 0u64..t.samples.len() {
                     let chunk = present(mut player,data)?
-                    let samples = chunk.frame.source.samples.view_of()
-                    assert samples.len() == size
-                    for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    if !chunk.frame.source.bytes.is_empty() {
+                        assert chunk.frame.source.bytes.len() == size
+                        for i in 0u64..size { assert chunk.frame.source.bytes[i] == image[j*size+i] }
+                    } else {
+                        let samples = chunk.frame.source.samples.view_of()
+                        assert samples.len() == size
+                        for i in 0u64..size { assert samples[i] == image[j*size+i].to_i16() }
+                    }
                     let buffer = std.mem.replace(mut rgb,RgbBuffer {})
                     let spent = renderer.render_reusing(mut chunk.frame,0,0,move buffer)
                     player.recycle_samples(move spent)
@@ -190,6 +247,116 @@ test "AVC vertical prediction reads the correct column within and across worker 
     }
 }
 
+test "AVC 4x4 mode search agrees with reconstruction at every edge" {
+    let pixels = [0i16;128]
+    for seed in 0u64..16 {
+        for i in 0u64..pixels.len() { pixels[i] = ((i*137+(i*i+17)*seed)&255).to_i16() }
+        for (x,y) in [(0u64,0u64),(0,4),(4,0),(4,4),(12,4)] {
+            for right in [true,false] {
+                let edge = avc_intra(pixels,16,x,y,4,right) ?? { fail Error.Video }
+                let e = edges(pixels,y*16+x,16,4,4,x > 0,y > 0,x*y > 0,right && x <= 8,false,8)
+                for mode in 0u8..9 {
+                    let expected = [0i16;16]
+                    let actual = [0i16;16]
+                    let valid = try predict_intra(mut expected,0,4,e,4,4,mode,false,false,[0i64;16],0,4,false)
+                    assert edge.predict(mode,mut actual) == valid.is_ok()
+                    assert actual == expected
+                }
+            }
+        }
+    }
+}
+
+test "AVC plane prediction matches the wide path for gradients, clipping and chroma subsampling" {
+    let wide = [0i64;256]
+    let narrow = [0i16;256]
+    for i in 0u64..256 {
+        narrow[i] = [-32768i16,32767,0,-12,7][i%5]
+        wide[i] = narrow[i].to_i64()
+    }
+    for (w,h) in [(16u64,16u64),(8,16),(8,8)] {
+        for mask in 0u64..32 {
+            let e = Edges { has_top:true,has_left:true,corner:true }
+            for i in 0u64..=16 {
+                e.top[i] = if (i <= w/2) == (mask&1 != 0) { 0 } else { 255 }
+                e.left[i] = if (i <= h/2) == (mask&2 != 0) { 255 } else { 0 }
+                if mask >= 4 { e.top[i] = ((i*137+mask*19)&255).to_i16(); e.left[i] = ((i*71+mask*59)&255).to_i16() }
+            }
+            let scalar = [0i16;256]
+            let lanes = [0i16;256]
+            predict_intra(mut scalar,0,16,e,w,h,3,w == 8,true,wide,0,16,false)?
+            predict_intra(mut lanes,0,16,e,w,h,3,w == 8,true,[],0,16,false,narrow)?
+            assert lanes == scalar
+        }
+    }
+}
+
+test "AVC motion interpolation matches the scalar filters at every fractional offset" {
+    let src = [0i16;1024]
+    for depth in [8i64,10] {
+        let peak = (1i64<<depth)-1
+        for i in 0u64..src.len() {
+            src[i] = ((i*199+i*i*41+(i>>5)*17)&peak.to_u64()).to_i16()
+        }
+        let p = Plane { data:[], wide:src, peak, w:32, h:32 }
+        for chroma in [true,false] {
+            let unit = if chroma { 8i64 } else { 4i64 }
+            for side in [4u64,8,16] {
+                let w = side>>yes(chroma)
+                let b = AvcBlock { w,h:side,stride:32,height:32,origin:0,x:8,y:8 }
+                for delta in [-10i64,0,23] {
+                    for pos in 1i64..unit*unit {
+                        let dx = delta*unit+pos%unit
+                        let dy = delta*unit+pos/unit
+                        let mv = Motion { x:dx.to_i16(),y:dy.to_i16(),index:0 }
+                        let out = [0i16;256]
+                        assert avc_sample_block(src,mv,b,depth,chroma,mut out) == 0
+                        for i in 0u64..w*side {
+                            let x = (b.x+i%w).to_i64()*unit+dx
+                            let y = (b.y+i/w).to_i64()*unit+dy
+                            let value = if chroma { chroma_sample(p,x,y) } else { luma_sample(p,x,y) }
+                            assert out[i].to_i64() == value
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "AVC SIMD filtering across both edge directions agrees with the scalar line filter" {
+    let stride = 24u64
+    for depth in [8i64,10,12] {
+        let unit = 1i16<<(depth-8).to_i16()
+        for chroma in [true,false] {
+            let n = if chroma { 2u64 } else { 4u64 }
+            for vertical in [true,false] {
+                let d = if vertical { 1u64 } else { stride }
+                let along = if vertical { stride } else { 1u64 }
+                for bs in [[4u8;4],[0u8,1,2,3],[3u8,0,2,0],[1u8;4]] {
+                    for index in 0u64..36 {
+                        let limit = AvcLimit { alpha:index,beta:BETA[index]<<(depth-8) }
+                        let a = [0i16;384]
+                        for k in 0u64..4*n {
+                            for j in 0u64..8 {
+                                let v = 50+((k*17+j*7+index*3)%(3+k*2))+if j > 3 { k } else { 0u64 }
+                                a[k*along+j*d] = v.to_i16()*unit
+                            }
+                        }
+                        let b = a
+                        for k in 0u64..4*n {
+                            let strength = bs[k/n].to_u64()
+                            if strength > 0 { filter_line(mut a,4*d+k*along,d,index,limit.beta,strength,chroma,depth) }
+                        }
+                        avc_filter_edge(mut b,4*d,d,along,n,limit,bs,chroma,depth)
+                        assert a == b
+                    }
+                }
+            }
+        }
+    }
+}
+
 test "AVC skip runs match eight CABAC skips without crossing a slice end or reading ahead" {
     let data: [u8;1] = [0]
     let meta = AvcMetadata { ids: [0,2,2,2,2,2,2,2,2] }
@@ -225,5 +392,91 @@ test "AVC skip runs match eight CABAC skips without crossing a slice end or read
         meta.ids[i] = 3
         assert !avc_skip_eight(mut c,meta,1)
         meta.ids[i] = 2
+    }
+}
+
+test "CABAC coefficient runs propagate short input and overlong extensions" {
+    let empty = Bits { data:[] }
+    let dense = Entropy { b:empty,cabac:true }
+    let values = [0i64;64]
+    assert (try coeff_cabac(mut dense,5,0,mut values)) is .Err(.Truncated)
+    let sparse = Entropy { b:empty,cabac:true }
+    let list: Vec<AvcCoeff> = []
+    assert (try coeff_cabac_sparse(mut sparse,5,0,64,0,mut list)) is .Err(.Truncated)
+    let short = Entropy { b:empty,cabac:true,avail:1 }
+    assert (try extension(mut short,1)) is .Err(.Truncated)
+    let ones = Entropy { b:empty,cabac:true,avail:48,offset:(510i64<<48)-1 }
+    assert (try extension(mut ones,0)) is .Err(.Video)
+}
+
+test "AVC hardware decode preserves reference slots through B-frame reorder, crops and seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["avc-batch.mp4","playback.mp4","avc-vlc.mp4","avc-slices.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let order: Vec<u64> = []
+            let track = movie.tracks[0]
+            for i in 0u64..track.samples.len() { order.push(track.decode_index(i)) }
+            let w = track.width
+            let h = track.height
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let mode = p.hardware_mode()
+            assert mode == .Pending
+            let decoded = 0u64
+            let shown = 0u64
+            let owners = [0u64;18]
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let jobs = p.supply_hardware(move bytes,mode)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
+                        let fmt = job.format
+                        assert fmt.depth == 8 && fmt.display_w == w && fmt.display_h == h
+                        assert fmt.width%16 == 0 && fmt.height%16 == 0
+                        mode = .Active { format: fmt }
+                        let b = job.parameters.view_of()
+                        assert b.len() == 1040 && job.scaling.len() == 224
+                        let flags = std.bytes.load_u16_le(b,6)
+                        assert (flags&2 != 0) == (name == "avc-slices.mp4")
+                        assert (flags&4096 != 0) == (name != "avc-slices.mp4")
+                        let slot = b[4].to_u64()
+                        assert slot < fmt.surfaces && fmt.surfaces <= owners.len()
+                        for ref in b[16..32] {
+                            if ref != 255 { assert ref.to_u64() != slot && owners[ref.to_u64()] > 0 }
+                        }
+                        owners[slot] = decoded+1
+                        decoded += 1
+                        let slices = job.slices.view_of()
+                        let payload = job.stream.view_of()
+                        assert payload.len()%128 == 0 && !slices.is_empty() && slices.len()%10 == 0
+                        let end = 0u64
+                        for i in 0u64..slices.len()/10 {
+                            let at = std.bytes.load_u32_le(slices,i*10).to_u64()
+                            assert at == end && payload[at] == 0 && payload[at+1] == 0 && payload[at+2] == 1
+                            end = at+std.bytes.load_u32_le(slices,i*10+4).to_u64()
+                        }
+                        assert end == payload.len()
+                    }
+                    .Present { chunk } => {
+                        if chunk.frame.width == 0 { continue }
+                        assert chunk.frame.hardware() && owners[chunk.frame.surface_slot-1] == order[shown]+1
+                        shown += 1
+                    }
+                }
+            }
+            assert shown == order.len() && decoded == shown
+            p.seek(Selection { seconds: p.duration/2.0, audio: 0 })?
+            assert p.hardware_mode() == .Pending
+        }
+        for name in ["avc-gray.mp4","avc-422.mp4","avc-444.mp4","avc-fields.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let p = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+            assert p.hardware_mode() == .Software
+        }
     }
 }

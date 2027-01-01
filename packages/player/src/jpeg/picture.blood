@@ -33,7 +33,7 @@ priv fn jpeg_sampling(maximum: u64, factor: u64) -> u64 fails { Error } {
     fail .Unsupported
 }
 
-priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Error } {
+priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool, device: bool) fails { Error } {
     if d.len() < 6 || p.count != 0 { fail .Video }
     let h = std.bytes.load_u16_be(d,1).to_u64()
     let w = std.bytes.load_u16_be(d,3).to_u64()
@@ -73,8 +73,10 @@ priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Er
         }
         size += stride*rows
     }
+    // Both device paths read NV12. Downsampling higher-chroma JPEG here would discard color detail.
+    if device && (n != 3 || p.rgb || p.planes[1].sx != 1 || p.planes[1].sy != 1) { fail .Unsupported }
     if size > 50331648 { fail .Limit }
-    p.pixels = Vec.filled(size,0u8)
+    if !device { p.pixels = Vec.filled(size,0u8) }
     p.count = n
     p.progressive = progressive
     if progressive { p.coefficients = Vec.filled(size,0i16) }
@@ -134,8 +136,14 @@ priv fn jpeg_reconstruct(mut p: JpegImage) {
     }
 }
 
+priv fn jpeg_signal(container: VideoSignal, p: JpegImage) -> VideoSignal {
+    let signal = video_signal(container,1,13,if p.rgb { 0 } else { 6 },true)
+    if p.count == 3 { chroma_site(mut signal,1) }
+    signal
+}
+
 priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
-    let signal = video_signal(colors.container,1,13,if p.rgb { 0 } else { 6 },true)
+    let signal = jpeg_signal(colors.container,p)
     if p.count == 1 {
         prepare_colors(mut colors,signal)
         let plane = p.planes[0]
@@ -144,14 +152,13 @@ priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
             for i in 0u64..plane.width {
                 let dst = (j*plane.width+i)*4
                 let v = p.pixels[j*plane.stride+i].to_u64()
-                let light = if colors.channel.is_empty() { v*0x010101|0xff000000 } else { gamut_pixel(colors,v*4,v*4,v*4) }
+                let light = if colors.channel_r.is_empty() { v*0x010101|0xff000000 } else { gamut_pixel(colors,v*4,v*4,v*4) }
                 std.bytes.store_u32_le(mut out.items,dst,light.to_u32())
             }
         }
         return Frame { width: plane.width, height: plane.height, pixels: move out, chroma: 400, full_range: true,
             primaries: signal.primaries, transfer: signal.transfer }
     }
-    chroma_site(mut signal,1)
     if p.rgb { return scalar_frame(mut colors,signal,p.pixels,[],[p.planes[1],p.planes[2],p.planes[0]],8,1.0,false) }
     let y = p.planes[0]
     let u = p.planes[1]

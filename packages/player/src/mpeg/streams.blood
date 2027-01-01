@@ -12,6 +12,7 @@ priv struct PayloadSpan {
 priv struct PresentationTime {
     at: u64
     pts: i64
+    cts: i32
 }
 
 priv struct MuxLane {
@@ -25,6 +26,7 @@ priv struct MuxLane {
     gaps: Vec<PayloadGap> = []
     sequence: V2Timeline = V2Timeline {}
     sound: Elementary = Elementary {}
+    aac_bytes: u64 = 0
     next: f64 = 0.0
     origin: f64 = 0.0
     last: f64 = 0.0
@@ -56,7 +58,7 @@ priv fn mux_lane(mut mux: Multiplex, id: u64, video: bool) -> u64 fails { Error 
     mux.lanes.len()-1
 }
 
-priv fn mux_push(mut mux: Multiplex, i: u64, bytes: [u8], offset: u64, pts: i64) fails { Error } {
+priv fn mux_push(mut mux: Multiplex, i: u64, bytes: [u8], offset: u64, pts: i64, cts: i32 = 0) fails { Error } {
     if bytes.is_empty() { return }
     let at = mux.lanes[i].data.len()
     if mux.stride == 0 && mux.lanes[i].last_byte != 0 {
@@ -71,7 +73,7 @@ priv fn mux_push(mut mux: Multiplex, i: u64, bytes: [u8], offset: u64, pts: i64)
         if mux.base == NO_PTS { mux.base = pts }
         let times = mux.lanes[i].times
         if !times.is_empty() && mpeg_time(pts,times[times.len()-1].pts) < 0.0 { mux.lanes[i].reordered = true }
-        mux.lanes[i].times.push(PresentationTime { at, pts })
+        mux.lanes[i].times.push(PresentationTime { at, pts, cts })
     }
     mux.lanes[i].spans.push(PayloadSpan { at, file: offset })
     mux.lanes[i].data.push_bytes(bytes)
@@ -95,7 +97,7 @@ priv fn program_packets(mut mux: Multiplex, data: [u8], offset: u64, final: bool
             let p = pes_header(packet[..n],true)?
             if p.id != 0 {
                 let i = mux_lane(mut mux,p.id,p.video)?
-                mux_push(mut mux,i,packet[p.start..n],offset+start+p.start,p.pts)?
+                mux_push(mut mux,i,packet[p.start..n],offset+start+p.start,p.pts,p.cts)?
             }
         }
         pos = start+n
@@ -114,6 +116,7 @@ priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fa
         if h.offset == 188 || h.pid < 16 || h.pid == 8191 { continue }
         let from = h.offset
         let pts = NO_PTS
+        let cts = 0i32
         let last = mux.lanes.find_index(|l| (l.id&8191) == h.pid && l.last_cc != 255)
         let i = if h.first {
             let body = packet[from..]
@@ -122,6 +125,7 @@ priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fa
             if p.id == 0 { continue }
             from += p.start
             pts = p.pts
+            cts = p.cts
             let primary = mux_lane(mut mux,h.pid,p.video)?
             if p.compatibility { mux_lane(mut mux,h.pid+COMPATIBILITY_PID,false)? } else { primary }
         } else { last ?? { continue } }
@@ -130,7 +134,7 @@ priv fn transport_packets(mut mux: Multiplex, data: [u8], offset: u64) -> u64 fa
             mux.lanes[k].last_cc = 255
         }
         mux.lanes[i].last_cc = h.cc
-        mux_push(mut mux,i,packet[from..],offset+at+from,pts)?
+        mux_push(mut mux,i,packet[from..],offset+at+from,pts,cts)?
     }
     count*mux.stride
 }
@@ -170,7 +174,7 @@ priv fn mux_pending(mut l: MuxLane, consumed: u64, time: u64) {
     let times: Vec<PresentationTime> = []
     for i in time..l.times.len() {
         let stamp = l.times[i]
-        times.push(PresentationTime { at: std.num.max(stamp.at,consumed)-consumed, pts: stamp.pts })
+        times.push(PresentationTime { at: std.num.max(stamp.at,consumed)-consumed, pts: stamp.pts, cts:stamp.cts })
     }
     l.times = move times
 }

@@ -514,6 +514,7 @@ export async function startLumenWeb(wasmUrl) {
   const bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lumen.session') : null
 
   function deliverEvent(ev) {
+    if (ev.kind === 'clock') ev.elapsedMs = Math.floor(performance.now())
     const encoded = encoder.encode(JSON.stringify(ev))
     ensurePlane(planes.io, Math.max(encoded.length, 1))
     new Uint8Array(e.memory.buffer, planes.io.ptr, encoded.length).set(encoded)
@@ -703,7 +704,7 @@ export async function startLumenWeb(wasmUrl) {
             deliverEvent({ kind: 'watch.closed', status: ev.code })
           }
         } else if (cmd.method === 'send' && ws?.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ requestId: watchId(), action: JSON.parse(cmd.body) }))
+          ws.send(cmd.body)
         } else if (cmd.method === 'close') {
           watchClient = null
         }

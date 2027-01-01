@@ -37,6 +37,9 @@ priv fn clips() -> Vec<Clip> {
 priv struct Options {
     names: Vec<str> = []
     frames: u64 = DEFAULT_FRAMES
+    file: str = ""
+    width: u64 = 0
+    height: u64 = 0
 }
 
 priv fn options(args: Vec<str>, available: Vec<Clip>) -> Options fails { wire.Error } {
@@ -50,10 +53,26 @@ priv fn options(args: Vec<str>, available: Vec<Clip>) -> Options fails { wire.Er
             opts.frames = std.num.parse_u64(args[i]) ?? 0
             if opts.frames == 0 || opts.frames > 60 { fail wire.bad("Choose 1 to 60 measured frames.") }
             i += 1
+        } else if arg == "--file" {
+            if i == args.len() || args[i].is_empty() || !opts.file.is_empty() { fail wire.bad("Choose one video file.") }
+            opts.file = args[i].clone()
+            i += 1
+        } else if arg == "--viewport" {
+            if i == args.len() { fail wire.bad("Missing viewport size.") }
+            let size = args[i].split("x")
+            if size.len() != 2 { fail wire.bad("Use --viewport WIDTHxHEIGHT.") }
+            opts.width = std.num.parse_u64(size[0]) ?? 0
+            opts.height = std.num.parse_u64(size[1]) ?? 0
+            if opts.width == 0 || opts.width > 16384 || opts.height == 0 || opts.height > 16384 { fail wire.bad("Invalid viewport size.") }
+            i += 1
         } else {
             if arg != "all" && !available.any(|c| c.name == arg) { fail wire.bad("Unknown decoder $arg. Use --list.") }
             if !opts.names.contains(arg) { opts.names.push(arg.clone()) }
         }
+    }
+    if !opts.file.is_empty() {
+        if !opts.names.is_empty() { fail wire.bad("Choose a video file or generated clips.") }
+        return opts
     }
     if opts.names.contains("all") && opts.names.len() > 1 { fail wire.bad("Choose all or individual decoders.") }
     if opts.names.is_empty() || opts.names.contains("all") {
@@ -91,22 +110,31 @@ priv fn next_picture(mut p: player.Playback, data: [u8]) -> player.Frame needs {
     }
 }
 
-priv fn measure(c: Clip, data: [u8], frames: u64) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { player.Error } {
-    let playback = player.Playback.open_deferred(player.index(data)?,player.Selection {})?
-    if (playback.frame_rate-30.0).abs() > 0.1 { fail .Malformed }
+priv fn measure(data: [u8], opts: Options, generated: Option<Clip>) needs { std.tasks.Tasks, std.sys.Clock, std.sys.Stdio } fails { player.Error } {
+    let playback = player.Playback.open_deferred(player.index(data)?,player.Selection { audio: 0 })?
+    if generated is .Some(_) && (playback.frame_rate-30.0).abs() > 0.1 { fail .Malformed }
+    let frames = opts.frames
+    let w = 0u64
+    let h = 0u64
     let renderer = player.VideoRenderer.new()
+    let workers = playback.decode_workers()
     let rgb = player.RgbBuffer.empty()
     let decode = 0u64
     let render = 0u64
     for i in 0u64..frames+WARMUP {
         let start = std.sys.Clock.now()
-        let frame = next_picture(mut playback,data)?
+        let frame = provide { player.PlaybackTasks(workers) } { next_picture(mut playback,data)? }
         let decoded = std.sys.Clock.now()
-        if frame.width != c.width || frame.height != c.height { fail .Video }
-        // A zero viewport keeps full-resolution RGB and avoids preparing a scaled window texture.
-        let samples = renderer.render_file(mut frame,0,0,move rgb,data)?
+        w = frame.width
+        h = frame.height
+        if generated is .Some(c) && (w != c.width || h != c.height) { fail .Video }
+        let samples = provide { player.PlaybackTasks(player.RENDER_WORKERS) } {
+            renderer.render_file(mut frame,opts.width,opts.height,move rgb,data)?
+        }
         playback.recycle_samples(move samples)
-        if frame.rgba().len() != c.width*c.height*4 { fail .Video }
+        let (tw,th,pixels) = frame.texture_for(opts.width,opts.height)
+        if tw == 0 || th == 0 || pixels.len() != tw*th*4 { fail .Video }
+        if opts.width == 0 && (tw != w || th != h) { fail .Video }
         rgb = frame.take_rgb()
         if i >= WARMUP {
             decode += decoded-start
@@ -116,8 +144,10 @@ priv fn measure(c: Clip, data: [u8], frames: u64) needs { std.tasks.Tasks, std.s
     let decode_ms = decode.to_f64()/frames.to_f64()/1000000.0
     let total_ms = (decode+render).to_f64()/frames.to_f64()/1000000.0
     let fps = 1000.0/total_ms
-    let status = if fps >= 30.0 { "OK" } else { "SLOW" }
-    host.output("${c.name}\t${c.width}x${c.height}\t${fixed(decode_ms)}\t${fixed(1000.0/decode_ms)}\t${fixed(total_ms)}\t${fixed(fps)}\t$status")
+    let target = playback.frame_rate
+    let status = if target <= 0.0 { "?" } else if fps >= target { "OK" } else { "SLOW" }
+    let label = match generated { .Some(c) => c.name.clone(), .None => playback.video_codec.clone() }
+    host.output("$label\t${w}x$h\t${fixed(decode_ms)}\t${fixed(1000.0/decode_ms)}\t${fixed(total_ms)}\t${fixed(fps)}\t$status (${fixed(target)} fps)")
 }
 
 priv fn fixed(value: f64) -> str {
@@ -128,22 +158,28 @@ priv fn run() needs { std.tasks.Tasks, std.sys.Clock, std.sys.Process, std.sys.R
     let args = std.os.args()
     let available = clips()
     if args.contains("--help") || args.contains("--list") {
-        host.output("Usage: lumen-build bench decoders [all | NAME...] [--frames 1..60] [--no-build]")
+        host.output("Usage: lumen-build bench decoders [all | NAME... | --file CLIP] [--viewport WIDTHxHEIGHT] [--frames 1..60] [--no-build]")
         host.output("Default: all decoders, $DEFAULT_FRAMES measured frames. H.263 uses 1080p because it cannot encode 4K.")
         for c in available { host.output("${c.name}\t${c.width}x${c.height} at 30 fps") }
         return
     }
     let opts = options(args,available)?
+    let viewport = if opts.width == 0 { "source" } else { "${opts.width}x${opts.height}" }
+    host.output("Viewport $viewport · measured frames ${opts.frames} · warmup $WARMUP · RGB includes decode and texture preparation")
+    host.output("Codec\tSize\t\tDec ms\tDec FPS\tRGB ms\tRGB FPS\tTarget")
+    if !opts.file.is_empty() {
+        let data = std.sys.Fs.read_regular_bounded(opts.file,256*1024*1024) ?? { fail wire.bad("Expected a readable clip up to 256 MiB.") }
+        measure(data,opts,.None) catch { e => fail wire.bad("Playback failed ($e) for ${opts.file}.") }
+        return
+    }
     host.ensure_dir(CACHE)?
-    host.output("30 fps target · measured frames ${opts.frames} · warmup $WARMUP · RGB includes decode")
-    host.output("Codec\tSize\t\tDec ms\tDec FPS\tRGB ms\tRGB FPS\t30 fps")
     let errors = 0u64
     for c in available {
         if !opts.names.contains(c.name) { continue }
         try {
             let path = fixture(c,std.num.max(opts.frames,DEFAULT_FRAMES)+WARMUP)?
             let data = std.sys.Fs.read(path) ?? { fail wire.internal("Cannot read $path.") }
-            measure(c,data,opts.frames) catch { e => fail wire.bad("Playback failed ($e) for $path.") }
+            measure(data,opts,.Some(c.clone())) catch { e => fail wire.bad("Playback failed ($e) for $path.") }
         } catch { wire.Error { message,.. } => {
             std.sys.Stdio.eprintln("${c.name} failed: $message")
             errors += 1
@@ -170,4 +206,11 @@ test "decoder selection accepts subsets, runs each once and rejects invalid requ
     assert (try options(["--frames"],all)) is .Err(_)
     assert (try options(["--frames","0"],all)) is .Err(_)
     assert (try options(["--frames","61"],all)) is .Err(_)
+    let clip = options(["--viewport","1920x1080","--file","sample.mkv","--frames","60"],all)?
+    assert clip.names.is_empty() && clip.file == "sample.mkv" && clip.width == 1920 && clip.height == 1080
+    for bad in ["","-2x8","0x0","4x","8x4x2","999999x720"] {
+        assert (try options(["--viewport",bad.clone()],all)) is .Err(_)
+    }
+    assert (try options(["--file"],all)) is .Err(_)
+    assert (try options(["--file","input.mov","hevc"],all)) is .Err(_)
 }

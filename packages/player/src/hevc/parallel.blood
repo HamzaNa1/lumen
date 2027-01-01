@@ -3,6 +3,8 @@ namespace player
 priv struct HSliceUnit {
     sh: HSlice
     bytes: Vec<u8>
+    start: u64 = 0
+    end: u64 = 0
 }
 
 @derive(Copy)
@@ -686,6 +688,7 @@ priv fn h_decode_wpp_row_into(
             block.sao = h_sao_params(mut c,rf,s,p,sh,x,y)?
         }
         rf.blocks[h_ctb_at(rf,s,x,y)] = block
+        let before = rf.spatial.len()
         if !shortcut || !h_same_ctu(mut c,mut rf,s,p,x,y) {
             h_tree(mut c,mut rf,decoder,sh,x,y,s.ctb,|r| {
                 match try chans[r].recv() {
@@ -696,12 +699,13 @@ priv fn h_decode_wpp_row_into(
         }
         let at = h_cell_at(rf,s,x,y)
         let cell = rf.cells[at]
-        rf.clean[col.to_u64()] = 0
+        // Chroma deblocking needs intra prediction on at least one side of the edge.
+        rf.clean[col.to_u64()] = if deferred_mc && rf.spatial.len() == before { H_INTERIOR_CHROMA } else { 0u8 }
         if cell.flags&H_SKIP != 0 && cell.depth == 0 {
             let pair = rf.vectors[h_motion_id(cell)]
             let left = h_neighbor(rf,s,x-1,y)
             let top = h_neighbor(rf,s,x,y-1)
-            let clean = 4u8
+            let clean = H_INTERIOR_LUMA|H_INTERIOR_CHROMA
             if x == 0 || (left.flags&H_SKIP != 0 && left.depth == 0 && h_same_pair(pair,rf.vectors[h_motion_id(left)])) { clean |= 1 }
             if y == 0 || (top.flags&H_SKIP != 0 && top.depth == 0 && h_same_pair(pair,rf.vectors[h_motion_id(top)])) { clean |= 2 }
             rf.clean[col.to_u64()] = clean

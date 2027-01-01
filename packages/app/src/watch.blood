@@ -6,6 +6,9 @@ pub fn in_watch_group(a: App) -> bool {
 
 pub fn start_watch(mut a: App) {
     if !a.has("watchGroups") || a.offline { return }
+    reset_correction(mut a)
+    a.watch.actions = client.WatchActions {}
+    a.watch.pending_group = ""
     a.watch.connecting = true
     a.watch.connected = false
     a.watch.rejoining = false
@@ -25,6 +28,7 @@ pub fn clear_group_draft(mut a: App) {
 }
 
 pub fn stop_watch(mut a: App) {
+    reset_correction(mut a)
     clear_group_draft(mut a)
     a.watch = WatchState {}
     a.emit(cmd_clear_timer(TIMER_WATCH_HEARTBEAT))
@@ -35,7 +39,15 @@ pub fn stop_watch(mut a: App) {
 
 pub fn watch_send(mut a: App, payload: str) {
     if !a.watch.connected { return }
-    a.emit(cmd_watch("send", payload))
+    a.watch.serial += 1
+    let id = browser_device_id("watch-${a.watch.serial}",a.watch.member_id)
+    let kind = wire.text(payload,"type")
+    a.watch.actions.sent(id,kind)
+    if a.watch.actions.playback == id || kind == "leave" {
+        reset_correction(mut a)
+        a.watch.pending_group = ""
+    }
+    a.emit(cmd_watch("send", "{\"requestId\":\"$id\",\"action\":$payload}"))
 }
 
 pub fn watch_disconnected(mut a: App, code: i32) {
@@ -45,6 +57,7 @@ pub fn watch_disconnected(mut a: App, code: i32) {
         return
     }
     if !a.watch.connecting && !a.watch.connected { return }
+    reset_correction(mut a)
     a.watch.connected = false
     a.watch.connecting = false
     if !in_watch_group(a) { a.watch.group_password = "" }
@@ -61,11 +74,12 @@ pub fn watch_disconnected(mut a: App, code: i32) {
 }
 
 priv fn watch_now(a: App) -> i64 {
-    if a.wall_ms > 0 { a.wall_ms } else { a.now_ms }
+    if a.now_ms > 0 { a.now_ms } else { a.wall_ms }
 }
 
 priv fn watch_ready(mut a: App) {
-    if !a.watch.connected || !a.player.ready || a.player.id.is_empty() || a.watch.member_id.is_empty() { return }
+    if !a.watch.connected || !a.player.ready || a.watch.pending_position || a.player.seeking || a.player.buffering || !a.player.error.is_empty() ||
+        !a.watch.actions.playback.is_empty() || a.player.id.is_empty() || a.watch.member_id.is_empty() { return }
     let revision = wire.integer(a.watch.active_json, "revision")
     if revision == a.watch.ready_revision { return }
     let pb = wire.field(a.watch.active_json, "playback")
@@ -89,8 +103,10 @@ priv fn share_watch_buffer(mut a: App) {
 
 priv fn watch_target(a: App, pb: str) -> f64 {
     let playback = std.json.decode<wire.WatchPlayback>(pb) ?? { return client.real(pb, "positionSeconds") }
-    if a.wall_ms <= 0 || playback.updatedAtMs <= 0 || !playback.waitingFor.is_empty() { return playback.positionSeconds }
-    wire.watch_position(playback, a.wall_ms + a.watch.clock_offset_ms)
+    let now = a.watch.clock.at(watch_now(a),a.wall_ms+a.watch.clock_offset_ms)
+    let position = if playback.updatedAtMs <= 0 || !playback.waitingFor.is_empty() { playback.positionSeconds }
+        else { wire.watch_position(playback,now) }
+    if a.player.duration > 0.0 && a.player.id == playback.itemId { std.num.min(position,a.player.duration) } else { position }
 }
 
 pub fn watch_heartbeat(mut a: App) {
@@ -431,6 +447,8 @@ pub fn handle_watch_action(mut a: App, name: str, id: str) -> bool {
         }
         "watch-leave" => {
             watch_send(mut a, "{\"type\":\"leave\"}")
+            reset_correction(mut a)
+            a.watch.catchup_seeks = 0
             a.watch.active_json = ""
             a.watch.rejoining = false
             a.watch.group_password = ""
@@ -508,6 +526,81 @@ pub fn group_status(watch: WatchState) -> str {
     if wire.flag(pb, "paused") { "Paused" } else { "Playing" }
 }
 
+priv fn apply_watch_group(mut a: App, g: str) {
+    let current = wire.text(a.watch.active_json,"id")
+    let next = wire.text(g,"id")
+    let revision = wire.integer(a.watch.active_json,"revision")
+    let incoming = wire.integer(g,"revision")
+    if !a.watch.actions.accepts(current,revision,next,incoming) { return }
+    let changed = next != current || revision != incoming
+    let held = !a.watch.waiting_summary.is_empty() && next == current
+    let previous = wire.field(a.watch.active_json,"playback")
+    if changed {
+        reset_correction(mut a)
+        a.watch.pending_position = false
+    }
+    if next != current {
+        a.watch.ready_revision = -1
+        a.watch.last_buffer_ms = -1
+        a.watch.catchup_seeks = 0
+    }
+    a.watch.active_json = if g == "null" { "" } else { g.clone() }
+    if !a.watch.active_json.is_empty() {
+        a.watch.rejoining = false
+        a.watch.error = ""
+        clear_group_draft(mut a)
+    }
+    if a.watch.active_json.is_empty() {
+        a.watch.waiting_summary = ""
+        a.watch.group_password = ""
+        return
+    }
+    let pb = wire.field(a.watch.active_json, "playback")
+    if pb.is_empty() || pb == "null" {
+        a.watch.waiting_summary = ""
+        if !a.player.id.is_empty() {
+            let dest = if a.previous.is_empty() || a.previous == "/player" { "/" } else { a.previous.clone() }
+            stop_playback(mut a)
+            a.set_route(dest, "")
+            a.emit(cmd_navigate(a.path, false))
+        }
+        return
+    }
+    let waiting = wire.elements(wire.field(pb, "waitingFor"))
+    if !waiting.is_empty() {
+        let names = waiting_for(a.watch, waiting)
+        a.watch.waiting_summary = if names.is_empty() { "Starting for everyone…" } else { "Waiting for ${std.text.join(names, ", ")}…" }
+    } else {
+        a.watch.waiting_summary = ""
+    }
+    let item_id = wire.text(pb, "itemId")
+    let paused = wire.flag(pb, "paused") || !waiting.is_empty()
+    if item_id.is_empty() { return }
+    if changed && wire.has(pb,"positionSeconds") {
+        // Releasing a hold should keep the media the player just buffered.
+        let released = held && !paused && wire.text(previous,"itemId") == item_id &&
+            client.real(previous,"positionSeconds") == client.real(pb,"positionSeconds")
+        a.watch.pending_position = !released
+    }
+    if a.player.id != item_id {
+        let pos = watch_target(a,pb)
+        a.watch.last_buffer_ms = -1
+        if !a.player.id.is_empty() { stop_playback(mut a) }
+        start_playback(mut a, item_id, pb, pos, paused)
+        return
+    }
+    if a.player.paused != paused {
+        a.player.paused = paused
+        if a.desktop {
+            a.emit(cmd_desktop_player("pause", "{\"session\":${wire.quote(a.player.session_id)},\"paused\":$paused}"))
+        } else {
+            a.emit(cmd_web_media("pause", if paused { "true" } else { "false" }))
+        }
+    }
+    align_group_playback(mut a,pb)
+    if !waiting.is_empty() { watch_ready(mut a) }
+}
+
 pub fn handle_watch_message(mut a: App, payload: str) {
     let kind = wire.text(payload, "type")
     match kind {
@@ -523,6 +616,7 @@ pub fn handle_watch_message(mut a: App, payload: str) {
             a.watch.ready_revision = -1
             a.watch.last_buffer_ms = -1
             a.watch.clock = client.WatchClock {}
+            a.watch.clock_offset_ms = 0
             a.watch.reconnecting = false
             a.watch.retry_attempts = 0u32
             a.watch.error = ""
@@ -539,7 +633,7 @@ pub fn handle_watch_message(mut a: App, payload: str) {
             a.watch.last_pong = now
             if sent > 0 && srv > 0 {
                 a.watch.clock.measure(sent, srv, now)
-                a.watch.clock_offset_ms = a.watch.clock.anchor - a.watch.clock.received
+                a.watch.clock_offset_ms = a.watch.clock.at(now,a.wall_ms) - a.wall_ms
             }
         }
         "groups" => {
@@ -552,73 +646,15 @@ pub fn handle_watch_message(mut a: App, payload: str) {
         }
         "state" => {
             let g = wire.field(payload, "group")
-            if wire.text(g, "id") != wire.text(a.watch.active_json, "id") {
-                a.watch.ready_revision = -1
-                a.watch.last_buffer_ms = -1
-            }
-            a.watch.active_json = if g == "null" { "" } else { g.clone() }
-            if !a.watch.active_json.is_empty() {
-                a.watch.rejoining = false
-                a.watch.error = ""
-                clear_group_draft(mut a)
-            }
-            if a.watch.active_json.is_empty() {
-                a.watch.waiting_summary = ""
-                a.watch.group_password = ""
-                return
-            }
-            let pb = wire.field(a.watch.active_json, "playback")
-            if pb.is_empty() || pb == "null" {
-                a.watch.waiting_summary = ""
-                if !a.player.id.is_empty() {
-                    let dest = if a.previous.is_empty() || a.previous == "/player" { "/" } else { a.previous.clone() }
-                    stop_playback(mut a)
-                    a.set_route(dest, "")
-                    a.emit(cmd_navigate(a.path.clone(), false))
-                }
-                return
-            }
-            let waiting = wire.elements(wire.field(pb, "waitingFor"))
-            if !waiting.is_empty() {
-                let names = waiting_for(a.watch, waiting)
-                a.watch.waiting_summary = if names.is_empty() { "Starting for everyone…" } else { "Waiting for ${std.text.join(names, ", ")}…" }
-            } else {
-                a.watch.waiting_summary = ""
-            }
-            let item_id = wire.text(pb, "itemId")
-            let pos = watch_target(a, pb)
-            let paused = wire.flag(pb, "paused") || !waiting.is_empty()
-            if !item_id.is_empty() {
-                if a.player.id != item_id {
-                    a.watch.last_buffer_ms = -1
-                    if !a.player.id.is_empty() { stop_playback(mut a) }
-                    start_playback(mut a, item_id, pb, pos, paused)
-                } else {
-                    if !waiting.is_empty() { watch_ready(mut a) }
-                    // Synchronize pause & drift on already-playing title
-                    if a.player.paused != paused {
-                        a.player.paused = paused
-                        if a.desktop {
-                            a.emit(cmd_desktop_player("pause", "{\"session\":${wire.quote(a.player.session_id)},\"paused\":$paused}"))
-                        } else {
-                            a.emit(cmd_web_media("pause", if paused { "true" } else { "false" }))
-                        }
-                    }
-                    let drift = pos - a.player.position
-                    a.watch.drift_ms = (drift * 1000.0).round().to_i64()
-                    if drift > 1.2 || drift < -1.2 {
-                        a.watch.catchup_seeks += 1u32
-                        a.player.position = pos
-                        if a.desktop {
-                            a.emit(cmd_desktop_player("seek", "{\"session\":${wire.quote(a.player.session_id)},\"seconds\":$pos}"))
-                        } else {
-                            a.emit(cmd_web_media("seek", "$pos"))
-                        }
-                    }
-                }
-            }
+            if a.watch.actions.playback.is_empty() { apply_watch_group(mut a,g) }
+            else { a.watch.pending_group = g }
         }
         "reply" => {
+            // The server can send the new group state before acknowledging our action.
+            if a.watch.actions.answered(wire.text(payload,"requestId")) && !a.watch.pending_group.is_empty() {
+                let pending = std.mem.replace(mut a.watch.pending_group,"")
+                apply_watch_group(mut a,pending)
+            }
             let err_msg = wire.text(payload, "error")
             if err_msg.is_empty() && wire.field(payload, "ok") == "false" {
                 err_msg = wire.text(payload, "message")

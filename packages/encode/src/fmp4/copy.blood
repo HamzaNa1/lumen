@@ -1,0 +1,96 @@
+namespace encode
+
+@derive(Copy)
+priv struct CopyLane {
+    active: bool = false
+    lane: u64 = 0
+    index: u64 = 0
+    rate: u64 = 0
+    length: u64 = 0
+    clock: player.DecodeClock = player.DecodeClock {}
+}
+
+priv fn audio_copy(track: player.Track, lane: u64, mut desc: stream.Mp4Track) -> CopyLane fails { player.Error } {
+    if track.codec_name() != "aac" || track.config.len() < 2 || track.config.len() > 104 ||
+        track.channels == 0 || track.channels > 8 || track.rate < 1000 || track.rate > 768000 { fail .Unsupported }
+    // An edit can end partway through an AAC access unit. Preserve the decoder's lead-in.
+    let start = if track.samples.is_empty() { 0.0 } else { track.samples[0].pts }
+    if !(start >= -60.0) { fail .Malformed }
+    let preroll = (std.num.max(0.0,-start)*track.rate.to_f64()).round().to_u64()
+    let clock = player.DecodeClock { preroll,shift:preroll.to_f64()/track.rate.to_f64() }
+    desc = stream.Mp4Track { channels:track.channels,rate:track.rate,config:track.config.clone(),preroll:preroll.to_u32() }
+    CopyLane { active:true,lane,rate:track.rate,clock }
+}
+
+priv fn video_copy(track: player.Track, lane: u64, mut desc: stream.Mp4Track, cancelled: () -> bool) -> CopyLane fails { player.Error } {
+    if track.codec_name() != "h264" || track.config.len() < 7 || track.config.len() > 1048576 ||
+        track.width == 0 || track.width > 65535 || track.height == 0 || track.height > 65535 { fail .Unsupported }
+    let length = 4u64
+    let config = track.config
+    let avcc = if config[0] == 1 {
+        length = (config[4]&3).to_u64()+1
+        let normalized = config.clone()
+        normalized[4] |= 3
+        move normalized
+    } else {
+        let (sps,pps) = player.avc_sets(config)?
+        stream.avc_config(sps,pps) ?? { fail .Malformed }
+    }
+    let clock = track.decode_clock(cancelled)?
+    desc = stream.Mp4Track { width:track.width,height:track.height,config:move avcc,preroll:clock.preroll.to_u32() }
+    CopyLane { active:true,lane,rate:90000,length,clock }
+}
+
+priv fn copy_avc(data: [u8], length: u64) -> Vec<u8> fails { player.Error } {
+    let out = std.bytes.Bytes.new()
+    let at = 0u64
+    let units = 0u64
+    while at < data.len() {
+        if at+length > data.len() || units >= 4096 { fail .Malformed }
+        let size = 0u64
+        for i in 0u64..length { size = (size<<8)|data[at+i].to_u64() }
+        at += length
+        if size == 0 || size > data.len()-at || data[at]&128 != 0 { fail .Malformed }
+        if length != 4 {
+            out.push_u32_be(size.to_u32())
+            out.push_bytes(data[at..at+size])
+        }
+        at += size
+        units += 1
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn copy_packets(mut src: Source, mut c: CopyLane, mut run: stream.SampleRun, through: f64, last: bool,
+    load: (u64,u64) -> std.bytes.Bytes, cancelled: () -> bool) fails { player.Error } {
+    if !c.active { return }
+    let video = c.length != 0
+    let hz = c.rate.to_f64()
+    let steps = 0u64
+    while src.playback.sample(c.lane,c.index) is .Some(sample) {
+        if steps >= 4096 || cancelled() { fail .Limit }
+        steps += 1
+        if !(sample.pts >= -31536000.0 && sample.pts <= 31536000.0 &&
+            sample.duration >= 0.0 && sample.duration <= 3600.0) { fail .Malformed }
+        let time = if video { src.playback.decode_time(c.lane,c.index,c.clock) ?? { fail .Malformed } } else { sample.pts }
+        if !last && time+0.000001 >= through { break }
+        let decode = if video { time } else { time+c.clock.shift }
+        if !(decode >= -0.5/hz && decode <= 31536000.0) { fail .Limit }
+        if video && c.index == 0 && !sample.key { fail .Video }
+        let pts = (std.num.max(0.0,sample.pts*hz+c.clock.preroll.to_f64())).round().to_u64()
+        let dts = (std.num.max(0.0,decode)*hz).round().to_u64()
+        let span = if sample.duration > 0.0 { sample.duration } else if video { 1.0/24.0 } else { 1024.0/hz }
+        let next = if video { src.playback.decode_time(c.lane,c.index+1,c.clock) ?? (decode+span) } else { decode+span }
+        if !(next > decode && next <= decode+3600.0) { fail .Malformed }
+        let duration = std.num.max(1u64,(next*hz).round().to_u64()-dts)
+        let n = sample.size.to_u64()
+        if n == 0 || n > player.MAX_PACKET { fail .Limit }
+        let bytes = src.reader.fetch(sample.offset,n,65536,load,cancelled)?
+        let replaced = src.playback.repack(c.lane,c.index,bytes[..n])?
+        let packet = if replaced.is_empty() { bytes[..n] } else { replaced.view_of() }
+        let avc = if video { copy_avc(packet,c.length)? } else { [] }
+        let payload = if avc.is_empty() { packet } else { avc.view_of() }
+        run.push(payload,pts,dts,duration,sample.key) ?? { fail .Malformed }
+        c.index += 1
+    }
+}

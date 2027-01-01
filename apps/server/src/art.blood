@@ -1,6 +1,6 @@
 namespace server
 
-priv const MAX_ART: u64 = 20971520
+priv const MAX_ART: u64 = encode.MAX_ARTWORK
 
 priv struct Image {
     mime: str = ""

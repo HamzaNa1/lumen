@@ -18,6 +18,8 @@ pub struct Frame {
     priv has_alpha: bool = false
     priv texture_width: u64 = 0
     priv texture_height: u64 = 0
+    priv surface_slot: u64 = 0
+    priv transform: DisplayLayout = DisplayLayout {}
 }
 
 pub fn Frame.empty() -> Frame { Frame {} }
@@ -72,6 +74,11 @@ pub struct RgbBuffer {
 pub fn RgbBuffer.empty() -> RgbBuffer { RgbBuffer {} }
 
 pub fn Frame.take_rgb(mut frame: Frame) -> RgbBuffer {
+    if frame.hardware() && frame.texture_width != 0 {
+        frame.texture_width = 0
+        frame.texture_height = 0
+        return RgbBuffer { pixels: std.mem.replace(mut frame.expanded,[]) }
+    }
     let buf = std.mem.replace(mut frame.retained,RgbBuffer {})
     buf.pixels = std.mem.replace(mut frame.pixels,[])
     move buf
@@ -206,8 +213,26 @@ priv fn take_wide(mut pool: Vec<VideoBuffer>, len: u64) -> VideoBuffer {
     VideoBuffer { samples: Vec.filled(len,0i16) }
 }
 
+priv fn recycle_bytes(mut pool: Vec<VideoBuffer>, move bytes: Vec<u8>) {
+    if bytes.is_empty() || pool.len() >= 4 { return }
+    pool.push(VideoBuffer { bytes: move bytes })
+}
+
+priv fn take_bytes(mut pool: Vec<VideoBuffer>, len: u64) -> VideoBuffer {
+    while !pool.is_empty() {
+        let buf = pool.pop() ?? { break }
+        if buf.bytes.len() == len { return move buf }
+    }
+    VideoBuffer { bytes: Vec.filled(len,0u8) }
+}
+
+priv fn video_buffer(move s: PlanarSource) -> VideoBuffer {
+    VideoBuffer { samples: move s.samples, bytes: move s.bytes, versions: move s.versions, flat: move s.flat, blocks: move s.blocks, stride: s.stride, alternating: s.alternating }
+}
+
 pub struct VideoRenderer {
     priv colors: ColorOutput = ColorOutput {}
+    priv surface_samples: Vec<i16> = []
 }
 
 pub fn VideoRenderer.new() -> VideoRenderer { VideoRenderer {} }
@@ -240,7 +265,7 @@ priv fn render_samples(mut r: VideoRenderer, mut frame: Frame, width: u64, heigh
         rgb.pixel_aspect = frame.pixel_aspect
         rgb.chroma = frame.chroma
         frame = move rgb
-        spent = VideoBuffer { samples: move s.samples, bytes: move s.bytes, versions: move s.versions, flat: move s.flat, blocks: move s.blocks, stride: s.stride, alternating: s.alternating }
+        spent = video_buffer(move s)
     }
     frame.prepare_texture(width,height)
     spent
@@ -320,12 +345,18 @@ priv fn copy_samples(mut out: [i16], dest: u64, src: [i16], from: u64, width: u6
     }
 }
 
+@inline(always)
 @overflow(wrap)
-priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16], both: bool) {
-    if !both { copy_samples(mut out,start,a,0,w); return }
+priv fn blend_samples(mut out: [i16], start: u64, w: u64, a: [i16], b: [i16]) {
     let k = 0u64
-    let one = std.simd.i16x8.splat(1)
-    while k+8 <= w {
+    let round = std.simd.i16x16.splat(1)
+    while k+16 <= w {
+        let v = (std.simd.i16x16.load_slice(a,k)+std.simd.i16x16.load_slice(b,k)+round)>>round
+        std.simd.i16x16.store_slice(v,mut out,start+k)
+        k += 16
+    }
+    if k+8 <= w {
+        let one = std.simd.i16x8.splat(1)
         let v = (std.simd.i16x8.load_slice(a,k)+std.simd.i16x8.load_slice(b,k)+one)>>one
         std.simd.i16x8.store_slice(v,mut out,start+k)
         k += 8
@@ -406,9 +437,7 @@ pub fn Avc.decode(mut decoder: Avc, data: [u8], display: bool) -> Frame needs { 
     avc_decode(mut decoder,data,display,mut queued,0)?
 }
 
-priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64, move plan: VideoPlan = .None) -> Frame needs { std.tasks.Tasks } fails { Error } {
-    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
-    let pic = access_unit(mut decoder,mut queued,data,move plan)?
+priv fn avc_wrap_picture(mut decoder: Avc, move pic: Picture, display: bool, mut queued: Vec<QueuedFrame>, id: u64) -> Frame {
     let frame = Frame {}
     if display {
         let s = decoder.config.sps
@@ -420,19 +449,30 @@ priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<
         let top = s.top.to_u64()
         let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
         chroma_site(mut signal,s.location)
-        if decoder.colors.deferred && s.chroma < 2 && !pic.yuv.is_empty() {
+        if decoder.colors.deferred && s.chroma < 2 && (!pic.yuv.is_empty() || !pic.bytes.is_empty()) {
             let source = PlanarSource { signal, stride, rows, left, top, versions: pic.versions.clone() }
-            if pic.reference && s.refs != 0 && id != 0 {
-                pic.display_id = id
-                source.reference = id
-                source.pending_samples = pic.yuv.len()
-            } else if pic.reference && s.refs != 0 { source.samples = pic.yuv.clone() }
-            else { source.samples = std.mem.replace(mut pic.yuv,[]) }
+            if !pic.bytes.is_empty() {
+                if pic.reference && s.refs != 0 && id != 0 {
+                    pic.display_id = id
+                    source.reference = id
+                } else if pic.reference && s.refs != 0 { source.bytes = pic.bytes.clone() }
+                else { source.bytes = std.mem.replace(mut pic.bytes,[]) }
+            } else {
+                if pic.reference && s.refs != 0 && id != 0 {
+                    pic.display_id = id
+                    source.reference = id
+                    source.pending_samples = pic.yuv.len()
+                } else if pic.reference && s.refs != 0 { source.samples = pic.yuv.clone() }
+                else { source.samples = std.mem.replace(mut pic.yuv,[]) }
+            }
             frame = Frame {
                 width, height, depth: s.depth, pixel_aspect: s.aspect,
                 chroma: if s.chroma == 0 { 400i64 } else { 420i64 },
                 source: move source
             }
+        } else if !pic.bytes.is_empty() {
+            frame = output420(mut decoder.colors,signal,pic.bytes,[],8,stride,rows,left,top,width,height)
+            frame.pixel_aspect = s.aspect
         } else {
             frame = cropped_frame(mut decoder.colors,signal,pic.yuv,s.depth,s.chroma,
                 stride,rows,left,top,width,height,s.aspect)
@@ -440,6 +480,12 @@ priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<
     }
     store_reference(mut decoder,mut queued,move pic)
     frame
+}
+
+priv fn avc_decode(mut decoder: Avc, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64, move plan: VideoPlan = .None) -> Frame needs { std.tasks.Tasks } fails { Error } {
+    if !display && disposable(data,decoder.config.length_size)? { return Frame {} }
+    let pic = access_unit(mut decoder,mut queued,data,move plan)?
+    avc_wrap_picture(mut decoder,move pic,display,mut queued,id)
 }
 
 @inline

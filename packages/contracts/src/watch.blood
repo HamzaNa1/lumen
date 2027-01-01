@@ -7,6 +7,12 @@ pub const BUFFER_REPORT_MS: i64 = 2000
 pub const READY_BUFFER: f64 = 5.0
 
 @derive(std.Json)
+pub struct WatchSpeed {
+    session: str
+    speed: f64
+}
+
+@derive(std.Json)
 pub struct WatchMember {
     id: str
     displayName: str
