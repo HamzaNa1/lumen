@@ -17,7 +17,7 @@ pub struct SurfaceFormat {
 }
 
 @derive(Copy, Eq)
-pub enum HardwareInput { Dxva, Packet }
+pub enum HardwareInput { Dxva, Packet, Vaapi }
 
 @derive(Copy, Eq)
 pub enum HardwareMode {
@@ -92,7 +92,7 @@ priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
 priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Option<DevicePicture> fails { Error } {
     if packet.len() > 16*1024*1024 { fail .Limit }
     if backend == .Packet && !(p.v is .H265 { .. }) { return .Some(packet_picture(mut p,packet,mode)?) }
-    if p.v is .H264 { .. } { return .Some(avc_dxva(mut p,packet,mode)?) }
+    if p.v is .H264 { .. } { return .Some(avc_dxva(mut p,packet,mode,backend)?) }
     hevc_dxva(mut p,packet,mode,backend)?
 }
 
@@ -109,4 +109,58 @@ priv fn dxva_nal(mut job: DevicePicture, nal: [u8], last: bool) {
     job.slices.push_u32_le(start.to_u32())
     job.slices.push_u32_le((job.stream.len()-start).to_u32())
     job.slices.push_u16_le(0)
+}
+
+// Some VA drivers consume the entire Annex B stream. Others use the offset of each raw NAL.
+priv fn va_nal(mut slices: std.bytes.Bytes, mut stream: std.bytes.Bytes, nal: [u8]) {
+    stream.push_bytes([0u8,0,1])
+    slices.push_u32_le(nal.len().to_u32())
+    slices.push_u32_le(stream.len().to_u32())
+    slices.push_u32_le(0)
+    stream.push_bytes(nal)
+}
+
+test "VA-API submits only delimited VCL slices and their unprefixed offsets" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["hevc-tiles.mkv","motion-hevc.mp4","avc-batch.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let mode = p.hardware_mode(.Vaapi)
+            assert mode == .Pending
+            let count = 0u64
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        if p.supply_hardware(move bytes,mode,.Vaapi)? is .Some(job) {
+                            let hevc = job.format.codec == tag("hvc1")
+                            let size = if hevc { 264u64 } else { 3128u64 }
+                            assert job.parameters.len() >= (if hevc { 604u64 } else { 672u64 })
+                            let s = job.slices.view_of()
+                            let payload = job.stream.view_of()
+                            assert !s.is_empty() && s.len()%size == 0
+                            if name == "hevc-tiles.mkv" { assert s.len() == 4*size }
+                            let end = 0u64
+                            for n in 0u64..s.len()/size {
+                                let offset = std.bytes.load_u32_le(s,n*size+4).to_u64()
+                                assert offset == end+3 && payload[end] == 0 && payload[end+1] == 0 && payload[end+2] == 1
+                                let kind = annex_type(payload[offset],hevc)
+                                if hevc { assert kind <= 31 } else { assert kind == 1 || kind == 5 }
+                                end = offset+std.bytes.load_u32_le(s,n*size).to_u64()
+                            }
+                            assert end == payload.len()
+                            mode = .Active { format: job.format }
+                            count += 1
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            assert count > 0
+        }
+    }
 }

@@ -1,0 +1,322 @@
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <va/va.h>
+#include <va/drm/va_drm.h>
+#include <va/va_vpp.h>
+
+enum { AVC = 0x61766331, HEVC = 0x68766331, VP9 = 0x76703039, MAX_SURFACES = 18 };
+
+#define VA_API(X) \
+    X(vaInitialize) X(vaTerminate) X(vaQueryVendorString) X(vaCreateConfig) X(vaDestroyConfig) \
+    X(vaCreateSurfaces) X(vaDestroySurfaces) X(vaCreateContext) X(vaDestroyContext) \
+    X(vaBeginPicture) X(vaRenderPicture) X(vaEndPicture) X(vaSyncSurface) \
+    X(vaCreateBuffer) X(vaDestroyBuffer) X(vaMapBuffer) X(vaUnmapBuffer) \
+    X(vaGetImage) X(vaCreateImage) X(vaDestroyImage) X(vaDeriveImage)
+
+typedef struct {
+    void *lib, *drm;
+    int fd, initialized;
+    VADisplay dpy;
+    uint32_t codec, depth, width, height, matrix, count, allocated;
+    VAContextID context, vpp;
+    VAConfigID config, processing;
+    VASurfaceID frames[MAX_SURFACES], rgb;
+    uint32_t fourcc, rgb_width, rgb_height;
+    VARectangle crop;
+    VAImage staging;
+    __typeof__(vaGetDisplayDRM) *get_display;
+    __typeof__(vaSyncSurface2) *sync_surface;
+#define MEMBER(name) __typeof__(name) *name;
+    VA_API(MEMBER)
+#undef MEMBER
+} Decoder;
+
+static int load_va(Decoder *d) {
+    d->lib = dlopen("libva.so.2", RTLD_NOW | RTLD_LOCAL);
+    d->drm = dlopen("libva-drm.so.2", RTLD_NOW | RTLD_LOCAL);
+    if (!d->lib || !d->drm) return 0;
+#define LOAD(name) if (!(d->name = dlsym(d->lib, #name))) return 0;
+    VA_API(LOAD)
+#undef LOAD
+    d->get_display = dlsym(d->drm, "vaGetDisplayDRM");
+    d->sync_surface = dlsym(d->lib, "vaSyncSurface2");
+    return d->get_display != NULL;
+}
+
+static void clear_output(Decoder *d) {
+    if (d->staging.image_id != VA_INVALID_ID) d->vaDestroyImage(d->dpy, d->staging.image_id);
+    if (d->vpp != VA_INVALID_ID) d->vaDestroyContext(d->dpy, d->vpp);
+    if (d->rgb != VA_INVALID_ID) d->vaDestroySurfaces(d->dpy, &d->rgb, 1);
+    d->vpp = d->rgb = d->staging.image_id = VA_INVALID_ID;
+}
+
+static void close_device(Decoder *d) {
+    if (d->initialized) {
+        clear_output(d);
+        if (d->processing != VA_INVALID_ID) d->vaDestroyConfig(d->dpy, d->processing);
+        if (d->context != VA_INVALID_ID) d->vaDestroyContext(d->dpy, d->context);
+        if (d->allocated) d->vaDestroySurfaces(d->dpy, d->frames, (int)d->count);
+        if (d->config != VA_INVALID_ID) d->vaDestroyConfig(d->dpy, d->config);
+        d->vaTerminate(d->dpy);
+    }
+    if (d->fd >= 0) close(d->fd);
+    d->fd = -1;
+    d->initialized = d->allocated = 0;
+    d->context = d->config = d->processing = VA_INVALID_ID;
+}
+
+void lumen_video_close(uintptr_t handle) {
+    Decoder *d = (Decoder *)handle;
+    if (!d) return;
+    close_device(d);
+    if (d->drm) dlclose(d->drm);
+    if (d->lib) dlclose(d->lib);
+    free(d);
+}
+
+static int open_device(Decoder *d, const char *path, VAProfile profile) {
+    d->fd = open(path, O_CLOEXEC | O_NOFOLLOW | O_RDWR);
+    if (d->fd < 0) return 0;
+    struct stat st;
+    if (fstat(d->fd, &st) || !S_ISCHR(st.st_mode)) return 0;
+    d->dpy = d->get_display(d->fd);
+    if (!d->dpy) return 0;
+    int major, minor;
+    if (d->vaInitialize(d->dpy, &major, &minor) != VA_STATUS_SUCCESS) return 0;
+    d->initialized = 1;
+    const char *vendor = d->vaQueryVendorString(d->dpy);
+    if (!vendor || strstr(vendor, "llvmpipe") || strstr(vendor, "softpipe")) return 0;
+    uint32_t rt = d->depth == 10 ? VA_RT_FORMAT_YUV420_10 : VA_RT_FORMAT_YUV420;
+    VAConfigAttrib attr = {VAConfigAttribRTFormat, rt};
+    if (d->vaCreateConfig(d->dpy, profile, VAEntrypointVLD, &attr, 1, &d->config)) return 0;
+    VASurfaceAttrib fmt = {
+        .type = VASurfaceAttribPixelFormat, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+        .value = {.type = VAGenericValueTypeInteger, .value.i = d->depth == 10 ? VA_FOURCC_P010 : VA_FOURCC_NV12}
+    };
+    if (d->vaCreateSurfaces(d->dpy, rt, d->width, d->height, d->frames, d->count, &fmt, 1)) return 0;
+    d->allocated = 1;
+    if (d->vaCreateContext(d->dpy, d->config, (int)d->width, (int)d->height, VA_PROGRESSIVE,
+                           d->frames, (int)d->count, &d->context)) return 0;
+    return !d->vaCreateConfig(d->dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &d->processing);
+}
+
+uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, uint32_t coded_w, uint32_t coded_h,
+                           uint32_t depth, uint32_t count, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
+    if (coded_w > 4096 || coded_h > 2304 || !width || !height || left >= coded_w || top >= coded_h ||
+        width > coded_w - left || height > coded_h - top || (width | height | left | top) & 1 ||
+        (depth != 8 && depth != 10) || !count || count > MAX_SURFACES || (matrix != 1 && matrix != 6)) return 0;
+    VAProfile id;
+    if (codec == AVC && depth == 8)
+        id = profile == 66 ? VAProfileH264ConstrainedBaseline : profile == 77 ? VAProfileH264Main : VAProfileH264High;
+    else if (codec == HEVC) id = depth == 10 ? VAProfileHEVCMain10 : VAProfileHEVCMain;
+    else if (codec == VP9) id = depth == 10 ? VAProfileVP9Profile2 : VAProfileVP9Profile0;
+    else return 0;
+    Decoder *d = calloc(1, sizeof(*d));
+    if (!d) return 0;
+    d->fd = -1;
+    d->context = d->config = d->vpp = d->processing = d->rgb = d->staging.image_id = VA_INVALID_ID;
+    d->width = coded_w;
+    d->height = coded_h;
+    d->count = count;
+    d->depth = depth;
+    d->codec = codec;
+    d->matrix = matrix;
+    d->crop = (VARectangle){(int16_t)left, (int16_t)top, (uint16_t)width, (uint16_t)height};
+    if (load_va(d)) {
+        for (int i = 128; i < 144; ++i) {
+            char path[40];
+            snprintf(path, sizeof(path), "/dev/dri/renderD%d", i);
+            if (open_device(d, path, id)) return (uintptr_t)d;
+            close_device(d);
+        }
+    }
+    lumen_video_close((uintptr_t)d);
+    return 0;
+}
+
+static int submit(Decoder *d, VAContextID context, VASurfaceID target, VABufferID *buffers, int count) {
+    if (d->vaBeginPicture(d->dpy, context, target)) return 0;
+    VAStatus status = d->vaRenderPicture(d->dpy, context, buffers, count);
+    return !d->vaEndPicture(d->dpy, context) && !status;
+}
+
+static int surface(Decoder *d, VASurfaceID *id) {
+    if (*id == VA_INVALID_ID) return 1;
+    if (*id >= d->count) return 0;
+    *id = d->frames[*id];
+    return 1;
+}
+
+// Blood writes the stable little-endian libva records, using temporary slot numbers in place of driver surface IDs.
+_Static_assert(sizeof(VAPictureParameterBufferH264) == 672 && sizeof(VAIQMatrixBufferH264) == 240 &&
+               sizeof(VASliceParameterBufferH264) == 3128, "AVC VLD layout");
+_Static_assert(sizeof(VAPictureParameterBufferHEVC) == 604 && sizeof(VAIQMatrixBufferHEVC) == 1016 &&
+               sizeof(VASliceParameterBufferHEVC) == 264, "HEVC VLD layout");
+
+static int buffer(Decoder *d, VABufferID *id, VABufferType type, size_t size, size_t count, const void *data) {
+    return !d->vaCreateBuffer(d->dpy, d->context, type, (uint32_t)size, (uint32_t)count, (void *)data, id);
+}
+
+static int avc_buffers(Decoder *d, uint32_t slot, VABufferID *ids, const uint8_t *params, size_t size,
+                       const uint8_t *matrix, size_t matrix_size, const uint8_t *slices, size_t bytes) {
+    VAPictureParameterBufferH264 pic;
+    const size_t unit = sizeof(VASliceParameterBufferH264);
+    if (size != sizeof(pic) || matrix_size != sizeof(VAIQMatrixBufferH264) || bytes % unit || bytes / unit > 1024) return 0;
+    memcpy(&pic, params, sizeof(pic));
+    if (pic.CurrPic.picture_id != slot || !surface(d, &pic.CurrPic.picture_id)) return 0;
+    for (unsigned i = 0; i < 16; i++) {
+        if (!surface(d, &pic.ReferenceFrames[i].picture_id)) return 0;
+    }
+    if (!buffer(d, &ids[0], VAPictureParameterBufferType, sizeof(pic), 1, &pic) ||
+        !buffer(d, &ids[1], VAIQMatrixBufferType, matrix_size, 1, matrix)) return 0;
+    VASliceParameterBufferH264 *parts = malloc(bytes);
+    if (!parts) return 0;
+    memcpy(parts, slices, bytes);
+    int ok = 1;
+    for (size_t i = 0; ok && i < bytes / unit; i++) {
+        for (unsigned j = 0; j < 32; ++j) {
+            if (!surface(d, &parts[i].RefPicList0[j].picture_id) || !surface(d, &parts[i].RefPicList1[j].picture_id)) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    if (ok) ok = buffer(d, &ids[2], VASliceParameterBufferType, unit, bytes / unit, parts);
+    free(parts);
+    return ok;
+}
+
+static int hevc_buffers(Decoder *d, uint32_t slot, VABufferID *ids, const uint8_t *params, size_t size,
+                        const uint8_t *matrix, size_t matrix_size, const uint8_t *slices, size_t bytes) {
+    VAPictureParameterBufferHEVC pic;
+    const size_t unit = sizeof(VASliceParameterBufferHEVC);
+    if (size < sizeof(pic) || size > sizeof(pic) + 65535 * 4 || (size - sizeof(pic)) % 4 ||
+        (matrix_size && matrix_size != sizeof(VAIQMatrixBufferHEVC)) ||
+        bytes % unit || bytes / unit > 4096) return 0;
+    memcpy(&pic, params, sizeof(pic));
+    if (pic.CurrPic.picture_id != slot || !surface(d, &pic.CurrPic.picture_id)) return 0;
+    for (unsigned i = 0; i < 15; i++) {
+        if (!surface(d, &pic.ReferenceFrames[i].picture_id)) return 0;
+    }
+    return (size == sizeof(pic) || buffer(d, &ids[4], VASubsetsParameterBufferType, size - sizeof(pic), 1, params + sizeof(pic))) &&
+           buffer(d, &ids[0], VAPictureParameterBufferType, sizeof(pic), 1, &pic) &&
+           (!matrix_size || buffer(d, &ids[1], VAIQMatrixBufferType, matrix_size, 1, matrix)) &&
+           buffer(d, &ids[2], VASliceParameterBufferType, unit, bytes / unit, slices);
+}
+
+int lumen_video_submit(uintptr_t handle, uint32_t slot, const uint8_t *params, size_t size,
+                       const uint8_t *matrix, size_t matrix_size, const uint8_t *slices, size_t control_size,
+                       const uint8_t *data, size_t length) {
+    Decoder *d = (Decoder *)handle;
+    if (!d || slot >= d->count || !control_size || !length || length > 16 * 1024 * 1024) return 0;
+    VABufferID ids[5] = {VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID};
+    int ok = 0;
+    if (d->codec == AVC) ok = avc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
+    if (d->codec == HEVC) ok = hevc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
+    if (ok && buffer(d, &ids[3], VASliceDataBufferType, length, 1, data)) {
+        VABufferID render[5];
+        int n = 0;
+        const int order[] = {0, 1, 4, 2, 3};
+        for (int i = 0; i < 5; i++) if (ids[order[i]] != VA_INVALID_ID) render[n++] = ids[order[i]];
+        ok = submit(d, d->context, d->frames[slot], render, n);
+    } else ok = 0;
+    for (int i = 0; i < 5; i++) if (ids[i] != VA_INVALID_ID) d->vaDestroyBuffer(d->dpy, ids[i]);
+    return ok;
+}
+
+static int rgba_output(Decoder *d, uint32_t width, uint32_t height) {
+    if (d->vpp != VA_INVALID_ID && d->rgb_width == width && d->rgb_height == height) return 1;
+    clear_output(d);
+    const uint32_t formats[] = {VA_FOURCC_RGBA, VA_FOURCC_BGRA};
+    for (unsigned i = 0; i < 2; i++) {
+        VASurfaceAttrib fmt = {
+            .type = VASurfaceAttribPixelFormat, .flags = VA_SURFACE_ATTRIB_SETTABLE,
+            .value = {.type = VAGenericValueTypeInteger, .value.i = (int)formats[i]}
+        };
+        VASurfaceID rgb = VA_INVALID_ID;
+        if (d->vaCreateSurfaces(d->dpy, VA_RT_FORMAT_RGB32, width, height, &rgb, 1, &fmt, 1)) continue;
+        VAContextID vpp;
+        if (!d->vaCreateContext(d->dpy, d->processing, (int)width, (int)height, VA_PROGRESSIVE, &rgb, 1, &vpp)) {
+            d->vpp = vpp;
+            d->rgb = rgb;
+            d->fourcc = formats[i];
+            d->rgb_width = width;
+            d->rgb_height = height;
+            return 1;
+        }
+        d->vaDestroySurfaces(d->dpy, &rgb, 1);
+    }
+    return 0;
+}
+
+static int copy_image(Decoder *d, const VAImage *image, uint8_t *out) {
+    size_t width = d->rgb_width, height = d->rgb_height;
+    size_t pitch = image->pitches[0], start = image->offsets[0];
+    if (image->num_planes != 1 || image->width < width || image->height < height || pitch < width * 4 ||
+        start + pitch * (height-1) + width*4 > image->data_size) return 0;
+    uint32_t fmt = image->format.fourcc;
+    if (fmt != VA_FOURCC_RGBA && fmt != VA_FOURCC_BGRA && fmt != VA_FOURCC_RGBX && fmt != VA_FOURCC_BGRX) return 0;
+    void *base = NULL;
+    if (d->vaMapBuffer(d->dpy, image->buf, &base)) return 0;
+    if (base) {
+        for (size_t y = 0; y < height; y++) {
+            const uint8_t *restrict row = (const uint8_t *)base + start + y * pitch;
+            uint8_t *restrict dst = out + y * width * 4;
+            if (fmt == VA_FOURCC_RGBA) memcpy(dst, row, width * 4);
+            else if (fmt == VA_FOURCC_RGBX) {
+                for (size_t i = 0; i < width * 4; i += 4) {
+                    memcpy(dst + i, row + i, 3);
+                    dst[i+3] = 255;
+                }
+            } else {
+                for (size_t i = 0; i < width * 4; i += 4) {
+                    dst[i] = row[i+2];
+                    dst[i+1] = row[i+1];
+                    dst[i+2] = row[i];
+                    dst[i+3] = 255;
+                }
+            }
+        }
+    }
+    return !d->vaUnmapBuffer(d->dpy, image->buf) && base;
+}
+
+int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t height, uint8_t *out, size_t length) {
+    Decoder *d = (Decoder *)handle;
+    if (!d || slot >= d->count || !width || !height || width > d->crop.width || height > d->crop.height ||
+        length != (size_t)width * height * 4 || !rgba_output(d, width, height)) return 0;
+    VARectangle rect = {0, 0, (uint16_t)width, (uint16_t)height};
+    VAProcPipelineParameterBuffer p = {
+        .surface = d->frames[slot], .surface_region = &d->crop, .output_region = &rect,
+        .surface_color_standard = d->matrix == 1 ? VAProcColorStandardBT709 : VAProcColorStandardBT601,
+        .output_color_standard = VAProcColorStandardSRGB, .output_background_color = 0xff000000,
+        .input_color_properties.color_range = VA_SOURCE_RANGE_REDUCED,
+        .output_color_properties.color_range = VA_SOURCE_RANGE_FULL,
+        .filter_flags = VA_FRAME_PICTURE | VA_FILTER_SCALING_DEFAULT
+    };
+    VABufferID process;
+    if (d->vaCreateBuffer(d->dpy, d->vpp, VAProcPipelineParameterBufferType, sizeof(p), 1, &p, &process)) return 0;
+    int ok = submit(d, d->vpp, d->rgb, &process, 1);
+    d->vaDestroyBuffer(d->dpy, process);
+    if (!ok) return 0;
+    VAStatus status = d->sync_surface ? d->sync_surface(d->dpy, d->rgb, 500000000) : VA_STATUS_ERROR_UNIMPLEMENTED;
+    if (status == VA_STATUS_ERROR_UNIMPLEMENTED) status = d->vaSyncSurface(d->dpy, d->rgb);
+    if (status) return 0;
+    if (d->staging.image_id == VA_INVALID_ID) {
+        VAImage image;
+        if (!d->vaDeriveImage(d->dpy, d->rgb, &image)) {
+            ok = copy_image(d, &image, out);
+            d->vaDestroyImage(d->dpy, image.image_id);
+            if (ok) return 1;
+        }
+        VAImageFormat f = {.fourcc = d->fourcc, .byte_order = VA_LSB_FIRST, .bits_per_pixel = 32, .depth = 32};
+        if (d->vaCreateImage(d->dpy, &f, (int)width, (int)height, &d->staging)) return 0;
+    }
+    return !d->vaGetImage(d->dpy, d->rgb, 0, 0, width, height, d->staging.image_id) && copy_image(d, &d->staging, out);
+}

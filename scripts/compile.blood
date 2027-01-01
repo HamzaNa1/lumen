@@ -111,7 +111,7 @@ priv fn command(args: Vec<str>) needs { Hash, std.sys.Clock, std.sys.Random, std
             "fixture" => { server(true, true)?; return },
             "desktop" => { desktop(dev)?; return },
             "web" => { web()?; return },
-            "http" => { http_library()?; video_headers()?; return },
+            "http" => { http_library()?; video_headers()?; va_headers("apps/desktop/main/out")?; return },
             _ => {}
         }
     }

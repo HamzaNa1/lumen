@@ -118,6 +118,7 @@ priv fn run_tooling(args:Vec<str>, product_name:str) needs { std.sys.Env,std.sys
         }
     }
     if tests.contains("server.*") || tests.contains("bench.*") { video_headers()? }
+    if tests.contains("desktop.*") { va_headers("apps/desktop/main/out")? }
     if (tests.contains("net.*") || tests.contains("server.*") || tests.contains("bench.*") || tests.contains("desktop.*")) && !http_ready() { http_library()? }
     host.run(tests)?
     if tests.contains("build.*") {

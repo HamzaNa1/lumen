@@ -25,6 +25,11 @@ Package {
             "memcpy","calloc","free","waveOut*","CreateEventW","CloseHandle","WaitForSingleObject",
             "lumen_player_transfer","lumen_buffer_finished","lumen_video_*","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
         ]
+        linux: Link {
+            c_sources: ["native/vaapi_video.c"]
+            include_dirs: ["out/libva-2.17.0"]
+            libs: ["dl"]
+        }
         windows: Link { libs: ["kernel32","winmm","ws2_32","d3d11","dxgi"], c_sources: ["native/d3d11_video.c"] }
         macos: Link {
             frameworks: ["AudioToolbox","VideoToolbox","CoreMedia","CoreVideo","CoreFoundation"]

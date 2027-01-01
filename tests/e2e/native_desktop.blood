@@ -357,8 +357,7 @@ priv fn select_player_track(mut app: pw.NativeApp, name: str, value: str) -> str
 }
 
 priv fn verify_decoder(info: str) fails { wire.Error } {
-    if !host.windows() && !host.macos() { return }
-    let backend = if host.windows() { "D3D11" } else { "VideoToolbox" }
+    let backend = if host.windows() { "D3D11" } else if host.macos() { "VideoToolbox" } else { "VA-API" }
     let decoder = wire.text(info,"decoder")
     check(decoder.starts_with("$backend ") || decoder.contains("$backend unavailable"),
         "Expected a $backend picture or an unavailable hardware decoder ($info).")?

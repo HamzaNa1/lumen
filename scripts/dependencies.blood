@@ -41,18 +41,23 @@ priv fn http_library() needs { Hash, std.sys.Random, std.sys.Process, std.sys.Fs
 }
 priv const VIDEO_HEADERS: str = "apps/server/out"
 
-priv fn video_headers() needs { Hash,std.sys.Fs,std.sys.Random,std.sys.Process } fails { wire.Error } {
+priv fn va_headers(dir: str = VIDEO_HEADERS) needs { Hash,std.sys.Fs,std.sys.Random,std.sys.Process } fails { wire.Error } {
     if !host.linux() { return }
-    host.ensure_dir(VIDEO_HEADERS)?
-    let va = "$VIDEO_HEADERS/libva-2.17.0"
+    host.ensure_dir(dir)?
+    let va = "$dir/libva-2.17.0"
     if !host.file("$va/va/va_version.h") {
         checked_archive("https://codeload.github.com/intel/libva/tar.gz/refs/tags/2.17.0","$va.tar.gz",
             "8940541980ef998a36cd8f6ad905e81838ea4ddf56dc479ed2bebd12711e6001")?
-        host.run(["tar","-xzf","$va.tar.gz","-C",VIDEO_HEADERS.clone(),"libva-2.17.0/va"])?
+        host.run(["tar","-xzf","$va.tar.gz","-C",dir.clone(),"libva-2.17.0/va"])?
         let version = host.read("$va/va/va_version.h.in")?.replace("@VA_API_MAJOR_VERSION@","1")
             .replace("@VA_API_MINOR_VERSION@","17").replace("@VA_API_MICRO_VERSION@","0").replace("@VA_API_VERSION@","1.17.0")
         host.write("$va/va/va_version.h",version)?
     }
+}
+
+priv fn video_headers() needs { Hash,std.sys.Fs,std.sys.Random,std.sys.Process } fails { wire.Error } {
+    if !host.linux() { return }
+    va_headers()?
     checked_archive("https://raw.githubusercontent.com/FFmpeg/nv-codec-headers/n12.1.14.0/include/ffnvcodec/nvEncodeAPI.h",
         "$VIDEO_HEADERS/nvEncodeAPI.h","dbdaa8bcbc2b9325bd24bc68b36170a8432411518040e8d4c8421608cf217425")?
 }

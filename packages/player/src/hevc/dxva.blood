@@ -57,8 +57,6 @@ priv fn dxva_parameters(d: Hevc, pic: HPicture, units: [HSliceUnit]) -> std.byte
     let s = d.config.s
     let p = d.config.p
     let sh = units[0].sh
-    if p.cols.len() > 21 || p.rows.len() > 23 || sh.short_bits > 65535 ||
-        p.qp < -12 || p.qp > 51 || s.pcm || sh.nal > 21 || (sh.nal > 9 && sh.nal < 16) { fail .Unsupported }
     let b = std.bytes.Bytes.with_capacity(232)
     b.push_u16_le((s.width>>s.min_cu).to_u16())
     b.push_u16_le((s.height>>s.min_cu).to_u16())
@@ -139,7 +137,7 @@ priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: Ha
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
     let pic = HPicture { yuv: [] }
-    let units = h_headers(mut decoder,mut p.queued,packet,mut pic)?
+    let units = h_headers(mut decoder,mut p.queued,packet,mut pic,backend == .Vaapi)?
     let frame = Frame {}
     let result: Option<DevicePicture> = .None
     if !units.is_empty() {
@@ -148,8 +146,14 @@ priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: Ha
         let used = 0u64
         for ref in decoder.dpb { used |= 1u64<<ref.surface_slot }
         pic.surface_slot = surface_slot(used,p.queued,fmt.surfaces)?
+        let s = decoder.config.s
+        let params = decoder.config.p
+        let sh = units[0].sh
+        if params.cols.len() > 21 || params.rows.len() > 23 || sh.short_bits > 65535 ||
+            params.qp < -12 || params.qp > 51 || s.pcm || sh.nal > 21 || (sh.nal > 9 && sh.nal < 16) { fail .Unsupported }
         result = .Some(match backend {
             .Packet => hevc_packet(p,decoder,packet,mode == .Pending,pic.surface_slot,fmt)?
+            .Vaapi => va_hevc_picture(decoder,pic,units,packet,fmt)?
             .Dxva => dxva_picture(decoder,pic,units,packet,fmt)?
         })
         if display && pic.output {

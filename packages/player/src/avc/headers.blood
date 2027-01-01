@@ -22,6 +22,7 @@ priv struct Sps {
     frame_bits: i64 = 0
     poc_bits: i64 = 0
     refs: i64 = 0
+    gaps: bool = false
     direct8: bool = false
     bypass: bool = false
     full_range: bool = false
@@ -131,7 +132,7 @@ priv fn parse_sps(data: [u8]) -> Sps fails { Error } {
     else if poc != 2 { fail .Unsupported }
     s.refs = ue(mut b)?
     if s.frame_bits > 16 || s.poc_bits > 16 || s.refs > 16 { fail .Video }
-    let _ = flag(mut b)?
+    s.gaps = flag(mut b)?
     s.mbw = ue(mut b)? + 1
     s.mbh = ue(mut b)? + 1
     s.frame_only = flag(mut b)?

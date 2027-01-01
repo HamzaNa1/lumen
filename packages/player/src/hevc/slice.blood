@@ -33,6 +33,8 @@ priv struct HSlice {
     tc: i64 = 0
     across: bool = false
     entries: Vec<u64> = []
+    lengths: Vec<u64> = []
+    escapes: u64 = 0
 }
 
 priv fn h_long_refs(mut b: Bits, s: HSequence, dpb: [HPicture], mut sh: HSlice) fails { Error } {
@@ -138,11 +140,12 @@ priv fn h_reference_lists(mut b: Bits, s: HSequence, p: HParams, mut sh: HSlice)
 
 // Entry-point lengths count escaped bytes. CABAC reads the unescaped payload.
 @overflow(wrap)
-priv fn h_entries(nal: [u8], start: u64, mut entries: Vec<u64>) fails { Error } {
+priv fn h_entries(nal: [u8], start: u64, mut entries: Vec<u64>) -> u64 fails { Error } {
     let pos = 2u64
     let size = 0u64
     let zeros = 0u64
     let nlen = nal.len()
+    let escapes = 0u64
     entries[0] = start
     for i in 0u64..entries.len() {
         let stop = if i == 0 { 0u64 } else { pos+entries[i] }
@@ -167,10 +170,12 @@ priv fn h_entries(nal: [u8], start: u64, mut entries: Vec<u64>) fails { Error } 
             pos += 1
         }
         entries[i] = size*8
+        if i == 0 { escapes = pos-2-size }
     }
+    escapes
 }
 
-priv fn h_slice(s: HSequence, p: HParams, nal: [u8], data: [u8], prev: i64, dpb: [HPicture]) -> HSlice fails { Error } {
+priv fn h_slice(s: HSequence, p: HParams, nal: [u8], data: [u8], prev: i64, dpb: [HPicture], keep_lengths: bool = false) -> HSlice fails { Error } {
     if nal.len() < 3 || nal[1]&7 == 0 || p.id < 0 || s.id < 0 { fail .Video }
     let b = Bits { data }
     let kind = ((nal[0]>>1)&63).to_i64()
@@ -203,7 +208,8 @@ priv fn h_slice(s: HSequence, p: HParams, nal: [u8], data: [u8], prev: i64, dpb:
     }
     if !flag(mut b)? { fail .Video }
     while b.pos&7 != 0 { if flag(mut b)? { fail .Video } }
-    h_entries(nal,b.pos/8,mut sh.entries)?
+    if keep_lengths && sh.entries.len() > 1 { sh.lengths = sh.entries[1..].to_vec() }
+    sh.escapes = h_entries(nal,b.pos/8,mut sh.entries)?
     sh
 }
 

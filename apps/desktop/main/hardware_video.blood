@@ -10,17 +10,17 @@ priv shareable extern service VideoHost {
 }
 
 priv fn video_backend() -> str {
-    if std.os.target() == std.os.Os.MacOs { "VideoToolbox" } else { "D3D11" }
+    if std.os.target() == std.os.Os.MacOs { return "VideoToolbox" }
+    if std.os.target() == std.os.Os.Linux { "VA-API" } else { "D3D11" }
 }
 
 priv fn video_input() -> player.HardwareInput {
-    if std.os.target() == std.os.Os.MacOs { .Packet } else { .Dxva }
+    if std.os.target() == std.os.Os.MacOs { return .Packet }
+    if std.os.target() == std.os.Os.Linux { .Vaapi } else { .Dxva }
 }
 
 priv fn video_device(p: player.Playback) -> VideoDevice {
-    let device = VideoDevice {}
-    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) { device.mode = p.hardware_mode(video_input()) }
-    device
+    VideoDevice { mode: p.hardware_mode(video_input()) }
 }
 
 priv struct VideoDevice {
@@ -30,31 +30,28 @@ priv struct VideoDevice {
 }
 
 priv fn release_video(mut device: VideoDevice) needs { VideoHost } {
-    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) && device.handle != 0 {
+    if device.handle != 0 {
         VideoHost.close(device.handle)
     }
     device = VideoDevice {}
 }
 
 priv fn submit_picture(mut device: VideoDevice, job: player.DevicePicture) -> bool needs { VideoHost } {
-    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) {
-        if device.mode == .Pending {
-            let f = job.format
-            device.handle = VideoHost.open(f.codec,f.profile,f.matrix,f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
-                f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
-            if device.handle == 0 { return false }
-            device.mode = .Active { format: f }
-        }
+    if device.mode == .Pending {
+        let f = job.format
+        device.handle = VideoHost.open(f.codec,f.profile,f.matrix,f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
+            f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
         if device.handle == 0 { return false }
-        let status = VideoHost.submit(device.handle,job.slot.to_u32(),job.parameters,job.scaling,job.slices,job.stream)
-        if status < 0 { release_video(mut device) }
-        return status > 0
+        device.mode = .Active { format: f }
     }
-    false
+    if device.handle == 0 { return false }
+    let status = VideoHost.submit(device.handle,job.slot.to_u32(),job.parameters,job.scaling,job.slices,job.stream)
+    if status < 0 { release_video(mut device) }
+    status > 0
 }
 
 priv fn read_picture(mut device: VideoDevice, mut frame: player.Frame, move buffer: player.RgbBuffer, target: VideoTarget) -> bool needs { VideoHost } {
-    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) && device.handle != 0 {
+    if device.handle != 0 {
         let handle = device.handle
         let (w,h) = if device.full_size { (frame.width,frame.height) } else { frame.surface_size(target.width,target.height) }
         if frame.read_surface(move buffer,w,h,|slot,mut pixels| {

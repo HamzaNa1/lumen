@@ -1,0 +1,131 @@
+namespace player
+
+// The native adapter verifies the layout against libva and replaces slot indices with surface IDs.
+priv fn va_avc_ref(mut b: std.bytes.Bytes, pic: Picture) {
+    b.push_u32_le((pic.display_id-1).to_u32())
+    b.push_u32_le(pic.frame.to_u32())
+    b.push_u32_le(if pic.reference { 8u32 } else { 0u32 })
+    avc_counts(mut b,pic)
+    b.push_bytes([0u8;16])
+}
+
+priv fn va_avc_empty(mut b: std.bytes.Bytes) {
+    b.push_u32_le(0xffffffff)
+    b.push_u32_le(0)
+    b.push_u32_le(1)
+    b.push_bytes([0u8;24])
+}
+
+priv fn va_avc_params(avc: Avc, pic: Picture) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(672)
+    let s = avc.config.sps
+    let p = avc.config.pps
+    va_avc_ref(mut b,pic)
+    for r in avc.refs { va_avc_ref(mut b,r) }
+    for _ in avc.refs.len()..16 { va_avc_empty(mut b) }
+    b.push_u16_le((s.mbw-1).to_u16())
+    b.push_u16_le((s.mbh-1).to_u16())
+    b.push_u16_le(0)
+    b.push_byte(s.refs.to_u8())
+    b.push_byte(0)
+    let seq = 1u64|(yes(s.gaps)<<3)|(1u64<<4)|(yes(s.direct8)<<6)|(yes(s.level >= 31)<<7)|
+        ((s.frame_bits-4).to_u64()<<8)|(yes(s.poc_bits == 0)<<13)|(std.num.max(0i64,s.poc_bits-4).to_u64()<<14)
+    b.push_u32_le(seq.to_u32())
+    b.push_u32_le(0)
+    b.push_byte(((p.initial_qp-26)&255).to_u8())
+    b.push_byte(0)
+    b.push_byte((p.chroma[0]&255).to_u8())
+    b.push_byte((p.chroma[1]&255).to_u8())
+    let flags = yes(p.cabac)|(yes(p.weighted)<<1)|(p.bipred.to_u64()<<2)|(yes(p.transform8)<<4)|
+        (yes(p.constrained)<<6)|(yes(p.bottom_delta)<<7)|(yes(p.deblock)<<8)|(yes(pic.reference)<<10)
+    b.push_u32_le(flags.to_u32())
+    b.push_u16_le(pic.frame.to_u16())
+    b.push_bytes([0u8;34])
+    move b
+}
+
+priv fn va_avc_scaling(pps: Pps) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(240)
+    let raster = [0u8;64]
+    for i in 0u64..8 {
+        if i < 6 {
+            for j in 0u64..16 { raster[SCAN4[j]] = pps.scaling.lists[i][j] }
+            b.push_bytes(raster[..16])
+        } else {
+            for j in 0u64..64 { raster[SCAN8[j]] = pps.scaling.lists[i][j] }
+            b.push_bytes(raster)
+        }
+    }
+    b.push_bytes([0u8;16])
+    move b
+}
+
+priv fn va_avc_weights(mut b: std.bytes.Bytes, s: Slice, list: u64, weighted: bool) {
+    for plane in [0u64,1] {
+        let n = if plane == 0 { 1u64 } else { 2u64 }
+        let present = false
+        if weighted {
+            for i in 0u64..s.refs[list].to_u64() {
+                let w = s.weights[list][i]
+                for c in plane..plane+n {
+                    if w.gain[c] != 1i64<<s.denom[c] || w.add[c] != 0 { present = true }
+                }
+            }
+        }
+        b.push_u16_le(yes(present).to_u16())
+        if !weighted {
+            if n == 1 { b.push_bytes([0u8;128]) } else { b.push_bytes([0u8;256]) }
+            continue
+        }
+        for gain in [true,false] {
+            for i in 0u64..32 {
+                let w = s.weights[list][i]
+                for c in plane..plane+n {
+                    let v = if gain { w.gain[c] } else { w.add[c] }
+                    b.push_u16_le((v&65535).to_u16())
+                }
+            }
+        }
+    }
+}
+
+priv fn va_avc_slice(mut b: std.bytes.Bytes, avc: Avc, pic: Picture, u: AvcSlice) fails { Error } {
+    let sh = u.header
+    let p = avc.config.pps
+    if u.pos > 65527 { fail .Limit }
+    let lists = reference_lists(avc,sh,pic.poc)?
+    b.push_u16_le((u.pos+8).to_u16())
+    b.push_u16_le(sh.first.to_u16())
+    b.push_byte(sh.kind.to_u8())
+    b.push_byte(yes(sh.kind == 1 && sh.spatial).to_u8())
+    for n in sh.refs { b.push_byte(std.num.max(0i64,n-1).to_u8()) }
+    b.push_byte(std.num.max(0i64,sh.init-1).to_u8())
+    b.push_byte(((sh.qp-p.initial_qp)&255).to_u8())
+    b.push_byte(sh.filter.to_u8())
+    b.push_byte(((sh.alpha/2)&255).to_u8())
+    b.push_byte(((sh.beta/2)&255).to_u8())
+    b.push_bytes([0u8;3])
+    for l in 0u64..2 {
+        let n = sh.refs[l].to_u64()
+        for i in 0u64..n { va_avc_ref(mut b,avc.refs[lists.frames[l][i]]) }
+        for _ in n..32 { va_avc_empty(mut b) }
+    }
+    b.push_byte(sh.denom[0].to_u8())
+    b.push_byte(sh.denom[1].to_u8())
+    let weighted = (sh.kind == 0 && p.weighted) || (sh.kind == 1 && p.bipred == 1)
+    for l in 0u64..2 { va_avc_weights(mut b,sh,l,weighted && sh.refs[l] > 0) }
+    b.push_bytes([0u8;18])
+}
+
+priv fn va_avc_picture(avc: Avc, pic: Picture, units: [AvcSlice], packet: [u8], format: SurfaceFormat)
+    -> DevicePicture fails { Error } {
+    if units.len() > 1024 { fail .Limit }
+    let stream = std.bytes.Bytes.with_capacity(packet.len()+units.len()*3)
+    let slices = std.bytes.Bytes.with_capacity(units.len()*3128)
+    for u in units {
+        va_nal(mut slices,mut stream,packet[u.start..u.end])
+        va_avc_slice(mut slices,avc,pic,u)?
+    }
+    DevicePicture { format, slot: pic.display_id-1, parameters: va_avc_params(avc,pic), scaling: va_avc_scaling(avc.config.pps),
+        stream: move stream, slices: move slices }
+}

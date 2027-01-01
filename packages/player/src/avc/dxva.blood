@@ -74,7 +74,22 @@ priv fn avc_scaling_dxva(pps: Pps) -> std.bytes.Bytes {
     move b
 }
 
-priv fn avc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePicture fails { Error } {
+priv fn avc_device_picture(decoder: Avc, pic: Picture, units: [AvcSlice], packet: [u8], format: SurfaceFormat,
+    sequence: u64) -> DevicePicture {
+    let job = DevicePicture {
+        format, slot: pic.display_id-1, parameters: avc_parameters_dxva(decoder,pic,units,sequence),
+        scaling: avc_scaling_dxva(decoder.config.pps),
+        stream: std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127),
+        slices: std.bytes.Bytes.with_capacity(units.len()*10)
+    }
+    for i in 0u64..units.len() {
+        let u = units[i]
+        dxva_nal(mut job,packet[u.start..u.end],i+1 == units.len())
+    }
+    move job
+}
+
+priv fn avc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> DevicePicture fails { Error } {
     let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
     let units = avc_headers(mut decoder,mut p.queued,packet)?
     let format = avc_dxva_format(decoder) ?? { fail .Unsupported }
@@ -88,17 +103,11 @@ priv fn avc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePic
     let sh = units[0].header
     let pic = Picture { display_id: slot, poc: picture_order(decoder,sh), bottom_poc: sh.bottom_poc,
         frame: sh.frame, reference: sh.reference }
-    let job = DevicePicture {
-        format, slot: slot-1, parameters: avc_parameters_dxva(decoder,pic,units,p.next_v),
-        scaling: avc_scaling_dxva(decoder.config.pps),
-        stream: std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127),
-        slices: std.bytes.Bytes.with_capacity(units.len()*10)
-    }
-    for i in 0u64..units.len() {
-        let u = units[i]
+    for u in units {
         if u.header.idr != sh.idr || u.header.reference != sh.reference || u.header.poc != sh.poc { fail .Video }
-        dxva_nal(mut job,packet[u.start..u.end],i+1 == units.len())
     }
+    let job = if backend == .Vaapi { va_avc_picture(decoder,pic,units,packet,format)? }
+        else { avc_device_picture(decoder,pic,units,packet,format,p.next_v) }
     let frame = Frame { width: format.display_w, height: format.display_h, depth: 8, surface_slot: slot,
         pixel_aspect: decoder.config.sps.aspect, matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
     avc_mark(mut decoder,mut p.queued,sh)
