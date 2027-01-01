@@ -652,8 +652,29 @@ priv fn native_parity(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.sy
     app.field("watch_name", "Film night")?
     let _ = app.submit("watch-create")?
     while wire.text(app.state()?, "groupName") != "Film night" { pending(until, "watch group creation")? }
+    app.action("play-item",item_id(mut d,lab,token,movies,"Film")?)?
+    let _ = video_state(mut app)?
+    let _ = app.call(r#"{"cmd":"seek","seconds":5}"#)?
+    let started = pw.deadline(pw.TIMEOUT)
+    let pos = 0.0
+    loop {
+        let state = video_state(mut app)?
+        pos = client.real(state,"positionSeconds")
+        if !wire.flag(state,"paused") && pos > 5.2 { break }
+        pending(started,"group playback after a shared seek ($state)")?
+    }
+    // Move just the native playhead. A shared seek would also change the group's clock.
+    let _ = app.call("{\"cmd\":\"seek\",\"local\":true,\"seconds\":${pos-0.4}}")?
+    let correction = pw.deadline(pw.TIMEOUT)
+    loop {
+        let state = video_state(mut app)?
+        if client.real(state,"speed") == 1.01 && !wire.flag(state,"paused") { break }
+        pending(correction,"desktop player to catch up ($state)")?
+    }
     app.action("watch-leave", "")?
     check(wire.text(app.state()?, "groupName").is_empty(), "Watch group is still active after leaving.")?
+    check(client.real(video_state(mut app)?,"speed") == 1.0, "Leaving the group kept the watch correction active.")?
+    app.action("player-back","")?
     for route in ["/", "/search", "/library/${movies.id}", "/downloads", "/admin", "/admin/users", "/admin/jobs"] {
         let res = app.nav(route)?
         check(wire.text(res, "path") == route, "Failed to navigate to $route: $res")?

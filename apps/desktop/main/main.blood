@@ -671,8 +671,12 @@ priv fn run_automation(
                     "{\"ok\":true,\"bounds\":${rt.profile.window_json}}"
                 }
                 "seek" => {
-                    app.apply_seek(mut a,client.real(line,"seconds"))
-                    pump_commands(mut rt,mut win,mut scene,mut a)
+                    if wire.flag(line,"local") {
+                        rt.player.control(mut rt.profile,rt.conn,"seek",line)
+                    } else {
+                        app.apply_seek(mut a,client.real(line,"seconds"))
+                        pump_commands(mut rt,mut win,mut scene,mut a)
+                    }
                     "{\"ok\":true}"
                 }
                 "video_probe" => {
