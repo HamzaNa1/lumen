@@ -356,6 +356,23 @@ priv fn select_player_track(mut app: pw.NativeApp, name: str, value: str) -> str
     settled_video(mut app)?
 }
 
+priv fn verify_hevc_playback(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
+    let _ = app.nav("/item/$id")?
+    app.action("play-item",id)?
+    app.action("player-play-pause","")?
+    for (time,channel) in [(1.375f64,2u64),(0.375f64,0u64)] {
+        let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$time}")?
+        let sample = settled_video(mut app)?
+        let info = wire.field(sample,"info")
+        let pixel = std.json.decode<Vec<u8>>(wire.field(sample,"rgba")) ?? { fail wire.bad("Invalid HEVC sample.") }
+        check(pixel.len() == 4 && pixel[channel] > 220 && pixel[2-channel] < 30 && pixel[3] == 255,
+            "The Main 10 picture after seeking to $time was incorrect ($sample).")?
+        check(wire.text(info,"pixelFormat") == "YUV 420 · 10-bit" && wire.integer(sample,"audioFrames") > 0,
+            "Expected Main 10 video and decoded E-AC-3 audio ($sample).")?
+    }
+    app.action("player-back","")?
+}
+
 priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
     let _ = app.nav("/item/$id")?
     app.action("play-item",id)?
@@ -565,6 +582,11 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     // Start near the end of a piece. A full minute then needs sixteen pieces, including the partial one.
     ffmpeg(["-f","lavfi","-i","testsrc2=size=640x360:rate=2","-t","72","-c:v","libx264","-preset","ultrafast","-g","8"],
         std.path.join(movies.path,"Short GOP.mkv"))?
+    ffmpeg(["-f","lavfi","-i","color=red:s=640x360:r=24,drawbox=color=blue:t=fill:enable='gte(t,1)'",
+        "-f","lavfi","-i","anullsrc=r=48000:cl=5.1","-t","2","-c:a","eac3","-b:a","640k",
+        "-c:v","libx265","-preset","ultrafast","-pix_fmt","yuv420p10le","-x265-params",
+        "log-level=error:pools=2:bframes=4:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709"],
+        std.path.join(movies.path,"Ten bit.mkv"))?
     let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
     let _ = scan(mut d,lab,token,movies)?
     let short = item_id(mut d,lab,token,movies,"Short GOP")?
@@ -577,6 +599,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     check((client.real(paused,"positionSeconds")-7.0).abs() < 0.25,"Adaptive playback did not resume inside a segment.")?
     buffered_video(mut app,60.0,true)?
     app.action("player-back","")?
+    verify_hevc_playback(mut app,item_id(mut d,lab,token,movies,"Ten bit")?)?
     let tracks = item_id(mut d,lab,token,movies,"Tracks")?
     verify_player_tracks(mut app,tracks)?
 }
