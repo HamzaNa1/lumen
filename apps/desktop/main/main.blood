@@ -882,7 +882,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, D3D11, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)
@@ -894,7 +894,7 @@ pub fn main() -> u8 {
             let timing = std.sync.Channel.new<DeviceTime>(4)
             let result = 0u8
             scope {
-                let worker = fork { decode_worker(commands,raw,free_yuv) }
+                let worker = fork { decode_worker(commands,raw,free_yuv,free_rgb) }
                 let scaler = fork { texture_worker(raw,frames,sizes,free_yuv,free_rgb) }
                 let audio = fork { sound_worker(path,sounds,timing) }
                 result = run_desktop(commands,frames,sizes,sounds,timing,free_rgb)

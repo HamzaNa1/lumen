@@ -48,7 +48,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Built-in conversion on the CPU, with optional NVIDIA NVENC or Intel/AMD VAAPI video encoding on Linux and limits on concurrent jobs
 - Seeking and track switching keep working during conversion
-- A desktop player that decodes video and audio in Blood and plays downloaded media offline
+- A desktop player with built-in Blood decoders, offline playback and automatic HEVC hardware decoding on supported Windows PCs
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 

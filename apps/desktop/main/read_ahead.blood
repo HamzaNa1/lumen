@@ -127,12 +127,31 @@ priv fn read_worker(
     }
 }
 
+priv fn supply_packet(mut playback: player.Playback, device: Option<VideoDevice>, move packet: Vec<u8>)
+    -> Option<player.DxvaPicture> needs { std.tasks.Tasks } fails { player.Error } {
+    if device is .Some(d) { return playback.supply_dxva(move packet,d.format)? }
+    playback.supply_owned(move packet)?
+    .None
+}
+
+// GPU references cannot back a software picture. Decode again from the sync sample
+// for the first chunk we haven't sent, keeping the index and cached network ranges.
+priv fn software_resume(state: std.sync.Mutex<Direct>, mut device: Option<VideoDevice>, next: player.Selection)
+    needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
+    release_video(mut device)
+    let result = state.with(|mut x| try x.playback.seek(next))
+    if result is .Err(e) { fail playback_error(e) }
+}
+
 priv fn decode_packets(
     request: DecodeRequest, state: std.sync.Mutex<Direct>, commands: std.sync.Channel<DecodeRequest>,
-    output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>,
+    output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>,
     requests: std.sync.Channel<FetchRequest>, replies: std.sync.Channel<Result<Vec<u8>,wire.Error>>
-) needs { std.tasks.Tasks } fails { wire.Error } {
+) needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
     let refill = 0.0
+    let device = video_device(state.with(|mut x| x.playback.dxva_format()))
+    defer { release_video(mut device) }
+    let next = request.select
     loop {
         if commands.is_closed() || commands.len() > 0 { return }
         let (step,network) = state.with(|mut x| {
@@ -140,15 +159,28 @@ priv fn decode_packets(
             let step: Result<player.Step,player.Error> = if x.error is .Some(e) { .Err(e) } else { try advance_resident(mut x.playback,x.input) }
             (move step,x.input.network)
         })
-        let event = match move step { .Ok(s) => move s, .Err(e) => fail playback_error(e) }
+        let event = match move step {
+            .Ok(s) => move s
+            .Err(e) => {
+                if device is .None || e != .Video { fail playback_error(e) }
+                software_resume(state,mut device,next)?
+                continue
+            }
+        }
         let (offset,size) = match move event {
             .Index { offset, size } => (offset,size)
             .Read { sample } => (sample.offset,sample.size.to_u64())
             .Present { chunk } => {
+                if chunk.frame.dxva() && !read_picture(device,mut chunk.frame,take_rgb(free_rgb)) {
+                    software_resume(state,mut device,next)?
+                    continue
+                }
                 if chunk.end >= refill {
                     let _ = requests.try_send(.Ahead)
                     refill = chunk.end+0.5
                 }
+                next.seconds = chunk.end
+                next.step = 0
                 if !send_chunk(request,move chunk,network,output) { return }
                 continue
             }
@@ -166,8 +198,15 @@ priv fn decode_packets(
                 match move result { .Ok(b) => move b, .Err(e) => fail e }
             }
         }
-        let supplied = state.with(|mut x| try x.playback.supply_owned(move packet))
-        if supplied is .Err(e) { fail playback_error(e) }
+        let supplied = state.with(|mut x| try supply_packet(mut x.playback,device,move packet))
+        match move supplied {
+            .Ok(.None) => {}
+            .Ok(.Some(job)) => { if !submit_picture(device,job) { software_resume(state,mut device,next)? } }
+            .Err(e) => {
+                if device is .None { fail playback_error(e) }
+                software_resume(state,mut device,next)?
+            }
+        }
     }
 }
 

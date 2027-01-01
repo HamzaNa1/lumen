@@ -43,6 +43,7 @@ pub fn Playback.dxva_format(p: Playback) -> Option<DxvaFormat> {
 
 pub fn Frame.dxva(frame: Frame) -> bool { frame.dxva_slot != 0 }
 
+@inline
 pub fn Frame.read_dxva(mut frame: Frame, move buffer: RgbBuffer, read: (u64,mut [u8]) -> bool) -> bool {
     if !frame.dxva() || !frame.pixels.is_empty() { return false }
     let len = frame.width*frame.height*4

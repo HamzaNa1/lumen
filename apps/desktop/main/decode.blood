@@ -46,6 +46,10 @@ priv fn send_chunk(request: DecodeRequest, move chunk: player.Chunk, network: i6
     output.send(Decoded { generation: request.generation, event: move event }) is .Ok(_)
 }
 
+priv fn take_rgb(free: std.sync.Channel<player.RgbBuffer>) -> player.RgbBuffer {
+    match free.try_recv() { .Ok(b) => move b, .Err(_) => player.RgbBuffer.empty() }
+}
+
 // Decode the next picture while this one is converted to display RGB and scaled.
 priv fn texture_worker(
     input: std.sync.Channel<Decoded>, output: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
@@ -62,9 +66,10 @@ priv fn texture_worker(
         if msg.generation != generation { captions.reset(); generation = msg.generation }
         let event = match move msg.event {
             .Decoded { chunk, network } => {
-                let rgb_buf = match free_rgb.try_recv() { .Ok(b) => move b, .Err(_) => player.RgbBuffer.empty() }
-                let spent = renderer.render_reusing(mut chunk.frame,target.width,target.height,move rgb_buf)
-                if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
+                if chunk.frame.width > 0 && !chunk.frame.dxva() {
+                    let spent = renderer.render_reusing(mut chunk.frame,target.width,target.height,take_rgb(free_rgb))
+                    if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
+                }
                 provide { SystemCaptionFonts } { captions.render(mut chunk,target.width,target.height) }
                 DecodeEvent.Decoded { chunk: move chunk, network }
             }
@@ -77,8 +82,8 @@ priv fn texture_worker(
 priv fn play_source(
     request: DecodeRequest, mut source: MediaInput, mut index: player.Movie,
     commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>,
-    free_yuv: std.sync.Channel<player.VideoBuffer>
-) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
+    free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>
+) needs { D3D11, net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } fails { wire.Error } {
     let movie = if index.covers(request.select) { std.mem.replace(mut index,player.Movie.new(0)) }
         else { open_movie(mut source,request.select)? }
     let playback = player.Playback.open_deferred(move movie,request.select) catch { e => fail playback_error(e) }
@@ -96,7 +101,7 @@ priv fn play_source(
     let failure: Option<wire.Error> = .None
     scope {
         let reader = fork { read_worker(state,requests,replies) }
-        if (try decode_packets(request,state,commands,output,free_yuv,requests,replies)) is .Err(e) { failure = .Some(move e) }
+        if (try decode_packets(request,state,commands,output,free_yuv,free_rgb,requests,replies)) is .Err(e) { failure = .Some(move e) }
         std.sync.Channel.close(requests)
         std.tasks.Task.join_ok(move reader)
     }
@@ -108,14 +113,14 @@ priv fn play_source(
     if done.error is .None { index = player.Playback.into_index(move done.playback) }
 }
 
-priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>)
-    needs { net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
+priv fn decode_source(request: DecodeRequest, mut cache: PlaybackCache, commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>)
+    needs { D3D11, net.Http, std.sys.Fs, std.sys.Clock, PlayerTransfer, std.tasks.Tasks } fails { wire.Error } {
     cache.input.transfer = request.transfer
-    if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output,free_yuv)? }
+    if request.quality == "original" { return play_source(request,mut cache.input,mut cache.index,commands,output,free_yuv,free_rgb)? }
     adaptive_source(request,mut cache,commands,output)?
 }
 
-priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>) needs { net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
+priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.sync.Channel<Decoded>, free_yuv: std.sync.Channel<player.VideoBuffer>, free_rgb: std.sync.Channel<player.RgbBuffer>) needs { D3D11, net.Http, std.sys.Fs, PlayerTransfer, std.sys.Clock, std.tasks.Tasks } {
     let cache = PlaybackCache {}
     loop {
         let request = commands.recv() ?? { break }
@@ -126,7 +131,7 @@ priv fn decode_worker(commands: std.sync.Channel<DecodeRequest>, output: std.syn
             cache.input.file = request.file.clone()
         }
         if request.url.is_empty() && request.file.path.is_empty() { continue }
-        match try decode_source(request,mut cache,commands,output,free_yuv) {
+        match try decode_source(request,mut cache,commands,output,free_yuv,free_rgb) {
             .Ok(_) => {}
             .Err(e) => {
                 let event = DecodeEvent.Failed { message: e.message.clone() }
