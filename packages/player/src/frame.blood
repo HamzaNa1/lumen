@@ -73,6 +73,11 @@ pub struct RgbBuffer {
 pub fn RgbBuffer.empty() -> RgbBuffer { RgbBuffer {} }
 
 pub fn Frame.take_rgb(mut frame: Frame) -> RgbBuffer {
+    if frame.dxva() && frame.texture_width != 0 {
+        frame.texture_width = 0
+        frame.texture_height = 0
+        return RgbBuffer { pixels: std.mem.replace(mut frame.expanded,[]) }
+    }
     let buf = std.mem.replace(mut frame.retained,RgbBuffer {})
     buf.pixels = std.mem.replace(mut frame.pixels,[])
     move buf

@@ -53,13 +53,32 @@ pub fn Playback.dxva_mode(p: Playback) -> DxvaMode {
 
 pub fn Frame.dxva(frame: Frame) -> bool { frame.dxva_slot != 0 }
 
+pub fn Frame.dxva_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
+    let w = frame.width
+    let h = frame.height
+    if !frame.dxva() || w == 0 || h == 0 || w > 4096 || h > 2304 { return (0u64,0u64) }
+    if max_w == 0 || max_h == 0 || frame.pixel_aspect != 1.0 { return (w,h) }
+    let bound = std.num.min(max_w,(std.num.min(max_h,h)*w+h-1)/h)
+    if bound >= w { return (w,h) }
+    // Keep rows aligned to 128 bytes and reuse staging memory through small resizes.
+    let width = std.num.min(w,(std.num.max(bound,(w+7)/8)+31)/32*32)
+    (width,(width*h+2*w-1)/(2*w)*2)
+}
+
 @inline
-pub fn Frame.read_dxva(mut frame: Frame, move buffer: RgbBuffer, read: (u64,mut [u8]) -> bool) -> bool {
-    if !frame.dxva() || !frame.pixels.is_empty() { return false }
-    let len = frame.width*frame.height*4
+pub fn Frame.read_dxva(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64, read: (u64,mut [u8]) -> bool) -> bool {
+    if !frame.dxva() || !frame.pixels.is_empty() || !frame.expanded.is_empty() ||
+        width == 0 || height == 0 || width > 4096 || height > 2304 ||
+        width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
+    let len = width*height*4
     let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
     if !read(frame.dxva_slot-1,mut pixels) { return false }
-    frame.pixels = move pixels
+    if width == frame.width && height == frame.height { frame.pixels = move pixels }
+    else {
+        frame.texture_width = width
+        frame.texture_height = height
+        frame.expanded = move pixels
+    }
     true
 }
 

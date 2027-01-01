@@ -12,7 +12,7 @@ priv fn full_queue(pl: NativePlayer) -> bool {
     false
 }
 
-priv fn update_size(mut pl: NativePlayer, sizes: std.sync.Channel<VideoTarget>, viewport: ui.Size, scale: f32) {
+priv fn update_size(mut pl: NativePlayer, sizes: std.sync.Mutex<VideoTarget>, viewport: ui.Size, scale: f32) {
     let width = std.num.max(0.0,viewport.w*scale).round().to_u64()
     let height = std.num.max(0.0,viewport.h*scale).round().to_u64()
     if pl.target.generation == pl.generation && pl.target.width == width && pl.target.height == height { return }
@@ -22,8 +22,7 @@ priv fn update_size(mut pl: NativePlayer, sizes: std.sync.Channel<VideoTarget>, 
         pl.dirty = before != after
     }
     pl.target = VideoTarget { generation: pl.generation, width, height }
-    let _ = sizes.try_recv()
-    let _ = sizes.try_send(pl.target)
+    sizes.with(|mut current| { current = pl.target })
 }
 
 priv fn send_selection(mut pl: NativePlayer, commands: std.sync.Channel<DecodeRequest>) {
@@ -184,7 +183,7 @@ priv fn present_captions(mut pl: NativePlayer, mut win: ui.Window, mut p: app.Pl
 
 priv fn pump_playback(
     mut pl: NativePlayer, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App,
-    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>,
+    commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
     free_rgb: std.sync.Channel<player.RgbBuffer>
 ) needs { std.sys.Clock, ui.WindowHost } {
     update_size(mut pl,sizes,scene.vp(),win.ui_scale())
@@ -220,7 +219,7 @@ priv fn pump_playback(
 }
 
 test "resizing uses the latest window, skips stale seeks and restores full detail during pause" {
-    let sizes = std.sync.Channel.new<VideoTarget>(1)
+    let sizes = std.sync.Mutex.new(VideoTarget {})
     let input = std.sync.Channel.new<Decoded>(2)
     let output = std.sync.Channel.new<Decoded>(2)
     let free_yuv = std.sync.Channel.new<player.VideoBuffer>(2)
@@ -245,12 +244,11 @@ test "resizing uses the latest window, skips stale seeks and restores full detai
     let (full,_,_) = pl.frame.texture_for(pl.target.width,pl.target.height)
     assert full == 120 && pl.dirty
     std.sync.Channel.close(output)
-    std.sync.Channel.close(sizes)
     std.sync.Channel.close(free_yuv)
     std.sync.Channel.close(free_rgb)
     std.sync.Channel.release(move input)
     std.sync.Channel.release(move output)
-    std.sync.Channel.release(move sizes)
+    let _ = std.sync.Mutex.into_inner(move sizes)
     std.sync.Channel.release(move free_yuv)
     std.sync.Channel.release(move free_rgb)
 }

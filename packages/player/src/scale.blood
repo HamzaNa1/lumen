@@ -72,7 +72,7 @@ pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { s
 
 // A paused or already buffered picture may have been reduced for a smaller window.
 pub fn Frame.texture_for(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64,[u8]) {
-    if prefer_original(frame.width,frame.texture_width,frame.texture_height,max_w,max_h) {
+    if !frame.pixels.is_empty() && prefer_original(frame.width,frame.texture_width,frame.texture_height,max_w,max_h) {
         return (frame.width,frame.height,frame.pixels.view_of())
     }
     frame.texture()

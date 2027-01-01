@@ -1,7 +1,7 @@
 namespace desktop
 
 priv fn stash_pixels(mut pl: NativePlayer, i: u64) {
-    if pl.recycled_rgb.len() < 4 && pl.queued[i].frame.rgba().len() >= 1920*1080*4 {
+    if pl.recycled_rgb.len() < 4 && (pl.queued[i].frame.dxva() || pl.queued[i].frame.rgba().len() >= 1920*1080*4) {
         let buf = pl.queued[i].frame.take_rgb()
         pl.recycled_rgb.push(move buf)
     }

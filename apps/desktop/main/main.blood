@@ -586,7 +586,7 @@ priv fn pump_timers(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.Ap
     }
 }
 
-priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
+priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<app.Msg>, mut a: app.App, commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
     let text = ui.OutlineText {}
@@ -681,7 +681,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
                 }
                 "video_probe" => {
                     let rate = if rt.player.head == rt.player.queued.len() { 0u64 } else { rt.player.queued[rt.player.head].audio.rate }
-                    let pixels = rt.player.frame.rgba()
+                    let (_,_,pixels) = rt.player.frame.texture()
                     let rendered = pixels.len() >= 4 && !rt.player.seeking
                     let error = if rt.player.last_error.is_empty() { a.player.error } else { rt.player.last_error }
                     let rgba = if rendered { "[${pixels[0]},${pixels[1]},${pixels[2]},${pixels[3]}]" } else { "[]" }
@@ -700,7 +700,7 @@ priv fn run_automation(mut rt: Runtime, mut win: ui.Window, mut scene: ui.Scene<
     0u8
 }
 
-priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Channel<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
     net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -886,7 +886,7 @@ pub fn main() -> u8 {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)
-            let sizes = std.sync.Channel.new<VideoTarget>(1)
+            let sizes = std.sync.Mutex.new(VideoTarget {})
             let free_yuv = std.sync.Channel.new<player.VideoBuffer>(4)
             let free_rgb = std.sync.Channel.new<player.RgbBuffer>(4)
             let path = pulse_path()
@@ -894,7 +894,7 @@ pub fn main() -> u8 {
             let timing = std.sync.Channel.new<DeviceTime>(4)
             let result = 0u8
             scope {
-                let worker = fork { decode_worker(commands,raw,free_yuv,free_rgb) }
+                let worker = fork { decode_worker(commands,raw,sizes,free_yuv,free_rgb) }
                 let scaler = fork { texture_worker(raw,frames,sizes,free_yuv,free_rgb) }
                 let audio = fork { sound_worker(path,sounds,timing) }
                 result = run_desktop(commands,frames,sizes,sounds,timing,free_rgb)
@@ -902,7 +902,6 @@ pub fn main() -> u8 {
                 std.sync.Channel.close(timing)
                 std.tasks.Task.join_ok(move audio)
                 std.sync.Channel.close(commands)
-                std.sync.Channel.close(sizes)
                 std.sync.Channel.close(raw)
                 std.sync.Channel.close(frames)
                 std.sync.Channel.close(free_yuv)
@@ -913,7 +912,7 @@ pub fn main() -> u8 {
             std.sync.Channel.release(move sounds)
             std.sync.Channel.release(move timing)
             std.sync.Channel.release(move commands)
-            std.sync.Channel.release(move sizes)
+            let _ = std.sync.Mutex.into_inner(move sizes)
             std.sync.Channel.release(move raw)
             std.sync.Channel.release(move frames)
             std.sync.Channel.release(move free_yuv)

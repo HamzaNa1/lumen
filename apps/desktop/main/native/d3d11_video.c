@@ -33,6 +33,7 @@ typedef struct {
     ID3D11Texture2D *rgb, *staging;
     ID3D11VideoProcessorOutputView *output;
     UINT width, height, count, presented;
+    UINT transfer_w, transfer_h;
     BOOL bgra;
 } Hevc;
 
@@ -124,19 +125,12 @@ static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, U
     if (FAILED(ID3D11Device_CreateTexture2D(h->device, &texture, NULL, &h->rgb)) ||
         FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(h->video, (ID3D11Resource *)h->rgb,
             h->formats, &view, &h->output))) return FALSE;
-    texture.Usage = D3D11_USAGE_STAGING;
-    texture.BindFlags = 0;
-    texture.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    if (FAILED(ID3D11Device_CreateTexture2D(h->device, &texture, NULL, &h->staging))) return FALSE;
-
     RECT crop = {(LONG)left, (LONG)top, (LONG)(left + h->width), (LONG)(top + h->height)};
-    RECT target = {0, 0, (LONG)h->width, (LONG)h->height};
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE input = {.YCbCr_Matrix = 1, .Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235};
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE output = {.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255};
     ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(h->commands, h->processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(h->commands, h->processor, 0, FALSE);
     ID3D11VideoContext_VideoProcessorSetStreamSourceRect(h->commands, h->processor, 0, TRUE, &crop);
-    ID3D11VideoContext_VideoProcessorSetStreamDestRect(h->commands, h->processor, 0, TRUE, &target);
     ID3D11VideoContext_VideoProcessorSetStreamColorSpace(h->commands, h->processor, 0, &input);
     ID3D11VideoContext_VideoProcessorSetOutputColorSpace(h->commands, h->processor, &output);
     ID3D11VideoContext_VideoProcessorSetOutputAlphaFillMode(h->commands, h->processor, D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE, 0);
@@ -230,19 +224,44 @@ static void copy_bgra(uint8_t *restrict dst, const uint8_t *restrict src, size_t
     }
 }
 
-int lumen_hevc_read(uintptr_t handle, UINT slot, uint8_t *out, size_t length) {
+// Keep the full-size decoder and processor views across resizes. Only the displayed
+// rectangle is copied into CPU-visible memory.
+static BOOL transfer_size(Hevc *h, UINT width, UINT height) {
+    if (width == h->transfer_w && height == h->transfer_h) return TRUE;
+    D3D11_TEXTURE2D_DESC desc = {
+        .Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .SampleDesc = {1, 0},
+        .Format = h->bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+        .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ
+    };
+    ID3D11Texture2D *staging = NULL;
+    if (FAILED(ID3D11Device_CreateTexture2D(h->device, &desc, NULL, &staging))) return FALSE;
+    RELEASE(h->staging);
+    h->staging = staging;
+    h->transfer_w = width;
+    h->transfer_h = height;
+    RECT target = {0, 0, (LONG)width, (LONG)height};
+    ID3D11VideoContext_VideoProcessorSetStreamDestRect(h->commands, h->processor, 0, TRUE, &target);
+    ID3D11VideoContext_VideoProcessorSetOutputTargetRect(h->commands, h->processor, TRUE, &target);
+    return TRUE;
+}
+
+int lumen_hevc_read(uintptr_t handle, UINT slot, UINT width, UINT height, uint8_t *out, size_t length) {
     Hevc *h = (Hevc *)handle;
-    if (!h || slot >= h->count || length != (size_t)h->width * h->height * 4) return 0;
+    if (!h || slot >= h->count || !width || !height || width > h->width || height > h->height ||
+        (width | height) & 1 || !out || length != (size_t)width * height * 4 || !transfer_size(h, width, height)) return 0;
     D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = h->input[slot]};
     if (FAILED(ID3D11VideoContext_VideoProcessorBlt(h->commands, h->processor, h->output, h->presented++, 1, &stream))) return 0;
-    ID3D11DeviceContext_CopyResource(h->context, (ID3D11Resource *)h->staging, (ID3D11Resource *)h->rgb);
+    const D3D11_BOX box = {0, 0, 0, width, height, 1};
+    ID3D11DeviceContext_CopySubresourceRegion(h->context, (ID3D11Resource *)h->staging, 0, 0, 0, 0,
+            (ID3D11Resource *)h->rgb, 0, &box);
+    if (h->complete && !drain(h)) return 0;
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(h->context, (ID3D11Resource *)h->staging, 0, D3D11_MAP_READ, 0, &mapped))) return 0;
-    const size_t row = h->width * 4u;
+    const size_t row = width * 4u;
     BOOL ok = mapped.pData && mapped.RowPitch >= row;
     if (ok && !h->bgra && mapped.RowPitch == row) memcpy(out, mapped.pData, length);
     else if (ok) {
-        for (UINT y = 0; y < h->height; ++y) {
+        for (UINT y = 0; y < height; ++y) {
             const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
             if (h->bgra) copy_bgra(out, src, row);
             else memcpy(out, src, row);

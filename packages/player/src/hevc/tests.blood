@@ -372,7 +372,8 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                         if chunk.frame.width == 0 { continue }
                         assert chunk.frame.dxva_slot > 0 && owners[chunk.frame.dxva_slot-1] == order[shown]+1
                         let frame = move chunk.frame
-                        assert frame.read_dxva(RgbBuffer.empty(),|slot,mut pixels| {
+                        let (w,h) = frame.dxva_size(3840,2160)
+                        assert frame.read_dxva(RgbBuffer.empty(),w,h,|slot,mut pixels| {
                             pixels[0] = owners[slot].to_u8()
                             true
                         })
@@ -395,6 +396,26 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
             }
         }
     }
+}
+
+test "DXVA sizes the transfer to the view and preserves source geometry across resizes" {
+    let frame = Frame { width: 3840, height: 2160, dxva_slot: 2 }
+    assert frame.dxva_size(0,0) == (3840u64,2160u64)
+    assert frame.dxva_size(4096,2400) == (3840u64,2160u64)
+    assert frame.dxva_size(2560,1440) == (2560u64,1440u64)
+    assert frame.dxva_size(1920,720) == (1280u64,720u64)
+    let (w,h) = frame.dxva_size(1278,1360)
+    assert w == 1280 && h == 720
+    assert !frame.read_dxva(RgbBuffer.empty(),w,h,|_,mut _| false)
+    assert frame.read_dxva(RgbBuffer.empty(),w,h,|slot,mut pixels| {
+        pixels[0] = 87
+        slot == 1 && pixels.len() == 1280*720*4
+    })
+    let (tw,th,pixels) = frame.texture_for(3840,2160)
+    assert frame.width == 3840 && frame.height == 2160 && tw == w && th == h
+    assert pixels.len() == w*h*4 && pixels[0] == 87
+    let reuse = frame.take_rgb()
+    assert reuse.pixels.len() == w*h*4 && reuse.pixels[0] == 87
 }
 
 test "DXVA format changes and readback failures resume software at the first unsent B picture" {
@@ -427,7 +448,8 @@ test "DXVA format changes and readback failures resume software at the first uns
                     }
                     .Present { chunk } => {
                         if !format_change && sent == 4 {
-                            assert chunk.frame.dxva() && !chunk.frame.read_dxva(RgbBuffer.empty(),|_,mut _| false)
+                            let (w,h) = chunk.frame.dxva_size(0,0)
+                            assert chunk.frame.dxva() && !chunk.frame.read_dxva(RgbBuffer.empty(),w,h,|_,mut _| false)
                             assert selection.seconds == chunk.start
                             break
                         }
