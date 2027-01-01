@@ -367,8 +367,13 @@ priv fn verify_hevc_playback(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
         let pixel = std.json.decode<Vec<u8>>(wire.field(sample,"rgba")) ?? { fail wire.bad("Invalid HEVC sample.") }
         check(pixel.len() == 4 && pixel[channel] > 220 && pixel[2-channel] < 30 && pixel[3] == 255,
             "The Main 10 picture after seeking to $time was incorrect ($sample).")?
-        check(wire.text(info,"pixelFormat") == "YUV 420 · 10-bit" && wire.integer(sample,"audioFrames") > 0,
-            "Expected Main 10 video and decoded E-AC-3 audio ($sample).")?
+        check(wire.text(info,"pixelFormat") == "YUV 420 · 10-bit" && wire.text(info,"videoResolution") == "3840×2160" &&
+            wire.integer(sample,"audioFrames") > 0,"Expected UHD Main 10 video and decoded E-AC-3 audio ($sample).")?
+        if host.windows() {
+            let decoder = wire.text(info,"decoder")
+            check(decoder.starts_with("D3D11 ") || decoder.contains("D3D11 unavailable"),
+                "Expected a D3D11 picture or an unavailable hardware decoder ($sample).")?
+        }
     }
     app.action("player-back","")?
 }
@@ -582,10 +587,9 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     // Start near the end of a piece. A full minute then needs sixteen pieces, including the partial one.
     ffmpeg(["-f","lavfi","-i","testsrc2=size=640x360:rate=2","-t","72","-c:v","libx264","-preset","ultrafast","-g","8"],
         std.path.join(movies.path,"Short GOP.mkv"))?
-    ffmpeg(["-f","lavfi","-i","color=red:s=640x360:r=24,drawbox=color=blue:t=fill:enable='gte(t,1)'",
-        "-f","lavfi","-i","anullsrc=r=48000:cl=5.1","-t","2","-c:a","eac3","-b:a","640k",
-        "-c:v","libx265","-preset","ultrafast","-pix_fmt","yuv420p10le","-x265-params",
-        "log-level=error:pools=2:bframes=4:scenecut=0:colorprim=bt709:transfer=bt709:colormatrix=bt709"],
+    // Keep the in-band headers and the original presentation timestamps of the reordered pictures.
+    ffmpeg(["-copyts","-fflags","+nofillin","-i","tests/fixtures/hevc-tiles.mkv",
+        "-f","lavfi","-i","anullsrc=r=48000:cl=5.1","-t","2","-c:a","eac3","-b:a","640k","-c:v","copy"],
         std.path.join(movies.path,"Ten bit.mkv"))?
     let _ = copy_fixture(movies.path,"Tracks.mkv","tracks.mkv")?
     let _ = scan(mut d,lab,token,movies)?

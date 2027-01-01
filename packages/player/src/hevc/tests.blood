@@ -319,12 +319,14 @@ test "HEVC skip and merge shortcut commits only complete CABAC intervals" {
 
 test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in presentation order" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["motion-hevc.mp4","hevc-rows.mp4"] {
+        for name in ["motion-hevc.mp4","hevc-rows.mp4","hevc-tiles.mkv"] {
             let data = std.sys.Fs.read("tests/fixtures/$name")?
             let movie = index(data)?
             let order: Vec<u64> = []
             for i in 0u64..movie.tracks[0].samples.len() { order.push(movie.tracks[0].decode_index(i)) }
-            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            if name != "hevc-tiles.mkv" {
+                movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            }
             if name == "motion-hevc.mp4" { in_band_hevc(mut movie.tracks[0]) }
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
             let mode = p.dxva_mode()
@@ -345,6 +347,10 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                         mode = .Active { format: fmt }
                         let b = job.parameters.view_of()
                         assert b.len() == 232 && job.stream.len()%128 == 0 && job.slices.len()%10 == 0
+                        if name == "hevc-tiles.mkv" {
+                            assert fmt.display_w == 3840 && fmt.display_h == 2160 && job.slices.len() == 40
+                            assert b[28]&128 != 0 && b[29]&2 != 0 && b[34] == 1 && b[35] == 1
+                        }
                         let dest = b[6].to_u64()
                         assert dest < fmt.surfaces
                         for j in 0u64..15 {
@@ -372,12 +378,13 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                         if chunk.frame.width == 0 { continue }
                         assert chunk.frame.dxva_slot > 0 && owners[chunk.frame.dxva_slot-1] == order[shown]+1
                         let frame = move chunk.frame
-                        let (w,h) = frame.dxva_size(3840,2160)
+                        let (w,h) = frame.dxva_size(1278,1360)
                         assert frame.read_dxva(RgbBuffer.empty(),w,h,|slot,mut pixels| {
                             pixels[0] = owners[slot].to_u8()
                             true
                         })
-                        assert frame.rgba().len() == frame.width*frame.height*4 && frame.rgba()[0].to_u64() == order[shown]+1
+                        let (_,_,texture) = frame.texture()
+                        assert texture.len() == w*h*4 && texture[0].to_u64() == order[shown]+1
                         shown += 1
                     }
                 }
