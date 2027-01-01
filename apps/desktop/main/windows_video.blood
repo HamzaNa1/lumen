@@ -8,37 +8,35 @@ priv shareable extern service D3D11 {
 }
 
 priv struct VideoDevice {
-    handle: u64
-    format: player.DxvaFormat
+    handle: u64 = 0
+    mode: player.DxvaMode = .Software
 }
 
-priv fn video_device(format: Option<player.DxvaFormat>) -> Option<VideoDevice> needs { D3D11 } {
-    if std.os.target() == std.os.Os.Windows && format is .Some(f) {
-        let handle = D3D11.open(f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
-            f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
-        if handle != 0 { return .Some(VideoDevice { handle, format: f }) }
+priv fn release_video(mut device: VideoDevice) needs { D3D11 } {
+    if std.os.target() == std.os.Os.Windows && device.handle != 0 {
+        D3D11.close(device.handle)
     }
-    .None
+    device = VideoDevice {}
 }
 
-priv fn release_video(mut device: Option<VideoDevice>) needs { D3D11 } {
-    if std.os.target() == std.os.Os.Windows && device is .Some(d) {
-        D3D11.close(d.handle)
-    }
-    device = .None
-}
-
-priv fn submit_picture(device: Option<VideoDevice>, job: player.DxvaPicture) -> bool needs { D3D11 } {
-    if std.os.target() == std.os.Os.Windows && device is .Some(d) {
-        return D3D11.submit(d.handle,job.parameters,job.scaling,job.slices,job.stream) != 0
+priv fn submit_picture(mut device: VideoDevice, job: player.DxvaPicture) -> bool needs { D3D11 } {
+    if std.os.target() == std.os.Os.Windows {
+        if device.mode == .Pending {
+            let f = job.format
+            device.handle = D3D11.open(f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
+                f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
+            if device.handle == 0 { return false }
+            device.mode = .Active { format: f }
+        }
+        return device.handle != 0 && D3D11.submit(device.handle,job.parameters,job.scaling,job.slices,job.stream) != 0
     }
     false
 }
 
-priv fn read_picture(device: Option<VideoDevice>, mut frame: player.Frame, move buffer: player.RgbBuffer) -> bool needs { D3D11 } {
-    if std.os.target() == std.os.Os.Windows && device is .Some(d) {
+priv fn read_picture(device: VideoDevice, mut frame: player.Frame, move buffer: player.RgbBuffer) -> bool needs { D3D11 } {
+    if std.os.target() == std.os.Os.Windows && device.handle != 0 {
         return frame.read_dxva(move buffer,|slot,mut pixels| {
-            D3D11.read(d.handle,slot.to_u32(),mut pixels) != 0
+            D3D11.read(device.handle,slot.to_u32(),mut pixels) != 0
         })
     }
     false

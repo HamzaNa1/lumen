@@ -13,7 +13,15 @@ pub struct DxvaFormat {
     surfaces: u64
 }
 
+@derive(Copy, Eq)
+pub enum DxvaMode {
+    Software
+    Pending
+    Active { format: DxvaFormat }
+}
+
 pub struct DxvaPicture {
+    format: DxvaFormat
     parameters: std.bytes.Bytes
     scaling: std.bytes.Bytes
     slices: std.bytes.Bytes
@@ -36,9 +44,11 @@ priv fn dxva_format(decoder: Hevc) -> Option<DxvaFormat> {
     })
 }
 
-pub fn Playback.dxva_format(p: Playback) -> Option<DxvaFormat> {
-    if p.v is .H265 { decoder } { return dxva_format(decoder) }
-    .None
+pub fn Playback.dxva_mode(p: Playback) -> DxvaMode {
+    // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
+    if p.v is .H265 { decoder } && decoder.colors.deferred &&
+        (decoder.config.s.id < 0 || dxva_format(decoder) is .Some(_)) { return .Pending }
+    .Software
 }
 
 pub fn Frame.dxva(frame: Frame) -> bool { frame.dxva_slot != 0 }
@@ -168,7 +178,7 @@ priv fn dxva_scaling(cfg: HConfig) -> std.bytes.Bytes {
     move b
 }
 
-priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8]) -> DxvaPicture fails { Error } {
+priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], format: DxvaFormat) -> DxvaPicture fails { Error } {
     let parameters = dxva_parameters(d,pic,units)?
     let stream = std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127)
     let slices = std.bytes.Bytes.with_capacity(units.len()*10)
@@ -182,10 +192,10 @@ priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8]) 
         slices.push_u32_le((stream.len()-start).to_u32())
         slices.push_u16_le(0)
     }
-    DxvaPicture { parameters, stream, slices, scaling: dxva_scaling(d.config) }
+    DxvaPicture { format, parameters, stream, slices, scaling: dxva_scaling(d.config) }
 }
 
-priv fn submit_dxva(mut p: Playback, packet: [u8], fmt: DxvaFormat) -> Option<DxvaPicture> fails { Error } {
+priv fn submit_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<DxvaPicture> fails { Error } {
     if packet.len() > 16*1024*1024 { fail .Limit }
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
@@ -194,9 +204,10 @@ priv fn submit_dxva(mut p: Playback, packet: [u8], fmt: DxvaFormat) -> Option<Dx
     let frame = Frame {}
     let result: Option<DxvaPicture> = .None
     if !units.is_empty() {
-        if dxva_format(decoder) != .Some(fmt) { fail .Unsupported }
+        let fmt = dxva_format(decoder) ?? { fail .Unsupported }
+        if mode is .Active { format } && format != fmt { fail .Unsupported }
         pic.dxva_slot = dxva_slot(decoder.dpb,p.queued,fmt.surfaces)?
-        result = .Some(dxva_picture(decoder,pic,units,packet)?)
+        result = .Some(dxva_picture(decoder,pic,units,packet,fmt)?)
         if display && pic.output {
             frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
                 pixel_aspect: decoder.config.s.aspect, dxva_slot: pic.dxva_slot, matrix: 1, primaries: 1, transfer: 1 }
@@ -209,7 +220,7 @@ priv fn submit_dxva(mut p: Playback, packet: [u8], fmt: DxvaFormat) -> Option<Dx
     move result
 }
 
-pub fn Playback.supply_dxva(mut p: Playback, move packet: Vec<u8>, fmt: DxvaFormat)
+pub fn Playback.supply_dxva(mut p: Playback, move packet: Vec<u8>, mode: DxvaMode)
     -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
-    supply_input(mut p,[],move packet,.None,.Some(fmt))?
+    supply_input(mut p,[],move packet,.None,mode)?
 }

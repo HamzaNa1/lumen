@@ -1050,7 +1050,7 @@ priv fn supply_index(mut p: Playback, data: [u8]) fails { Error } {
     if !p.extending { p.duration = p.movie.duration }
 }
 
-priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>, device: Option<DxvaFormat> = .None) -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
+priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>, dxva: DxvaMode = .Software) -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
     let data = if owned.is_empty() { input } else { owned.view_of() }
     let track = p.waiting
     p.waiting = NO_TRACK
@@ -1075,7 +1075,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
             p.next_v = sync_sample(t,p.next_v-1,video_time(p))
             return .None
         }
-        if device is .Some(fmt) { return submit_dxva(mut p,packet,fmt)? }
+        if dxva != .Software { return submit_dxva(mut p,packet,dxva)? }
         if p.collecting > 0 {
             let bytes = if !payload.is_empty() { move payload } else if !owned.is_empty() { move owned } else { input.to_vec() }
             p.packets.push(VideoPacket { data: move bytes })

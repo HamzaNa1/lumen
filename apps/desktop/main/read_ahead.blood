@@ -127,16 +127,9 @@ priv fn read_worker(
     }
 }
 
-priv fn supply_packet(mut playback: player.Playback, device: Option<VideoDevice>, move packet: Vec<u8>)
-    -> Option<player.DxvaPicture> needs { std.tasks.Tasks } fails { player.Error } {
-    if device is .Some(d) { return playback.supply_dxva(move packet,d.format)? }
-    playback.supply_owned(move packet)?
-    .None
-}
-
 // GPU references cannot back a software picture. Decode again from the sync sample
 // for the first chunk we haven't sent, keeping the index and cached network ranges.
-priv fn software_resume(state: std.sync.Mutex<Direct>, mut device: Option<VideoDevice>, next: player.Selection)
+priv fn software_resume(state: std.sync.Mutex<Direct>, mut device: VideoDevice, next: player.Selection)
     needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
     release_video(mut device)
     let result = state.with(|mut x| try x.playback.seek(next))
@@ -149,7 +142,8 @@ priv fn decode_packets(
     requests: std.sync.Channel<FetchRequest>, replies: std.sync.Channel<Result<Vec<u8>,wire.Error>>
 ) needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
     let refill = 0.0
-    let device = video_device(state.with(|mut x| x.playback.dxva_format()))
+    let device = VideoDevice {}
+    if std.os.target() == std.os.Os.Windows { device.mode = state.with(|mut x| x.playback.dxva_mode()) }
     defer { release_video(mut device) }
     let next = request.select
     loop {
@@ -162,7 +156,7 @@ priv fn decode_packets(
         let event = match move step {
             .Ok(s) => move s
             .Err(e) => {
-                if device is .None || e != .Video { fail playback_error(e) }
+                if device.mode == .Software || e != .Video { fail playback_error(e) }
                 software_resume(state,mut device,next)?
                 continue
             }
@@ -198,12 +192,12 @@ priv fn decode_packets(
                 match move result { .Ok(b) => move b, .Err(e) => fail e }
             }
         }
-        let supplied = state.with(|mut x| try supply_packet(mut x.playback,device,move packet))
+        let supplied = state.with(|mut x| try x.playback.supply_dxva(move packet,device.mode))
         match move supplied {
             .Ok(.None) => {}
-            .Ok(.Some(job)) => { if !submit_picture(device,job) { software_resume(state,mut device,next)? } }
+            .Ok(.Some(job)) => { if !submit_picture(mut device,job) { software_resume(state,mut device,next)? } }
             .Err(e) => {
-                if device is .None { fail playback_error(e) }
+                if device.mode == .Software { fail playback_error(e) }
                 software_resume(state,mut device,next)?
             }
         }
