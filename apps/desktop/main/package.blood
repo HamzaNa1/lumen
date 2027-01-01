@@ -23,7 +23,7 @@ Package {
         symbols: [
             "dlsym","@indirect","blood_ui_post_event","socket","connect","close","poll","send","recv",
             "memcpy","calloc","free","waveOut*","CreateEventW","CloseHandle","WaitForSingleObject",
-            "lumen_player_transfer","lumen_buffer_finished","lumen_hevc_*","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
+            "lumen_player_transfer","lumen_buffer_finished","lumen_video_*","AudioQueue*","dispatch_semaphore_*","dispatch_time","dispatch_release"
         ]
         windows: Link { libs: ["kernel32","winmm","ws2_32","d3d11","dxgi"], c_sources: ["native/d3d11_video.c"] }
         macos: Link { frameworks: ["AudioToolbox"] }

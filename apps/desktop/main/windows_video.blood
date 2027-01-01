@@ -1,10 +1,12 @@
 namespace desktop
 
 priv shareable extern service D3D11 {
-    fn open(width: u32, height: u32, depth: u32, count: u32, left: u32, top: u32, display_w: u32, display_h: u32) -> u64 = "lumen_hevc_open"
-    fn submit(handle: u64, parameters: [u8], scaling: [u8], slices: [u8], stream: [u8]) -> i32 = "lumen_hevc_submit"
-    fn read(handle: u64, slot: u32, width: u32, height: u32, mut rgba: [u8]) -> i32 = "lumen_hevc_read"
-    fn close(handle: u64) = "lumen_hevc_close"
+    fn open(codec: u32, profile: u32, matrix: u32, width: u32, height: u32, depth: u32, count: u32,
+        left: u32, top: u32, display_w: u32, display_h: u32) -> u64 = "lumen_video_open"
+    fn submit(handle: u64, slot: u32, parameters: [u8], scaling: [u8],
+        slices: [u8], stream: [u8]) -> i32 = "lumen_video_submit"
+    fn read(handle: u64, slot: u32, width: u32, height: u32, mut rgba: [u8]) -> i32 = "lumen_video_read"
+    fn close(handle: u64) = "lumen_video_close"
 }
 
 priv struct VideoDevice {
@@ -24,12 +26,12 @@ priv fn submit_picture(mut device: VideoDevice, job: player.DxvaPicture) -> bool
     if std.os.target() == std.os.Os.Windows {
         if device.mode == .Pending {
             let f = job.format
-            device.handle = D3D11.open(f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
+            device.handle = D3D11.open(f.codec,f.profile,f.matrix,f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
                 f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
             if device.handle == 0 { return false }
             device.mode = .Active { format: f }
         }
-        return device.handle != 0 && D3D11.submit(device.handle,job.parameters,job.scaling,job.slices,job.stream) != 0
+        return device.handle != 0 && D3D11.submit(device.handle,job.slot.to_u32(),job.parameters,job.scaling,job.slices,job.stream) != 0
     }
     false
 }

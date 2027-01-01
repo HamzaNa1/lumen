@@ -1,0 +1,111 @@
+namespace player
+
+priv fn avc_dxva_format(avc: Avc) -> Option<DxvaFormat> {
+    let s = avc.config.sps
+    if !avc.colors.deferred || (s.profile != 66 && s.profile != 77 && s.profile != 100) ||
+        !s.frame_only || s.chroma != 1 || s.depth != 8 || s.mbw > 256 || s.mbh > 144 ||
+        (s.width|s.height)&1 != 0 || s.width < 2 || s.height < 2 { return .None }
+    let signal = video_signal(avc.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
+    let matrix = hardware_matrix(signal,s.width,s.height) ?? { return .None }
+    .Some(DxvaFormat {
+        codec: tag("avc1"), profile: s.profile.to_u32(), matrix,
+        width: (s.mbw*16).to_u64(), height: (s.mbh*16).to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
+        display_w: s.width.to_u64(), display_h: s.height.to_u64(), depth: 8,
+        surfaces: std.num.max(8u64,s.refs.to_u64()+2)
+    })
+}
+
+priv fn avc_counts(mut b: std.bytes.Bytes, pic: Picture) {
+    b.push_u32_le((pic.poc&0xffffffff).to_u32())
+    b.push_u32_le(((pic.poc+pic.bottom_poc)&0xffffffff).to_u32())
+}
+
+// DXVA_PicParams_H264 in SDK order. Both fields share the progressive reference surface.
+priv fn avc_parameters_dxva(avc: Avc, pic: Picture, units: [AvcSlice], sequence: u64) -> std.bytes.Bytes {
+    let s = avc.config.sps
+    let p = avc.config.pps
+    let b = std.bytes.Bytes.with_capacity(1040)
+    b.push_u16_le((s.mbw-1).to_u16())
+    b.push_u16_le((s.mbh-1).to_u16())
+    b.push_byte((pic.display_id-1).to_u8())
+    b.push_byte(s.refs.to_u8())
+    let flags = (1u64<<4)|(yes(pic.reference)<<6)|(yes(p.constrained)<<7)|(yes(p.weighted)<<8)|
+        (p.bipred.to_u64()<<9)|(1u64<<11)|(1u64<<12)|(yes(p.transform8)<<13)|
+        (yes(s.level >= 31)<<14)|(yes(units.all(|u| u.header.kind == 2))<<15)
+    b.push_u16_le(flags.to_u16())
+    b.push_u16_le(0)
+    b.push_u16_le(3)
+    b.push_u32_le((1+sequence%0xffffffff).to_u32())
+    for ref in avc.refs { b.push_byte((ref.display_id-1).to_u8()) }
+    while b.len() < 32 { b.push_byte(255) }
+    avc_counts(mut b,pic)
+    for ref in avc.refs { avc_counts(mut b,ref) }
+    while b.len() < 168 { b.push_u32_le(0) }
+    b.push_byte(0)
+    b.push_byte((p.chroma[0]&255).to_u8())
+    b.push_byte((p.chroma[1]&255).to_u8())
+    b.push_byte(1)
+    b.push_byte(((p.initial_qp-26)&255).to_u8())
+    b.push_byte((p.refs[0]-1).to_u8())
+    b.push_byte((p.refs[1]-1).to_u8())
+    b.push_byte(0)
+    for ref in avc.refs { b.push_u16_le(ref.frame.to_u16()) }
+    while b.len() < 208 { b.push_u16_le(0) }
+    b.push_u32_le(((1u64<<(2*avc.refs.len()))-1).to_u32())
+    b.push_u16_le(0)
+    b.push_u16_le(pic.frame.to_u16())
+    b.push_byte((s.frame_bits-4).to_u8())
+    b.push_byte(if s.poc_bits == 0 { 2u8 } else { 0u8 })
+    b.push_byte(std.num.max(0i64,s.poc_bits-4).to_u8())
+    b.push_byte(0)
+    b.push_byte(yes(s.direct8).to_u8())
+    b.push_byte(yes(p.cabac).to_u8())
+    b.push_byte(yes(p.bottom_delta).to_u8())
+    b.push_u16_le(0)
+    b.push_byte(yes(p.deblock).to_u8())
+    b.push_bytes([0u8;814])
+    move b
+}
+
+priv fn avc_scaling_dxva(pps: Pps) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(224)
+    for i in 0u64..6 { b.push_bytes(pps.scaling.lists[i][..16]) }
+    for i in 6u64..8 { b.push_bytes(pps.scaling.lists[i]) }
+    move b
+}
+
+priv fn avc_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> DxvaPicture fails { Error } {
+    let .H264 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let units = avc_headers(mut decoder,mut p.queued,packet)?
+    let format = avc_dxva_format(decoder) ?? { fail .Unsupported }
+    if mode is .Active { format: old } && old != format { fail .Unsupported }
+    let used = 0u64
+    for ref in decoder.refs {
+        if ref.display_id == 0 || ref.display_id > format.surfaces { fail .Video }
+        used |= 1u64<<ref.display_id
+    }
+    let slot = dxva_slot(used,p.queued,format.surfaces)?
+    let sh = units[0].header
+    let pic = Picture { display_id: slot, poc: picture_order(decoder,sh), bottom_poc: sh.bottom_poc,
+        frame: sh.frame, reference: sh.reference }
+    let job = DxvaPicture {
+        format, slot: slot-1, parameters: avc_parameters_dxva(decoder,pic,units,p.next_v),
+        scaling: avc_scaling_dxva(decoder.config.pps),
+        stream: std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127),
+        slices: std.bytes.Bytes.with_capacity(units.len()*10)
+    }
+    for i in 0u64..units.len() {
+        let u = units[i]
+        if u.header.idr != sh.idr || u.header.reference != sh.reference || u.header.poc != sh.poc { fail .Video }
+        dxva_nal(mut job,packet[u.start..u.end],i+1 == units.len())
+    }
+    let frame = Frame { width: format.display_w, height: format.display_h, depth: 8, dxva_slot: slot,
+        pixel_aspect: decoder.config.sps.aspect, matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+    avc_mark(mut decoder,mut p.queued,sh)
+    store_reference(mut decoder,mut p.queued,move pic)
+    p.v = .H264 { decoder: move decoder }
+    p.starting = false
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    accept_video(mut p,move frame,display)?
+    move job
+}

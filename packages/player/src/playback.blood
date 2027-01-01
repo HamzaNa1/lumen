@@ -299,6 +299,7 @@ priv const INDEX_LEAD: f64 = 0.75
 pub struct Playback {
     priv movie: Movie
     priv deferred: bool = false
+    priv hardware: bool = false
     priv borrow_references: bool = false
     priv workers: u64 = 0
     priv video: u64 = NO_TRACK
@@ -800,7 +801,7 @@ pub fn Playback.advance_cached(mut p: Playback, cached: Sample -> bool) -> Step 
         }
         let samples = p.movie.tracks[p.video].samples
         let index = p.next_v+p.packets.len()
-        if p.collecting == 0 && (p.presented || p.borrow_references) && p.deferred && std.tasks.Tasks.width() > 1 {
+        if !p.hardware && p.collecting == 0 && (p.presented || p.borrow_references) && p.deferred && std.tasks.Tasks.width() > 1 {
             let n = video_batch(p.v,samples,index,cached)
             if n > 1 { p.collecting = n }
         }
@@ -1087,7 +1088,13 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
                 }
             }
         }
-        if dxva != .Software { return submit_dxva(mut p,packet,dxva)? }
+        if dxva != .Software {
+            if !p.hardware && !p.starting { fail .Unsupported }
+            p.hardware = true
+            return submit_dxva(mut p,packet,dxva)?
+        }
+        // Hardware references are surface indices. Switching back requires a fresh seek.
+        if p.hardware { fail .Unsupported }
         if p.collecting > 0 {
             let bytes = if !payload.is_empty() { move payload } else if !owned.is_empty() { move owned } else { input.to_vec() }
             p.packets.push(VideoPacket { data: move bytes })

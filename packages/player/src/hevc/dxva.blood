@@ -1,94 +1,18 @@
 namespace player
 
-// No native handles cross the player boundary. Slots are owned by one decode session.
-@derive(Copy, Eq)
-pub struct DxvaFormat {
-    width: u64
-    height: u64
-    left: u64
-    top: u64
-    display_w: u64
-    display_h: u64
-    depth: u64
-    surfaces: u64
-}
-
-@derive(Copy, Eq)
-pub enum DxvaMode {
-    Software
-    Pending
-    Active { format: DxvaFormat }
-}
-
-pub struct DxvaPicture {
-    format: DxvaFormat
-    parameters: std.bytes.Bytes
-    scaling: std.bytes.Bytes
-    slices: std.bytes.Bytes
-    stream: std.bytes.Bytes
-}
-
 priv fn dxva_format(decoder: Hevc) -> Option<DxvaFormat> {
     let s = decoder.config.s
     if !decoder.colors.deferred || s.id < 0 || (s.profile != 1 && s.profile != 2) ||
         s.format != 1 || s.interlaced || s.depth != s.chroma_depth || (s.depth != 8 && s.depth != 10) ||
         s.width > 4096 || s.height > 2304 || (s.display_w|s.display_h)&1 != 0 { return .None }
     let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)
-    // The video processor is configured for progressive studio-range BT.709.
-    if signal.range == 2 || signal.primaries != 1 || (signal.transfer != 1 && signal.transfer != 2) ||
-        color_matrix(signal.matrix,false,s.display_h > 576 || s.display_w > 1024).code != 1 { return .None }
+    let matrix = hardware_matrix(signal,s.display_w,s.display_h) ?? { return .None }
     .Some(DxvaFormat {
+        codec: tag("hvc1"), profile: s.profile.to_u32(), matrix,
         width: s.width.to_u64(), height: s.height.to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
         display_w: s.display_w.to_u64(), display_h: s.display_h.to_u64(), depth: s.depth.to_u64(),
         surfaces: std.num.max(8u64,s.buffers.to_u64()+2)
     })
-}
-
-pub fn Playback.dxva_mode(p: Playback) -> DxvaMode {
-    // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
-    if p.v is .H265 { decoder } && decoder.colors.deferred &&
-        (decoder.config.s.id < 0 || dxva_format(decoder) is .Some(_)) { return .Pending }
-    .Software
-}
-
-pub fn Frame.dxva(frame: Frame) -> bool { frame.dxva_slot != 0 }
-
-pub fn Frame.dxva_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
-    let w = frame.width
-    let h = frame.height
-    if !frame.dxva() || w == 0 || h == 0 || w > 4096 || h > 2304 { return (0u64,0u64) }
-    if max_w == 0 || max_h == 0 || frame.pixel_aspect != 1.0 { return (w,h) }
-    let bound = std.num.min(max_w,(std.num.min(max_h,h)*w+h-1)/h)
-    if bound >= w { return (w,h) }
-    // Keep rows aligned to 128 bytes and reuse staging memory through small resizes.
-    let width = std.num.min(w,(std.num.max(bound,(w+7)/8)+31)/32*32)
-    (width,(width*h+2*w-1)/(2*w)*2)
-}
-
-@inline
-pub fn Frame.read_dxva(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64, read: (u64,mut [u8]) -> bool) -> bool {
-    if !frame.dxva() || !frame.pixels.is_empty() || !frame.expanded.is_empty() ||
-        width == 0 || height == 0 || width > 4096 || height > 2304 ||
-        width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
-    let len = width*height*4
-    let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
-    if !read(frame.dxva_slot-1,mut pixels) { return false }
-    if width == frame.width && height == frame.height { frame.pixels = move pixels }
-    else {
-        frame.texture_width = width
-        frame.texture_height = height
-        frame.expanded = move pixels
-    }
-    true
-}
-
-// A picture can leave the reference list before it reaches its presentation timestamp.
-priv fn dxva_slot(dpb: [HPicture], queued: [QueuedFrame], count: u64) -> u64 fails { Error } {
-    let used = 0u64
-    for pic in dpb { used |= 1u64<<pic.dxva_slot }
-    for item in queued { used |= 1u64<<item.frame.dxva_slot }
-    for slot in 1u64..count+1 { if used&(1u64<<slot) == 0 { return slot } }
-    fail .Limit
 }
 
 priv fn dxva_references(mut b: std.bytes.Bytes, dpb: [HPicture], slice: HSlice) fails { Error } {
@@ -199,23 +123,19 @@ priv fn dxva_scaling(cfg: HConfig) -> std.bytes.Bytes {
 
 priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], format: DxvaFormat) -> DxvaPicture fails { Error } {
     let parameters = dxva_parameters(d,pic,units)?
-    let stream = std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127)
-    let slices = std.bytes.Bytes.with_capacity(units.len()*10)
+    let job = DxvaPicture {
+        format, slot: pic.dxva_slot-1, parameters, scaling: dxva_scaling(d.config),
+        stream: std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127),
+        slices: std.bytes.Bytes.with_capacity(units.len()*10)
+    }
     for i in 0u64..units.len() {
         let u = units[i]
-        let start = stream.len()
-        stream.push_bytes([0u8,0,1])
-        stream.push_bytes(packet[u.start..u.end])
-        if i+1 == units.len() { while stream.len()%128 != 0 { stream.push_byte(0) } }
-        slices.push_u32_le(start.to_u32())
-        slices.push_u32_le((stream.len()-start).to_u32())
-        slices.push_u16_le(0)
+        dxva_nal(mut job,packet[u.start..u.end],i+1 == units.len())
     }
-    DxvaPicture { format, parameters, stream, slices, scaling: dxva_scaling(d.config) }
+    move job
 }
 
-priv fn submit_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<DxvaPicture> fails { Error } {
-    if packet.len() > 16*1024*1024 { fail .Limit }
+priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<DxvaPicture> fails { Error } {
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
     let pic = HPicture { yuv: [] }
@@ -225,11 +145,13 @@ priv fn submit_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<Dxv
     if !units.is_empty() {
         let fmt = dxva_format(decoder) ?? { fail .Unsupported }
         if mode is .Active { format } && format != fmt { fail .Unsupported }
-        pic.dxva_slot = dxva_slot(decoder.dpb,p.queued,fmt.surfaces)?
+        let used = 0u64
+        for ref in decoder.dpb { used |= 1u64<<ref.dxva_slot }
+        pic.dxva_slot = dxva_slot(used,p.queued,fmt.surfaces)?
         result = .Some(dxva_picture(decoder,pic,units,packet,fmt)?)
         if display && pic.output {
             frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
-                pixel_aspect: decoder.config.s.aspect, dxva_slot: pic.dxva_slot, matrix: 1, primaries: 1, transfer: 1 }
+                pixel_aspect: decoder.config.s.aspect, dxva_slot: pic.dxva_slot, matrix: fmt.matrix.to_i64(), primaries: 1, transfer: 1 }
         }
         h_store(mut decoder,move pic)?
     }
@@ -237,9 +159,4 @@ priv fn submit_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<Dxv
     p.starting = false
     accept_video(mut p,move frame,display)?
     move result
-}
-
-pub fn Playback.supply_dxva(mut p: Playback, move packet: Vec<u8>, mode: DxvaMode)
-    -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
-    supply_input(mut p,[],move packet,.None,mode)?
 }

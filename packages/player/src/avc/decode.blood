@@ -823,6 +823,42 @@ priv fn avc_mark_wave(mut avc: Avc, mut queued: Vec<QueuedFrame>, mut frames: Ve
     }
 }
 
+priv fn avc_headers(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8]) -> Vec<AvcSlice> fails { Error } {
+    let slices: Vec<AvcSlice> = []
+    let length = avc.config.length_size
+    let at = 0u64
+    while at < data.len() {
+        let n = nal_length(data,at,length)?
+        at += length
+        let nal = data[at]
+        let kind = nal&31
+        if kind == 1 || kind == 5 {
+            if slices.len() == 4096 { fail .Limit }
+            let bytes = rbsp(data[at..at+n])?
+            let b = Bits { data: bytes }
+            if avc.config.pps.depth != avc.config.sps.depth || avc.config.pps.color.sampling != avc.config.sps.chroma { fail .Video }
+            let header = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
+            if !slices.is_empty() && (header.frame != slices[0].header.frame || header.first <= slices[slices.len()-1].header.first) { fail .Video }
+            slices.push(AvcSlice { header: move header, pos: b.pos, bytes: move bytes, start: at, end: at+n })
+        } else if kind == 7 || kind == 8 {
+            if !slices.is_empty() { fail .Video }
+            let bytes = rbsp(data[at..at+n])?
+            if kind == 7 {
+                let next = parse_sps(bytes)?
+                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth || next.chroma != avc.config.sps.chroma || next.adaptive != avc.config.sps.adaptive { avc_clear_refs(mut avc,mut queued) }
+                avc.config.sps = move next
+            }
+            else { avc.config.pps = parse_pps(bytes,avc.config.sps)? }
+        }
+        at += n
+    }
+    if slices.is_empty() { fail .Truncated }
+    let sh = slices[0].header
+    if sh.first != 0 { fail .Video }
+    if sh.idr { avc_clear_refs(mut avc,mut queued); avc.last_poc = 0 }
+    move slices
+}
+
 priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move plan: VideoPlan = .None) -> Picture needs { std.tasks.Tasks } fails { Error } {
     if move plan is .Avc { work } {
         if !work.bytes.is_empty() {
@@ -900,38 +936,8 @@ priv fn access_unit(mut avc: Avc, mut queued: Vec<QueuedFrame>, data: [u8], move
         save_scratch(mut avc,AvcScratch { meta: move work.meta, edges: move work.edges, batch: move work.batch, active: move work.active })
         return move work.pic
     }
-    let slices: Vec<AvcSlice> = []
-    let length = avc.config.length_size
-    let at = 0u64
-    while at < data.len() {
-        let n = nal_length(data,at,length)?
-        at += length
-        let nal = data[at]
-        let kind = nal&31
-        if kind == 1 || kind == 5 {
-            if slices.len() == 4096 { fail .Limit }
-            let bytes = rbsp(data[at..at+n])?
-            let b = Bits { data: bytes }
-            if avc.config.pps.depth != avc.config.sps.depth || avc.config.pps.color.sampling != avc.config.sps.chroma { fail .Video }
-            let header = parse_slice(mut b,nal,avc.config.sps,avc.config.pps)?
-            if !slices.is_empty() && (header.frame != slices[0].header.frame || header.first <= slices[slices.len()-1].header.first) { fail .Video }
-            slices.push(AvcSlice { header: move header, pos: b.pos, bytes: move bytes })
-        } else if kind == 7 || kind == 8 {
-            if !slices.is_empty() { fail .Video }
-            let bytes = rbsp(data[at..at+n])?
-            if kind == 7 {
-                let next = parse_sps(bytes)?
-                if next.mbw != avc.config.sps.mbw || next.mbh != avc.config.sps.mbh || next.depth != avc.config.sps.depth || next.chroma != avc.config.sps.chroma || next.adaptive != avc.config.sps.adaptive { avc_clear_refs(mut avc,mut queued) }
-                avc.config.sps = move next
-            }
-            else { avc.config.pps = parse_pps(bytes,avc.config.sps)? }
-        }
-        at += n
-    }
-    if slices.is_empty() { fail .Truncated }
+    let slices = avc_headers(mut avc,mut queued,data)?
     let sh = slices[0].header
-    if sh.first != 0 { fail .Video }
-    if sh.idr { avc_clear_refs(mut avc,mut queued); avc.last_poc = 0 }
     let s = avc.config.sps
     let count = (s.mbw*s.mbh).to_u64()
     let workers = avc_workers(avc)

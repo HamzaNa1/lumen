@@ -1,6 +1,8 @@
 namespace player
 
 priv struct AvcSlice {
+    start: u64
+    end: u64
     header: Slice
     pos: u64
     bytes: Vec<u8>

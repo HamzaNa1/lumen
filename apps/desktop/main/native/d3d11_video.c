@@ -12,10 +12,12 @@
 #include <string.h>
 
 // The player serializes these packed SDK records without exposing COM pointers.
+_Static_assert(sizeof(DXVA_PicParams_H264) == 1040 && offsetof(DXVA_PicParams_H264, RefFrameList) == 16, "AVC picture layout");
+_Static_assert(sizeof(DXVA_Qmatrix_H264) == 224 && sizeof(DXVA_Slice_H264_Short) == 10, "AVC buffer layout");
 _Static_assert(sizeof(DXVA_PicParams_HEVC) == 232 && offsetof(DXVA_PicParams_HEVC, RefPicList) == 124, "HEVC picture layout");
 _Static_assert(sizeof(DXVA_Qmatrix_HEVC) == 1000 && sizeof(DXVA_Slice_HEVC_Short) == 10, "HEVC buffer layout");
 
-enum { MAX_SURFACES = 18 };
+enum { MAX_SURFACES = 18, AVC = 0x61766331, HEVC = 0x68766331 };
 
 typedef struct {
     ID3D11Device *device;
@@ -32,15 +34,15 @@ typedef struct {
     ID3D11VideoProcessor *processor;
     ID3D11Texture2D *rgb, *staging;
     ID3D11VideoProcessorOutputView *output;
-    UINT width, height, count, presented;
+    UINT width, height, count, presented, codec, matrix;
     UINT transfer_w, transfer_h;
     BOOL bgra;
-} Hevc;
+} Decoder;
 
 #define RELEASE(ptr) do { if (ptr) (ptr)->lpVtbl->Release(ptr); } while (0)
 
-void lumen_hevc_close(uintptr_t handle) {
-    Hevc *h = (Hevc *)handle;
+void lumen_video_close(uintptr_t handle) {
+    Decoder *h = (Decoder *)handle;
     if (!h) return;
     RELEASE(h->output);
     RELEASE(h->staging);
@@ -62,7 +64,7 @@ void lumen_hevc_close(uintptr_t handle) {
     free(h);
 }
 
-static BOOL decoder(Hevc *h, IDXGIAdapter *adapter, const D3D11_VIDEO_DECODER_DESC *desc) {
+static BOOL decoder(Decoder *h, IDXGIAdapter *adapter, const D3D11_VIDEO_DECODER_DESC *desc) {
     if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, NULL,
             D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0,
             D3D11_SDK_VERSION, &h->device, NULL, &h->context)) ||
@@ -74,7 +76,7 @@ static BOOL decoder(Hevc *h, IDXGIAdapter *adapter, const D3D11_VIDEO_DECODER_DE
     for (UINT i = 0; i < count; ++i) {
         D3D11_VIDEO_DECODER_CONFIG config;
         if (FAILED(ID3D11VideoDevice_GetVideoDecoderConfig(h->video, desc, i, &config)) ||
-            config.ConfigBitstreamRaw != 1 || !IsEqualGUID(&config.guidConfigBitstreamEncryption, &DXVA_NoEncrypt) ||
+            config.ConfigBitstreamRaw != (h->codec == AVC ? 2u : 1u) || !IsEqualGUID(&config.guidConfigBitstreamEncryption, &DXVA_NoEncrypt) ||
             config.ConfigMinRenderTargetBuffCount > MAX_SURFACES) continue;
         if (SUCCEEDED(ID3D11VideoDevice_CreateVideoDecoder(h->video, desc, &config, &h->decoder))) {
             if (h->count < config.ConfigMinRenderTargetBuffCount) h->count = config.ConfigMinRenderTargetBuffCount;
@@ -86,14 +88,14 @@ static BOOL decoder(Hevc *h, IDXGIAdapter *adapter, const D3D11_VIDEO_DECODER_DE
     return FALSE;
 }
 
-static BOOL supports_rgba(ID3D11VideoProcessorEnumerator *formats, DXGI_FORMAT input) {
+static BOOL supports_rgba(ID3D11VideoProcessorEnumerator *formats, DXGI_FORMAT input, UINT matrix) {
     // An RGBA output view alone doesn't guarantee conversion from P010.
     ID3D11VideoProcessorEnumerator1 *conversions = NULL;
     if (SUCCEEDED(ID3D11VideoProcessorEnumerator_QueryInterface(formats,
             &IID_ID3D11VideoProcessorEnumerator1, (void **)&conversions))) {
         BOOL supported = FALSE;
         HRESULT hr = ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion(conversions,
-            input, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+            input, matrix == 1 ? DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709 : DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P601,
             DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, &supported);
         RELEASE(conversions);
         if (SUCCEEDED(hr)) return supported;
@@ -103,7 +105,7 @@ static BOOL supports_rgba(ID3D11VideoProcessorEnumerator *formats, DXGI_FORMAT i
         DXGI_FORMAT_R8G8B8A8_UNORM, &flags)) && (flags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT);
 }
 
-static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, UINT top) {
+static BOOL surfaces(Decoder *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, UINT top) {
     // Video drivers need aligned HEVC reference surfaces. Only display the conformance window.
     D3D11_TEXTURE2D_DESC texture = {
         .Width = (desc->SampleWidth + 127u) & ~127u, .Height = (desc->SampleHeight + 127u) & ~127u,
@@ -130,7 +132,7 @@ static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, U
             FAILED(ID3D11VideoDevice_CreateVideoProcessorInputView(h->video, (ID3D11Resource *)h->pictures, h->formats, &in, &h->input[i]))) return FALSE;
     }
 
-    h->bgra = !supports_rgba(h->formats, desc->OutputFormat);
+    h->bgra = !supports_rgba(h->formats, desc->OutputFormat, h->matrix);
     texture.Width = h->width;
     texture.Height = h->height;
     texture.ArraySize = 1;
@@ -141,7 +143,7 @@ static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, U
         FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(h->video, (ID3D11Resource *)h->rgb,
             h->formats, &view, &h->output))) return FALSE;
     RECT crop = {(LONG)left, (LONG)top, (LONG)(left + h->width), (LONG)(top + h->height)};
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE input = {.YCbCr_Matrix = 1, .Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235};
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE input = {.YCbCr_Matrix = h->matrix == 1, .Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235};
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE output = {.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255};
     ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(h->commands, h->processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(h->commands, h->processor, 0, FALSE);
@@ -152,17 +154,20 @@ static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, U
     return TRUE;
 }
 
-uintptr_t lumen_hevc_open(UINT coded_w, UINT coded_h, UINT depth, UINT count, UINT left, UINT top, UINT width, UINT height) {
+uintptr_t lumen_video_open(UINT codec, UINT profile, UINT matrix, UINT coded_w, UINT coded_h, UINT depth, UINT count, UINT left, UINT top, UINT width, UINT height) {
+    (void)profile;
+    if ((codec != AVC && codec != HEVC) || (codec == AVC && depth != 8) || (matrix != 1 && matrix != 6)) return 0;
     if (coded_w > 4096 || coded_h > 2304 || !width || !height || left >= coded_w || top >= coded_h ||
         width > coded_w - left || height > coded_h - top || (width | height | left | top) & 1 ||
         (depth != 8 && depth != 10) || !count || count > MAX_SURFACES) return 0;
     D3D11_VIDEO_DECODER_DESC desc = {
-        .Guid = depth == 10 ? D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10 : D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
+        .Guid = codec == AVC ? D3D11_DECODER_PROFILE_H264_VLD_NOFGT :
+                depth == 10 ? D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10 : D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
         .SampleWidth = coded_w, .SampleHeight = coded_h, .OutputFormat = depth == 10 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12
     };
     IDXGIFactory1 *factory = NULL;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory1, (void **)&factory))) return 0;
-    Hevc *h = NULL;
+    Decoder *h = NULL;
     for (UINT i = 0; i < 16; ++i) {
         IDXGIAdapter1 *adapter = NULL;
         if (FAILED(IDXGIFactory1_EnumAdapters1(factory, i, &adapter))) break;
@@ -173,8 +178,10 @@ uintptr_t lumen_hevc_open(UINT coded_w, UINT coded_h, UINT depth, UINT count, UI
                 h->width = width;
                 h->height = height;
                 h->count = count;
+                h->codec = codec;
+                h->matrix = matrix;
                 if (!decoder(h, (IDXGIAdapter *)adapter, &desc) || !surfaces(h, &desc, left, top)) {
-                    lumen_hevc_close((uintptr_t)h);
+                    lumen_video_close((uintptr_t)h);
                     h = NULL;
                 }
             }
@@ -186,7 +193,7 @@ uintptr_t lumen_hevc_open(UINT coded_w, UINT coded_h, UINT depth, UINT count, UI
     return (uintptr_t)h;
 }
 
-static BOOL upload(Hevc *h, D3D11_VIDEO_DECODER_BUFFER_DESC *desc, D3D11_VIDEO_DECODER_BUFFER_TYPE type,
+static BOOL upload(Decoder *h, D3D11_VIDEO_DECODER_BUFFER_DESC *desc, D3D11_VIDEO_DECODER_BUFFER_TYPE type,
                    const uint8_t *bytes, size_t length) {
     UINT capacity = 0;
     void *buffer = NULL;
@@ -199,21 +206,22 @@ static BOOL upload(Hevc *h, D3D11_VIDEO_DECODER_BUFFER_DESC *desc, D3D11_VIDEO_D
 }
 
 // Drain a full decode queue on the driver event, never spin on a busy GPU.
-static BOOL drain(Hevc *h) {
+static BOOL drain(Decoder *h) {
     if (!h->complete) return FALSE;
     ID3D11DeviceContext3_Flush1(h->queue, D3D11_CONTEXT_TYPE_ALL, h->complete);
     return WaitForSingleObject(h->complete, 250) == WAIT_OBJECT_0;
 }
 
-int lumen_hevc_submit(uintptr_t handle, const uint8_t *params, size_t size, const uint8_t *matrix, size_t matrix_size,
+int lumen_video_submit(uintptr_t handle, UINT slot, const uint8_t *params, size_t size, const uint8_t *matrix, size_t matrix_size,
                       const uint8_t *slices, size_t control_size, const uint8_t *data, size_t length) {
-    Hevc *h = (Hevc *)handle;
-    if (!h || size != sizeof(DXVA_PicParams_HEVC) || (matrix_size && matrix_size != sizeof(DXVA_Qmatrix_HEVC)) ||
-        !control_size || control_size % sizeof(DXVA_Slice_HEVC_Short) || !length || (length & 127)) return 0;
-    DXVA_PicParams_HEVC picture;
-    memcpy(&picture, params, sizeof(picture));
-    const UINT slot = picture.CurrPic.Index7Bits;
-    if (slot >= h->count) return 0;
+    Decoder *h = (Decoder *)handle;
+    if (!h || slot >= h->count || !control_size || control_size % sizeof(DXVA_Slice_HEVC_Short) ||
+        !length || (length & 127)) return 0;
+    if (h->codec == AVC) {
+        if (size != sizeof(DXVA_PicParams_H264) || params[offsetof(DXVA_PicParams_H264, CurrPic)] != slot ||
+            matrix_size != sizeof(DXVA_Qmatrix_H264)) return 0;
+    } else if (size != sizeof(DXVA_PicParams_HEVC) || params[offsetof(DXVA_PicParams_HEVC, CurrPic)] != slot ||
+               (matrix_size && matrix_size != sizeof(DXVA_Qmatrix_HEVC))) return 0;
     HRESULT hr = ID3D11VideoContext_DecoderBeginFrame(h->commands, h->decoder, h->decode[slot], 0, NULL);
     if ((hr == E_PENDING || hr == D3DERR_WASSTILLDRAWING || hr == DXGI_ERROR_WAS_STILL_DRAWING) && drain(h))
         hr = ID3D11VideoContext_DecoderBeginFrame(h->commands, h->decoder, h->decode[slot], 0, NULL);
@@ -241,7 +249,7 @@ static void copy_bgra(uint8_t *restrict dst, const uint8_t *restrict src, size_t
 
 // Keep the full-size decoder and processor views across resizes. Only the displayed
 // rectangle is copied into CPU-visible memory.
-static BOOL transfer_size(Hevc *h, UINT width, UINT height) {
+static BOOL transfer_size(Decoder *h, UINT width, UINT height) {
     if (width == h->transfer_w && height == h->transfer_h) return TRUE;
     D3D11_TEXTURE2D_DESC desc = {
         .Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .SampleDesc = {1, 0},
@@ -260,8 +268,8 @@ static BOOL transfer_size(Hevc *h, UINT width, UINT height) {
     return TRUE;
 }
 
-int lumen_hevc_read(uintptr_t handle, UINT slot, UINT width, UINT height, uint8_t *out, size_t length) {
-    Hevc *h = (Hevc *)handle;
+int lumen_video_read(uintptr_t handle, UINT slot, UINT width, UINT height, uint8_t *out, size_t length) {
+    Decoder *h = (Decoder *)handle;
     if (!h || slot >= h->count || !width || !height || width > h->width || height > h->height ||
         (width | height) & 1 || !out || length != (size_t)width * height * 4 || !transfer_size(h, width, height)) return 0;
     D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = h->input[slot]};

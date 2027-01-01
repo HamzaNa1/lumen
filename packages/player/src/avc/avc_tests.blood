@@ -408,3 +408,70 @@ test "CABAC coefficient runs propagate short input and overlong extensions" {
     let ones = Entropy { b:empty,cabac:true,avail:48,offset:(510i64<<48)-1 }
     assert (try extension(mut ones,0)) is .Err(.Video)
 }
+
+test "AVC hardware decode preserves reference slots through B-frame reorder, crops and seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["avc-batch.mp4","playback.mp4","avc-vlc.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let order: Vec<u64> = []
+            let track = movie.tracks[0]
+            for i in 0u64..track.samples.len() { order.push(track.decode_index(i)) }
+            let w = track.width
+            let h = track.height
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let mode = p.dxva_mode()
+            assert mode == .Pending
+            let decoded = 0u64
+            let shown = 0u64
+            let owners = [0u64;18]
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let .Some(job) = p.supply_dxva(move bytes,mode)? else { fail Error.Video }
+                        let fmt = job.format
+                        assert fmt.depth == 8 && fmt.display_w == w && fmt.display_h == h
+                        assert fmt.width%16 == 0 && fmt.height%16 == 0
+                        mode = .Active { format: fmt }
+                        let b = job.parameters.view_of()
+                        assert b.len() == 1040 && job.scaling.len() == 224
+                        let slot = b[4].to_u64()
+                        assert slot < fmt.surfaces && fmt.surfaces <= owners.len()
+                        for ref in b[16..32] {
+                            if ref != 255 { assert ref.to_u64() != slot && owners[ref.to_u64()] > 0 }
+                        }
+                        owners[slot] = decoded+1
+                        decoded += 1
+                        let slices = job.slices.view_of()
+                        let payload = job.stream.view_of()
+                        assert payload.len()%128 == 0 && !slices.is_empty() && slices.len()%10 == 0
+                        let end = 0u64
+                        for i in 0u64..slices.len()/10 {
+                            let at = std.bytes.load_u32_le(slices,i*10).to_u64()
+                            assert at == end && payload[at] == 0 && payload[at+1] == 0 && payload[at+2] == 1
+                            end = at+std.bytes.load_u32_le(slices,i*10+4).to_u64()
+                        }
+                        assert end == payload.len()
+                    }
+                    .Present { chunk } => {
+                        if chunk.frame.width == 0 { continue }
+                        assert chunk.frame.dxva() && owners[chunk.frame.dxva_slot-1] == order[shown]+1
+                        shown += 1
+                    }
+                }
+            }
+            assert shown == order.len() && decoded == shown
+            p.seek(Selection { seconds: p.duration/2.0, audio: 0 })?
+            assert p.dxva_mode() == .Pending
+        }
+        for name in ["avc-gray.mp4","avc-422.mp4","avc-444.mp4","avc-fields.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let p = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+            assert p.dxva_mode() == .Software
+        }
+    }
+}
