@@ -88,7 +88,8 @@ Run `out/lumen-build bench decoders` to benchmark every native video decoder wit
 ```sh
 out/lumen-build bench decoders hevc
 out/lumen-build bench decoders h264 hevc av1 --frames 3 --no-build
+out/lumen-build bench decoders --file clip.mkv --viewport 1920x1080 --frames 60
 out/lumen-build bench decoders --list --no-build
 ```
 
-Omit `--no-build` after code changes. Each run skips two warmup frames and times the next ten by default. Dec FPS measures the player through frame delivery. RGB FPS includes full-resolution color conversion in sequence. Neither measures window presentation, buffering or dropped frames.
+Omit `--no-build` after code changes. Use `--file` for an existing clip up to 256 MiB. Each run skips two warmup frames and times the next ten by default. Dec FPS measures software decoding through frame delivery. RGB FPS also includes color conversion and texture preparation for the requested viewport, in sequence. Use the desktop player to check hardware decoding, presentation, buffering and dropped frames.
