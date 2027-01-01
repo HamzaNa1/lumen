@@ -31,7 +31,10 @@ priv fn row_filters(source: u64, width: u64) -> Vec<RowFilter> {
     phases
 }
 
+// The centered channels are in [-128,127] and the Q7 Lanczos weights have
+// absolute sum below 256, so every partial dot product fits in i16.
 @inline(always)
+@overflow(wrap)
 priv fn fold_vertical(value: simd<i16,8>, weight: simd<i16,8>, mut rb: simd<i16,8>, mut ga: simd<i16,8>) {
     let mask = std.simd.i16x8.splat(255)
     let mid = std.simd.i16x8.splat(128)
@@ -40,11 +43,13 @@ priv fn fold_vertical(value: simd<i16,8>, weight: simd<i16,8>, mut rb: simd<i16,
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn vertical_values(v: simd<i16,8>) -> [i16;8] {
     std.simd.i16x8.to_array((v+std.simd.i16x8.splat(64))>>std.simd.i16x8.splat(7))
 }
 
 @inline(always)
+@overflow(wrap)
 priv fn pack_result(sum: simd<i32,4>) -> u32 {
     let a = std.simd.i32x4.to_array(std.simd.i32x4.clamp((sum+std.simd.i32x4.splat(526336))>>std.simd.i32x4.splat(12),0,255))
     a[0].to_u32()|(a[1].to_u32()<<8)|(a[2].to_u32()<<16)|0xff000000

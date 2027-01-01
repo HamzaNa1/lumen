@@ -37,13 +37,11 @@ priv fn chroma_line(mut result: [i16], bytes: [u8], wide: [i16], at: u64, area: 
 
 priv struct RgbWeights {
     y: simd<i32,4>
-    y8: simd<i32,8>
     y16: simd<i16,8>
     y16_16: simd<i16,16>
     bias: simd<i32,4>
     bias8: simd<i32,8>
-    shift: simd<i32,4>
-    shift8: simd<i32,8>
+    shift: i32
     r: simd<i16,8>
     g: simd<i16,8>
     b: simd<i16,8>
@@ -71,13 +69,11 @@ priv fn rgb_weights(m: Matrix, depth: i64, sdr: bool) -> RgbWeights {
     let bias = (1i64<<(shift-1))-(m.bias<<(depth-8))*m.y*16
     RgbWeights {
         y: std.simd.i32x4.splat(m.y.to_i32()*16),
-        y8: std.simd.i32x8.splat(m.y.to_i32()*16),
         y16: channel_weights(m.y*4,0),
         y16_16: channel_weights16(m.y*4,0),
         bias: std.simd.i32x4.splat(bias.to_i32()),
         bias8: std.simd.i32x8.splat(bias.to_i32()),
-        shift: std.simd.i32x4.splat(shift.to_i32()),
-        shift8: std.simd.i32x8.splat(shift.to_i32()),
+        shift: shift.to_i32(),
         r: channel_weights(0,m.rv), g: channel_weights(-m.gu,-m.gv), b: channel_weights(m.bu,0),
         r16: channel_weights16(0,m.rv), g16: channel_weights16(-m.gu,-m.gv), b16: channel_weights16(m.bu,0)
     }
@@ -85,10 +81,7 @@ priv fn rgb_weights(m: Matrix, depth: i64, sdr: bool) -> RgbWeights {
 
 @inline(always)
 priv fn store_color(mut pixels: [u8], at: u64, value: u32) {
-    pixels[at] = (value&255).to_u8()
-    pixels[at+1] = ((value>>8)&255).to_u8()
-    pixels[at+2] = ((value>>16)&255).to_u8()
-    pixels[at+3] = (value>>24).to_u8()
+    std.bytes.store_u32_le_slice(mut pixels,at,value)
 }
 
 @inline(always)
@@ -102,7 +95,7 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
     let r = base+std.simd.i16x8.madd(uv,coeff.r)
     let g = base+std.simd.i16x8.madd(uv,coeff.g)
     let blue = base+std.simd.i16x8.madd(uv,coeff.b)
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     if colors.channel.is_empty() {
         let rr = std.simd.i32x4.clamp(r>>bits,0,255)
         let gg = std.simd.i32x4.clamp(g>>bits,0,255)
@@ -277,7 +270,7 @@ priv fn chroma_line_wide(mut result: [i16], wide: [i16], at: u64, area: u64, wid
 priv fn pixel_group_wide_sdr(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>, mut out: [u8], dst: u64) {
     let yv = std.simd.i16x8.from_array([wide[at]<<2,0,wide[at+1]<<2,0,wide[at+2]<<2,0,wide[at+3]<<2,0])
     let base = std.simd.i16x8.madd(yv,coeff.y16)+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let rr = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,255)
     let gg = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,255)
     let bb = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.b))>>bits,0,255)
@@ -290,7 +283,7 @@ priv fn pixel_group_wide_sdr(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i
 priv fn pixel_group_wide_managed(wide: [i16], at: u64, coeff: RgbWeights, uv: simd<i16,8>, colors: ColorOutput, mut out: [u8], dst: u64) {
     let yv = std.simd.i16x8.from_array([wide[at]<<2,0,wide[at+1]<<2,0,wide[at+2]<<2,0,wide[at+3]<<2,0])
     let base = std.simd.i16x8.madd(yv,coeff.y16)+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let lim = colors.input_limit
     let rr = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,lim))
     let gg = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,lim))
@@ -316,7 +309,7 @@ priv fn rgb8_sdr(y: [i16;8], coeff: RgbWeights, uv: simd<i16,16>) -> simd<i32,8>
         y[0]<<2,0,y[1]<<2,0,y[2]<<2,0,y[3]<<2,0,y[4]<<2,0,y[5]<<2,0,y[6]<<2,0,y[7]<<2,0
     ])
     let base = std.simd.i16x16.madd(yv,coeff.y16_16)+coeff.bias8
-    let bits = coeff.shift8
+    let bits = std.simd.i32x8.splat(coeff.shift)
     let rr = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.r16))>>bits,0,255)
     let gg = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.g16))>>bits,0,255)
     let bb = std.simd.i32x8.clamp((base+std.simd.i16x16.madd(uv,coeff.b16))>>bits,0,255)
@@ -336,7 +329,7 @@ priv fn rgb_luma8(bytes: [u8], at: u64) -> [i16;8] {
 priv fn pixel_group_bytes_sdr(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<i16,8>, mut out: [u8], dst: u64) {
     let yv = std.simd.i32x4.from_array([bytes[at].to_i32(),bytes[at+1].to_i32(),bytes[at+2].to_i32(),bytes[at+3].to_i32()])
     let base = yv*coeff.y+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let rr = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,255)
     let gg = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,255)
     let bb = std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.b))>>bits,0,255)
@@ -349,7 +342,7 @@ priv fn pixel_group_bytes_sdr(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<
 priv fn pixel_group_bytes_managed(bytes: [u8], at: u64, coeff: RgbWeights, uv: simd<i16,8>, colors: ColorOutput, mut out: [u8], dst: u64) {
     let yv = std.simd.i32x4.from_array([bytes[at].to_i32(),bytes[at+1].to_i32(),bytes[at+2].to_i32(),bytes[at+3].to_i32()])
     let base = yv*coeff.y+coeff.bias
-    let bits = coeff.shift
+    let bits = std.simd.i32x4.splat(coeff.shift)
     let lim = colors.input_limit
     let rr = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.r))>>bits,0,lim))
     let gg = std.simd.i32x4.to_array(std.simd.i32x4.clamp((base+std.simd.i16x8.madd(uv,coeff.g))>>bits,0,lim))
