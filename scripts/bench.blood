@@ -16,6 +16,7 @@ priv const BENCH_HELP:str = """
       media --hls [LEVEL [N [FILE]]]    time a rendition (e.g. 720p) with N worker threads
       media --progressive [FILE [copy|h264|vp8 [N]]]    measure a progressive conversion
       decoders [NAME...]           benchmark 4K30 video decoders (default all, --list, --frames N)
+      decoders --file CLIP [--viewport WIDTHxHEIGHT]   measure playback up to texture upload
       video-presentation           measure playback and presentation for generated or supplied clips
       cache                        compare cache profiles
       direct-play                  verify throughput, admission and cancellation
