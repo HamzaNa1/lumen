@@ -11,7 +11,9 @@ priv const H_TC: [i64;54] = [
 @overflow(wrap)
 priv fn h_close(a: HVector, b: HVector) -> bool {
     if a.index < 0 || b.index < 0 { return a.index < 0 && b.index < 0 }
-    a.poc == b.poc && (a.x.to_i64()-b.x.to_i64()).abs() < 4 && (a.y.to_i64()-b.y.to_i64()).abs() < 4
+    let dx = a.x.to_i64()-b.x.to_i64()
+    let dy = a.y.to_i64()-b.y.to_i64()
+    a.poc == b.poc && dx > -4 && dx < 4 && dy > -4 && dy < 4
 }
 
 @inline
@@ -19,6 +21,7 @@ priv fn h_close(a: HVector, b: HVector) -> bool {
 priv fn h_strength(f: HFrame, a: HCell, b: HCell, mask: u8) -> i64 {
     if a.mode >= 0 || b.mode >= 0 { return 2 }
     if b.flags&(if mask == 1 { H_TX_X } else { H_TX_Y }) != 0 && (a.flags|b.flags)&H_CBF != 0 { return 1 }
+    if h_motion_id(a) == h_motion_id(b) { return 0 }
     let first = f.vectors[h_motion_id(a)]
     let next = f.vectors[h_motion_id(b)]
     if h_close(first[0],next[0]) && h_close(first[1],next[1]) { return 0 }
@@ -127,6 +130,7 @@ priv fn h_filter_band(mut pixels: [i16], picture: HFrame, s: HSequence, p: HPara
     while y < rows {
         let cy = ((y+top)*sy).to_i64()
         let f: view HFrame = if wave.is_empty() { picture } else { wave[(cy>>s.ctb).to_u64()] }
+        let neighbor = if vertical { 1u64 } else { h_cell_stride(f,s) }
         let x = if vertical { 8u64 } else { 0u64 }
         while x < width {
             let at = y*stride+x
@@ -143,16 +147,21 @@ priv fn h_filter_band(mut pixels: [i16], picture: HFrame, s: HSequence, p: HPara
                 }
             }
             x += if vertical { 8u64 } else { 4u64 }
-            let b = f.cells[h_cell_at(f,s,cx,cy)]
+            let index = h_cell_at(f,s,cx,cy)
+            let b = f.cells[index]
             if b.flags&(if vertical { H_X_EDGE } else { H_Y_EDGE }) == 0 { continue }
+            let a = f.cells[index-neighbor]
+            if plane != 0 && a.mode < 0 && b.mode < 0 { continue }
             let block = f.blocks[h_ctb_at(f,s,cx,cy)]
             if !block.deblock { continue }
-            let px = if vertical { cx-1 } else { cx }
-            let py = if vertical { cy } else { cy-1 }
-            let a = f.cells[h_cell_at(f,s,px,py)]
-            if plane != 0 && a.mode < 0 && b.mode < 0 { continue }
             let bs = h_strength(f,a,b,mask)
-            if bs == 0 || !h_cross(f.blocks[h_ctb_at(f,s,px,py)],block,p) { continue }
+            if bs == 0 { continue }
+            let edge = if vertical { cx } else { cy }
+            if edge&((1i64<<s.ctb)-1) == 0 {
+                let px = if vertical { cx-1 } else { cx }
+                let py = if vertical { cy } else { cy-1 }
+                if !h_cross(f.blocks[h_ctb_at(f,s,px,py)],block,p) { continue }
+            }
             let qp = (a.qp.to_i64()+b.qp.to_i64()+1)>>1
             if plane == 0 {
                 let index = std.num.clamp(qp+block.beta,0,51)
