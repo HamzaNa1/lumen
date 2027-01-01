@@ -48,7 +48,7 @@ Lumen is an alternative to Plex and Jellyfin for people who want their media ser
 - Lumen remembers your quality, audio, and subtitle choices for each show
 - Built-in conversion on the CPU, with optional NVIDIA NVENC or Intel/AMD VAAPI video encoding on Linux and limits on concurrent jobs
 - Seeking and track switching keep working during conversion
-- A desktop player with built-in Blood decoders, offline playback and automatic HEVC hardware decoding on supported Windows PCs
+- A desktop player with built-in Blood decoders, offline playback and automatic hardware decoding on Windows, macOS and Linux
 - Near the end of an episode, the desktop app starts loading the next one, so it starts right away when you move on
 - Playback info shows exactly how a stream is delivered: original or converted, which quality, and how much is buffered
 
@@ -164,6 +164,8 @@ Updates only move forward. A download that fails its checksum leaves the install
 | Windows | [`.zip` (`Lumen.exe`)](https://github.com/HamzaNa1/lumen/releases/latest) | Native Blood desktop client. |
 | Linux (x64) | [`.tar.gz` (`lumen-desktop`)](https://github.com/HamzaNa1/lumen/releases/latest) | Audio uses PulseAudio or PipeWire’s PulseAudio server. |
 | Any browser | `http://<your-server>:3210/web` | No downloads or offline playback. |
+
+The desktop app uses D3D11 on Windows, VideoToolbox on macOS and VA-API on Linux when the GPU supports the video. On Linux, install the VA driver for your GPU and give your desktop user access to the render device. Lumen falls back to its built-in software decoders when needed. Check **Playback info → Decoder** to see which decoder is active.
 
 The desktop app and server update independently. Any recent desktop works with any recent server. **Settings** shows the app and server versions you're running.
 
