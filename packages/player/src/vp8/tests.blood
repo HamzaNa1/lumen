@@ -170,6 +170,29 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
             assert std.hash.crc32(d.pictures[d.slot[0]]) == expected[i]
         }
 
+        // An alternate reference and the picture that follows it can share a timestamp.
+        let hidden = index(data)?
+        let invisible = hidden.tracks[0].samples[1].offset
+        hidden.tracks[0].samples[1].pts = hidden.tracks[0].samples[2].pts
+        let playback = Playback.open_deferred(move hidden,Selection { audio: 0 })?
+        let pictures = 0u64
+        loop {
+            match playback.advance()? {
+                .End => break
+                .Index { .. } => fail Error.Malformed
+                .Read { sample } => {
+                    let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                    if sample.offset == invisible { bytes[0] &= 239 }
+                    playback.supply_owned(move bytes)?
+                }
+                .Present { chunk } => {
+                    if chunk.frame.width == 0 { continue }
+                    assert (chunk.start-chunk.picture_time).abs() < 0.00001
+                    pictures += 1
+                }
+            }
+        }
+        assert pictures == 23
         let p = Playback.open(move movie,Selection {})?
         let pcm: Vec<f32> = []
         let frames: Vec<u32> = []

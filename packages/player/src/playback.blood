@@ -676,7 +676,7 @@ priv fn prepare_chunk(mut p: Playback, cached: Sample -> bool) -> bool needs { s
     let lead = if p.display == 0 { 0.05 } else { 0.000001 }
     if video_time(p) <= p.output.start+lead && p.video != NO_TRACK {
         let t = p.movie.tracks[p.video]
-        if p.display < t.samples.len() {
+        while p.display < t.samples.len() {
             let wanted = t.decode_index(p.display)
             if p.next_v <= wanted { return false }
             if p.next_v < t.samples.len() && h_pending(p.v,p.next_v-1-wanted) { return false }
@@ -707,6 +707,8 @@ priv fn prepare_chunk(mut p: Playback, cached: Sample -> bool) -> bool needs { s
             }
             if !found { fail .Video }
             p.display += 1
+            // A hidden reference may have the same timestamp as its visible successor.
+            if p.output.frame.width != 0 || video_time(p) > p.output.start+0.000001 { break }
         }
     }
     let end = std.num.min(p.duration,p.output.start+0.05)
