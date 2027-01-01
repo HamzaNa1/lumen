@@ -33,7 +33,7 @@ priv fn jpeg_sampling(maximum: u64, factor: u64) -> u64 fails { Error } {
     fail .Unsupported
 }
 
-priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Error } {
+priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool, device: bool) fails { Error } {
     if d.len() < 6 || p.count != 0 { fail .Video }
     let h = std.bytes.load_u16_be(d,1).to_u64()
     let w = std.bytes.load_u16_be(d,3).to_u64()
@@ -74,7 +74,7 @@ priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool) fails { Er
         size += stride*rows
     }
     if size > 50331648 { fail .Limit }
-    p.pixels = Vec.filled(size,0u8)
+    if !device { p.pixels = Vec.filled(size,0u8) }
     p.count = n
     p.progressive = progressive
     if progressive { p.coefficients = Vec.filled(size,0i16) }
@@ -134,8 +134,14 @@ priv fn jpeg_reconstruct(mut p: JpegImage) {
     }
 }
 
+priv fn jpeg_signal(container: VideoSignal, p: JpegImage) -> VideoSignal {
+    let signal = video_signal(container,1,13,if p.rgb { 0 } else { 6 },true)
+    if p.count == 3 { chroma_site(mut signal,1) }
+    signal
+}
+
 priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
-    let signal = video_signal(colors.container,1,13,if p.rgb { 0 } else { 6 },true)
+    let signal = jpeg_signal(colors.container,p)
     if p.count == 1 {
         prepare_colors(mut colors,signal)
         let plane = p.planes[0]
@@ -151,7 +157,6 @@ priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
         return Frame { width: plane.width, height: plane.height, pixels: move out, chroma: 400, full_range: true,
             primaries: signal.primaries, transfer: signal.transfer }
     }
-    chroma_site(mut signal,1)
     if p.rgb { return scalar_frame(mut colors,signal,p.pixels,[],[p.planes[1],p.planes[2],p.planes[0]],8,1.0,false) }
     let y = p.planes[0]
     let u = p.planes[1]
