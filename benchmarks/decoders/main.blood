@@ -117,17 +117,20 @@ priv fn measure(data: [u8], opts: Options, generated: Option<Clip>) needs { std.
     let w = 0u64
     let h = 0u64
     let renderer = player.VideoRenderer.new()
+    let workers = playback.decode_workers()
     let rgb = player.RgbBuffer.empty()
     let decode = 0u64
     let render = 0u64
     for i in 0u64..frames+WARMUP {
         let start = std.sys.Clock.now()
-        let frame = next_picture(mut playback,data)?
+        let frame = provide { player.PlaybackTasks(workers) } { next_picture(mut playback,data)? }
         let decoded = std.sys.Clock.now()
         w = frame.width
         h = frame.height
         if generated is .Some(c) && (w != c.width || h != c.height) { fail .Video }
-        let samples = renderer.render_file(mut frame,opts.width,opts.height,move rgb,data)?
+        let samples = provide { player.PlaybackTasks(player.RENDER_WORKERS) } {
+            renderer.render_file(mut frame,opts.width,opts.height,move rgb,data)?
+        }
         playback.recycle_samples(move samples)
         let (tw,th,pixels) = frame.texture_for(opts.width,opts.height)
         if tw == 0 || th == 0 || pixels.len() != tw*th*4 { fail .Video }

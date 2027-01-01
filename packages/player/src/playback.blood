@@ -1,5 +1,19 @@
 namespace player
 
+// Decode and RGB conversion overlap on desktop. More workers on each pass
+// compete for memory bandwidth and leave less CPU for audio and presentation.
+pub layer PlaybackTasks(move limit: u64): std.tasks.Tasks needs { std.tasks.Tasks } {
+    fn width() -> u64 { std.num.clamp(limit,1u64,std.tasks.Tasks.width()) }
+    ..
+}
+
+pub const RENDER_WORKERS: u64 = 4
+
+pub fn Playback.decode_workers(p: Playback) -> u64 needs { std.tasks.Tasks } {
+    if p.v is .H265 { .. } && p.frame_rate <= 30.0 { return 6 }
+    std.tasks.Tasks.width()
+}
+
 @derive(Copy)
 pub struct Selection {
     video: bool = true
@@ -613,9 +627,9 @@ priv fn release_samples(mut queue: Vec<QueuedFrame>, reference: u64, mut pixels:
 
 priv fn copy_reference(samples: [i16], move dst: Vec<i16> = []) -> Vec<i16> needs { std.tasks.Tasks } {
     if dst.len() != samples.len() { dst = Vec.filled(samples.len(),0i16) }
-    let chunk = 256u64*1024
+    let chunk = std.num.max(256u64*1024,(samples.len()+3)/4)
     std.tasks.par_for_chunks_mut<i16>(mut dst,chunk,|i, mut band| {
-        let _ = std.slice.copy_from<i16>(mut band,samples[i*chunk..i*chunk+band.len()])
+        copy_samples(mut band,0,samples,i*chunk,band.len())
     })
     move dst
 }

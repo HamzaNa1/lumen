@@ -67,7 +67,9 @@ priv fn texture_worker(
         let event = match move msg.event {
             .Decoded { chunk, network } => {
                 if chunk.frame.width > 0 && !chunk.frame.dxva() {
-                    let spent = renderer.render_reusing(mut chunk.frame,target.width,target.height,take_rgb(free_rgb))
+                    let spent = provide { player.PlaybackTasks(player.RENDER_WORKERS) } {
+                        renderer.render_reusing(mut chunk.frame,target.width,target.height,take_rgb(free_rgb))
+                    }
                     if !spent.is_empty() { let _ = free_yuv.try_send(move spent) }
                 }
                 provide { SystemCaptionFonts } { captions.render(mut chunk,target.width,target.height) }
@@ -93,6 +95,7 @@ priv fn play_source(
         video: playback.video_codec.clone(), audio: playback.audio_codec.clone()
     }
     if (output.send(Decoded { generation, event: move ready })) is .Err(_) { return }
+    let workers = playback.decode_workers()
     let state = std.sync.Mutex.new(Direct {
         playback: move playback, input: std.mem.replace(mut source,MediaInput { transfer: 0, url: "", pin: "" })
     })
@@ -101,7 +104,9 @@ priv fn play_source(
     let failure: Option<wire.Error> = .None
     scope {
         let reader = fork { read_worker(state,requests,replies) }
-        if (try decode_packets(request,state,commands,output,free_yuv,free_rgb,requests,replies)) is .Err(e) { failure = .Some(move e) }
+        provide { player.PlaybackTasks(workers) } {
+            if (try decode_packets(request,state,commands,output,free_yuv,free_rgb,requests,replies)) is .Err(e) { failure = .Some(move e) }
+        }
         std.sync.Channel.close(requests)
         std.tasks.Task.join_ok(move reader)
     }
