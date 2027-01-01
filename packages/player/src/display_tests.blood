@@ -203,6 +203,16 @@ test "Reducing a picture to the desktop window filters both axes and preserves t
     provide { std.tasks.PoolTasks } { source.prepare_texture(60,60) }
     let (original,_,bytes) = source.texture()
     assert original == 60 && bytes[4*6] == 207
+
+    let wide = Frame { width: 3840, height: 64, pixels: Vec.filled(3840*64*4,128u8) }
+    provide { std.tasks.PoolTasks } {
+        wide.prepare_texture(1920,1080)
+        let (small_w,_,_) = wide.texture()
+        assert small_w == 1920
+        wide.prepare_texture(2560,1440)
+        let (display_w,_,_) = wide.texture_for(2560,1440)
+        assert display_w == 3840 && wide.expanded.is_empty()
+    }
 }
 
 test "cropped 10-bit chroma and window filtering agree at boundaries between row workers" {

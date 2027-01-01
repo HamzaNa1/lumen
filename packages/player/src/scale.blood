@@ -37,6 +37,10 @@ priv fn hdr_storage(s: VideoSignal, w: u64, h: u64) -> Vec<u8> {
     else { [] }
 }
 
+priv fn prefer_original(source_w: u64, w: u64, h: u64, max_w: u64, max_h: u64) -> bool {
+    w < source_w && w < max_w && h < max_h
+}
+
 pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { std.tasks.Tasks } {
     let w = frame.width
     let h = frame.height
@@ -52,7 +56,8 @@ pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { s
         height = scale*h
     }
     // A twelve-tap kernel covers reductions up to 2:1. The window handles more extreme sizes.
-    if (w == width && h == height) || w > 2*width || h > 2*height || (frame.has_alpha && width < w) {
+    if (w == width && h == height) || w > 2*width || h > 2*height || (frame.has_alpha && width < w) ||
+        prefer_original(w,width,height,max_w,max_h) {
         width = 0
         height = 0
     }
@@ -67,7 +72,7 @@ pub fn Frame.prepare_texture(mut frame: Frame, max_w: u64, max_h: u64) needs { s
 
 // A paused or already buffered picture may have been reduced for a smaller window.
 pub fn Frame.texture_for(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64,[u8]) {
-    if frame.texture_width < frame.width && frame.texture_width < max_w && frame.texture_height < max_h {
+    if prefer_original(frame.width,frame.texture_width,frame.texture_height,max_w,max_h) {
         return (frame.width,frame.height,frame.pixels.view_of())
     }
     frame.texture()
