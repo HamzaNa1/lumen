@@ -65,6 +65,8 @@ priv struct Mpeg2 {
     spare_flat: Vec<u32> = []
     latest_stride: u64 = 0
     latest_flat: Vec<u32> = []
+    past_slot: u64 = 0
+    future_slot: u64 = 0
     past: Vec<u8> = []
     future: Vec<u8> = []
 }

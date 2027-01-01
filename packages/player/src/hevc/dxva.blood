@@ -8,7 +8,7 @@ priv fn dxva_format(decoder: Hevc) -> Option<SurfaceFormat> {
     let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)
     let matrix = hardware_matrix(signal,s.display_w,s.display_h) ?? { return .None }
     .Some(SurfaceFormat {
-        codec: tag("hvc1"), profile: s.profile.to_u32(), matrix,
+        codec: tag("hvc1"), profile: s.profile.to_u32(), matrix, signal,
         width: s.width.to_u64(), height: s.height.to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
         display_w: s.display_w.to_u64(), display_h: s.display_h.to_u64(), depth: s.depth.to_u64(),
         surfaces: std.num.max(8u64,s.buffers.to_u64()+2)
@@ -158,7 +158,7 @@ priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: Ha
         })
         if display && pic.output {
             frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
-                pixel_aspect: decoder.config.s.aspect, surface_slot: pic.surface_slot, matrix: fmt.matrix.to_i64(), primaries: 1, transfer: 1 }
+                pixel_aspect: decoder.config.s.aspect, surface_slot: pic.surface_slot, matrix: fmt.matrix.to_i64(), primaries: fmt.signal.primaries, transfer: fmt.signal.transfer }
         }
         h_store(mut decoder,move pic)?
     }

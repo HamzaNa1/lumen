@@ -191,56 +191,48 @@ priv fn v2_run_slices(data: [u8], slices: [V2SliceSpan], mut d: Mpeg2, h: V2Head
     (move pixels,cursor)
 }
 
-priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture needs { std.tasks.Tasks } fails { Error } {
-    let pos = mpeg_start(data,0)
+priv fn v2_headers(mut seq: V2Sequence, data: [u8], mut pos: u64) -> (V2Header,Vec<V2SliceSpan>) fails { Error } {
     let h = V2Header {}
-    let pixels: Vec<u8> = []
-    let flat: Vec<u32> = []
-    let other: Vec<u8> = []
-    let first = 0u64
-    let cursor = 0u64
     let slices: Vec<V2SliceSpan> = []
+    pos = mpeg_start(data,pos)
     while pos+4 <= data.len() {
+        let code = data[pos+3]
+        if h.kind != 0 && (code == 0xb3 || code == 0) { break }
         let end = mpeg_start(data,pos+4)
         let b = Bits { data: data[pos+4..end] }
-        let code = data[pos+3]
-        if code == 0xb3 {
-            if h.kind != 0 { break }
-            d.seq = v2_sequence(mut b)?
-        } else if code == 0xb5 {
-            if cursor != 0 || !slices.is_empty() { fail .Malformed }
-            v2_extension(mut d.seq,mut h,mut b)?
-        } else if code == 0 {
-            if !slices.is_empty() {
-                let g = v2_grid(d.seq)?
-                let (p,c) = v2_run_slices(data,slices,mut d,h,g,first,move pixels,other,mut flat)?
-                pixels = move p
-                cursor = c
-                slices.clear()
-            }
-            if h.kind != 0 {
-                if h.structure == 3 || first != 0 { fail .Video }
-                let g = v2_grid(d.seq)?
-                if cursor*2 != g.mbw*g.mbh { fail .Video }
-                other = pixels.clone()
-                first = h.structure
-                cursor = 0
-            }
-            h = v2_header(mut b)?
-        } else if code > 0 && code <= 0xaf {
-            if h.kind == 0 || (first != 0 && h.structure+first != 3) { fail .Video }
+        if code == 0xb3 { seq = v2_sequence(mut b)? }
+        else if code == 0xb5 {
+            if !slices.is_empty() { fail .Malformed }
+            v2_extension(mut seq,mut h,mut b)?
+        } else if code == 0 { h = v2_header(mut b)? }
+        else if code <= 0xaf {
+            if h.kind == 0 || pos+4 == end { fail .Video }
+            if slices.len() >= 65536 { fail .Limit }
             slices.push(V2SliceSpan { code, start: pos+4, end })
         }
         pos = end
     }
+    if slices.is_empty() { fail .Truncated }
+    (move h,move slices)
+}
+
+priv fn v2_access(mut d: Mpeg2, data: [u8]) -> V2Picture needs { std.tasks.Tasks } fails { Error } {
+    let pos = 0u64
+    let flat: Vec<u32> = []
+    let (h,slices) = v2_headers(mut d.seq,data,mut pos)?
     let g = v2_grid(d.seq)?
-    if !slices.is_empty() {
-        let (p,c) = v2_run_slices(data,slices,mut d,h,g,first,move pixels,other,mut flat)?
-        pixels = move p
-        cursor = c
+    let (pixels,cursor) = v2_run_slices(data,slices,mut d,h,g,0,[],[],mut flat)?
+    if h.structure == 3 {
+        if cursor != g.mbw*g.mbh { fail .Video }
+        return V2Picture { h, pixels: move pixels, flat: move flat }
     }
-    if h.structure+first != 3 || cursor*(if first == 0 { 1u64 } else { 2u64 }) != g.mbw*g.mbh { fail .Video }
-    V2Picture { h, pixels: move pixels, flat: move flat }
+    if cursor*2 != g.mbw*g.mbh || pos+4 > data.len() || data[pos+3] != 0 { fail .Video }
+    let (other,remaining) = v2_headers(mut d.seq,data,mut pos)?
+    if other.structure+h.structure != 3 { fail .Video }
+    let previous = pixels.clone()
+    let (frame,count) = v2_run_slices(data,remaining,mut d,other,g,h.structure,move pixels,previous,mut flat)?
+    if count*2 != g.mbw*g.mbh { fail .Video }
+    V2Picture { h: move other, pixels: move frame, flat: move flat }
 }
 
 priv fn v2_store(mut d: Mpeg2, move pic: V2Picture) {

@@ -6,7 +6,7 @@ priv fn n9_surface(d: Vp9, h: N9Header) -> SurfaceFormat fails { Error } {
         (f.depth == 10) != (h.profile == 2) || (f.width|f.height)&1 != 0 || f.width > 4096 || f.height > 2304 { fail .Unsupported }
     let signal = n9_signal(d.colors.container,f)
     let matrix = hardware_matrix(signal,f.width.to_i64(),f.height.to_i64()) ?? { fail .Unsupported }
-    SurfaceFormat { codec: tag("vp09"), profile: h.profile.to_u32(), matrix, depth: f.depth.to_u64(),
+    SurfaceFormat { codec: tag("vp09"), profile: h.profile.to_u32(), matrix, signal, depth: f.depth.to_u64(),
         width: f.width, height: f.height, left: 0, top: 0, display_w: f.width, display_h: f.height, surfaces: 12 }
 }
 
@@ -66,7 +66,7 @@ priv fn n9_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: 
             let .Active { format } = state else { fail .Video }
             let pic = decoder.pictures[index]
             frame = Frame { width: format.width, height: format.height, depth: pic.format.depth, surface_slot: pic.surface_slot,
-                pixel_aspect: pic.aspect, matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+                pixel_aspect: pic.aspect, matrix: format.matrix.to_i64(), primaries: format.signal.primaries, transfer: format.signal.transfer }
         }
     }
     p.v = .Vp9Video { decoder: move decoder }

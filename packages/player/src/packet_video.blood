@@ -133,7 +133,7 @@ priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> 
         depth = if chroma == 2 { 10u64 } else { 12u64 }
     } else { config.push_bytes(t.config) }
     let matrix = hardware_matrix(signal,t.width.to_i64(),t.height.to_i64()) ?? { fail .Unsupported }
-    SurfaceFormat { codec, profile, matrix, width: t.width, height: t.height, left: 0, top: 0,
+    SurfaceFormat { codec, profile, matrix, signal, width: t.width, height: t.height, left: 0, top: 0,
         display_w: t.width, display_h: t.height, depth, surfaces: 18 }
 }
 
@@ -185,7 +185,7 @@ priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> Dev
     let slot = surface_slot(0,p.queued,format.surfaces)?
     let frame = Frame { width: format.display_w, height: format.display_h, surface_slot: slot, pixel_aspect: aspect,
         depth: format.depth.to_i64(), chroma: if format.depth == 12 { 444 } else if p.v is .ProRes { .. } { 422 } else { 420 },
-        matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+        matrix: format.matrix.to_i64(), primaries: format.signal.primaries, transfer: format.signal.transfer }
     p.starting = false
     accept_video(mut p,move frame,display)?
     DevicePicture { format, slot: slot-1, parameters: move config, stream: move stream,

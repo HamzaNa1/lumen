@@ -6,6 +6,7 @@ pub struct SurfaceFormat {
     codec: u32
     profile: u32
     matrix: u32
+    priv signal: VideoSignal
     width: u64
     height: u64
     left: u64
@@ -38,6 +39,8 @@ pub struct DevicePicture {
 pub fn Playback.hardware_mode(p: Playback, input: HardwareInput = .Dxva) -> HardwareMode {
     if input == .Packet { return if packet_codec(p) != 0 { .Pending } else { .Software } }
     if p.v is .Vp9Video { decoder } && decoder.colors.deferred { return .Pending }
+    if p.v is .MpegVideo { decoder } && decoder.colors.deferred &&
+        (decoder.seq.second || (decoder.seq.width == 0 && p.video_codec == "mp2v")) { return .Pending }
     if p.v is .H264 { decoder } && avc_dxva_format(decoder) is .Some(_) { return .Pending }
     // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
     if p.v is .H265 { decoder } && decoder.colors.deferred &&
@@ -76,6 +79,23 @@ pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, 
     true
 }
 
+// Video processors output RGB in the source gamut. Convert after scaling, before captions.
+pub fn VideoRenderer.finish_surface(mut r: VideoRenderer, mut frame: Frame) {
+    if !frame.hardware() || (frame.primaries == 1 && frame.transfer != 5) { return }
+    prepare_colors(mut r.colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
+    if r.colors.channel.is_empty() { return }
+    if frame.expanded.is_empty() { map_surface(r.colors,mut frame.pixels) }
+    else { map_surface(r.colors,mut frame.expanded) }
+}
+
+priv fn map_surface(colors: ColorOutput, mut pixels: Vec<u8>) {
+    for i in 0u64..pixels.len()/4 {
+        let n = 4*i
+        let rgba = gamut_pixel(colors,4*pixels[n].to_u64(),4*pixels[n+1].to_u64(),4*pixels[n+2].to_u64())
+        std.bytes.store_u32_le(mut pixels.items,n,rgba.to_u32())
+    }
+}
+
 // A picture can leave the reference list before it reaches its presentation timestamp.
 priv fn surface_slot(references: u64, queued: [QueuedFrame], count: u64) -> u64 fails { Error } {
     let used = references
@@ -85,7 +105,8 @@ priv fn surface_slot(references: u64, queued: [QueuedFrame], count: u64) -> u64 
 }
 
 priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
-    if signal.range == 2 || signal.primaries != 1 || (signal.transfer != 1 && signal.transfer != 2) { return .None }
+    if signal.range == 2 || (signal.primaries != 1 && signal.primaries != 5 && signal.primaries != 6) ||
+        (signal.transfer != 1 && signal.transfer != 2 && signal.transfer != 5 && signal.transfer != 6) { return .None }
     let code = color_matrix(signal.matrix,false,h > 576 || w > 1024).code
     if code == 1 || code == 6 { .Some(code.to_u32()) } else { .None }
 }
@@ -93,6 +114,7 @@ priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
 priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Vec<DevicePicture> fails { Error } {
     if packet.len() > 16*1024*1024 { fail .Limit }
     if backend == .Packet && !(p.v is .H265 { .. }) { return [packet_picture(mut p,packet,mode)?] }
+    if p.v is .MpegVideo { .. } { return v2_hardware(mut p,packet,mode,backend)? }
     if p.v is .Vp9Video { .. } { return n9_hardware(mut p,packet,mode,backend)? }
     if p.v is .H264 { .. } { return [avc_dxva(mut p,packet,mode,backend)?] }
     match hevc_dxva(mut p,packet,mode,backend)? {

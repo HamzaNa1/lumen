@@ -20,7 +20,10 @@ _Static_assert(sizeof(DXVA_Qmatrix_HEVC) == 1000 && sizeof(DXVA_Slice_HEVC_Short
 _Static_assert(sizeof(DXVA_PicParams_VP9) == 208 && offsetof(DXVA_PicParams_VP9, stVP9Segments) == 109 &&
                sizeof(DXVA_Slice_VPx_Short) == 10, "VP9 buffer layout");
 
-enum { MAX_SURFACES = 18, AVC = 0x61766331, HEVC = 0x68766331, VP9 = 0x76703039 };
+_Static_assert(sizeof(DXVA_PictureParameters) == 44 && sizeof(DXVA_QmatrixData) == 516 && sizeof(DXVA_SliceInfo) == 22,
+               "MPEG-2 buffer layout");
+
+enum { MAX_SURFACES = 18, AVC = 0x61766331, HEVC = 0x68766331, VP9 = 0x76703039, MPEG2 = 0x6d703276 };
 
 typedef struct {
     ID3D11Device *device;
@@ -159,12 +162,14 @@ static BOOL surfaces(Decoder *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left
 
 uintptr_t lumen_video_open(UINT codec, UINT profile, UINT matrix, UINT coded_w, UINT coded_h, UINT depth, UINT count, UINT left, UINT top, UINT width, UINT height) {
     (void)profile;
-    if ((codec != AVC && codec != HEVC && codec != VP9) || (codec == AVC && depth != 8) || (matrix != 1 && matrix != 6)) return 0;
+    if (codec != AVC && codec != HEVC && codec != VP9 && codec != MPEG2) return 0;
+    if (((codec == AVC || codec == MPEG2) && depth != 8) || (matrix != 1 && matrix != 6)) return 0;
     if (coded_w > 4096 || coded_h > 2304 || !width || !height || left >= coded_w || top >= coded_h ||
         width > coded_w - left || height > coded_h - top || (width | height | left | top) & 1 ||
         (depth != 8 && depth != 10) || !count || count > MAX_SURFACES) return 0;
     D3D11_VIDEO_DECODER_DESC desc = {
         .Guid = codec == AVC ? D3D11_DECODER_PROFILE_H264_VLD_NOFGT :
+                codec == MPEG2 ? D3D11_DECODER_PROFILE_MPEG2_VLD :
                 codec == VP9 ? (depth == 10 ? D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2 : D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0) :
                 depth == 10 ? D3D11_DECODER_PROFILE_HEVC_VLD_MAIN10 : D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
         .SampleWidth = coded_w, .SampleHeight = coded_h, .OutputFormat = depth == 10 ? DXGI_FORMAT_P010 : DXGI_FORMAT_NV12
@@ -219,9 +224,13 @@ static BOOL drain(Decoder *h) {
 int lumen_video_submit(uintptr_t handle, UINT slot, const uint8_t *params, size_t size, const uint8_t *matrix, size_t matrix_size,
                       const uint8_t *slices, size_t control_size, const uint8_t *data, size_t length) {
     Decoder *h = (Decoder *)handle;
-    if (!h || slot >= h->count || !control_size || control_size % sizeof(DXVA_Slice_HEVC_Short) ||
-        !length || (length & 127)) return 0;
-    if (h->codec == AVC) {
+    if (!h || slot >= h->count || !control_size || !length || (length & 127)) return 0;
+    const size_t unit = h->codec == MPEG2 ? sizeof(DXVA_SliceInfo) : sizeof(DXVA_Slice_HEVC_Short);
+    if (control_size % unit || control_size / unit > 4096) return 0;
+    if (h->codec == MPEG2) {
+        if (size != sizeof(DXVA_PictureParameters) || params[0] != slot || params[1] ||
+            matrix_size != sizeof(DXVA_QmatrixData)) return 0;
+    } else if (h->codec == AVC) {
         if (size != sizeof(DXVA_PicParams_H264) || params[offsetof(DXVA_PicParams_H264, CurrPic)] != slot ||
             matrix_size != sizeof(DXVA_Qmatrix_H264)) return 0;
     } else if (h->codec == VP9) {

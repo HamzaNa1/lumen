@@ -8,7 +8,7 @@ priv fn avc_dxva_format(avc: Avc) -> Option<SurfaceFormat> {
     let signal = video_signal(avc.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
     let matrix = hardware_matrix(signal,s.width,s.height) ?? { return .None }
     .Some(SurfaceFormat {
-        codec: tag("avc1"), profile: s.profile.to_u32(), matrix,
+        codec: tag("avc1"), profile: s.profile.to_u32(), matrix, signal,
         width: (s.mbw*16).to_u64(), height: (s.mbh*16).to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
         display_w: s.width.to_u64(), display_h: s.height.to_u64(), depth: 8,
         surfaces: std.num.max(8u64,s.refs.to_u64()+2)
@@ -109,7 +109,7 @@ priv fn avc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: Har
     let job = if backend == .Vaapi { va_avc_picture(decoder,pic,units,packet,format)? }
         else { avc_device_picture(decoder,pic,units,packet,format,p.next_v) }
     let frame = Frame { width: format.display_w, height: format.display_h, depth: 8, surface_slot: slot,
-        pixel_aspect: decoder.config.sps.aspect, matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+        pixel_aspect: decoder.config.sps.aspect, matrix: format.matrix.to_i64(), primaries: format.signal.primaries, transfer: format.signal.transfer }
     avc_mark(mut decoder,mut p.queued,sh)
     store_reference(mut decoder,mut p.queued,move pic)
     p.v = .H264 { decoder: move decoder }
