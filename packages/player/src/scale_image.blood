@@ -20,14 +20,16 @@ priv struct RowFilter {
     pair: [simd<i16,8>;6]
 }
 
+priv fn row_filter(x: u64, source: u64, width: u64) -> RowFilter {
+    let h = filter_phase(x,source,width,4096)
+    let phase = RowFilter { first: h.first, pair: [std.simd.i16x8.splat(0);6] }
+    for i in 0u64..6 { phase.pair[i] = filter_pair(h.taps[i*2],h.taps[i*2+1]) }
+    phase
+}
+
 priv fn row_filters(source: u64, width: u64) -> Vec<RowFilter> {
     let phases = Vec.with_capacity<RowFilter>(width)
-    for x in 0u64..width {
-        let h = filter_phase(x,source,width,4096)
-        let phase = RowFilter { first: h.first, pair: [std.simd.i16x8.splat(0);6] }
-        for i in 0u64..6 { phase.pair[i] = filter_pair(h.taps[i*2],h.taps[i*2+1]) }
-        phases.push(phase)
-    }
+    for x in 0u64..width { phases.push(row_filter(x,source,width)) }
     phases
 }
 
@@ -55,8 +57,22 @@ priv fn pack_result(sum: simd<i32,4>) -> u32 {
     a[0].to_u32()|(a[1].to_u32()<<8)|(a[2].to_u32()<<16)|0xff000000
 }
 
+@inline(always)
+@overflow(wrap)
+priv fn filter_pixel(line: [simd<i16,8>], col: RowFilter, p: u64, xsteps: u64) -> u32 {
+    let sum = std.simd.i16x8.madd(col.pair[0],line[p])+std.simd.i16x8.madd(col.pair[1],line[p+2])+
+        std.simd.i16x8.madd(col.pair[2],line[p+4])
+    if xsteps > 3 {
+        sum += std.simd.i16x8.madd(col.pair[3],line[p+6])+std.simd.i16x8.madd(col.pair[4],line[p+8])
+        if xsteps == 6 { sum += std.simd.i16x8.madd(col.pair[5],line[p+10]) }
+    }
+    pack_result(sum)
+}
+
 priv fn filtered_image(frame: Frame, width: u64, height: u64) -> Vec<u8> needs { std.tasks.Tasks } {
-    let columns = row_filters(frame.width,width)
+    // At an integral reduction every column uses the same taps.
+    let columns: Vec<RowFilter> = if frame.width%width == 0 { [row_filter(0,frame.width,width)] }
+        else { row_filters(frame.width,width) }
     let out = Vec.filled(width*height*4,0u8)
     let rows = if width*height >= 262144 { (height+3)/4 } else { height }
     std.tasks.par_for_chunks_mut<u8>(mut out,rows*width*4,|part, mut pixels| {
@@ -85,11 +101,16 @@ priv fn filter_rows(mut out: [u8], frame: Frame, columns: [RowFilter], width: u6
             let at = std.num.min(block*4,w-4)
             let rb = std.simd.i16x8.splat(0)
             let ga = std.simd.i16x8.splat(0)
-            for i in 0u64..6 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
-            if ysteps > 6 {
-                for i in 6u64..9 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
-                if ysteps > 9 {
-                    for i in 9u64..12 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
+            // The outer two Q7 weights round to zero for a 2:1 reduction.
+            if h == 2*height {
+                for i in 1u64..11 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
+            } else {
+                for i in 0u64..6 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
+                if ysteps > 6 {
+                    for i in 6u64..9 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
+                    if ysteps > 9 {
+                        for i in 9u64..12 { fold_vertical(std.simd.i16x8.load(frame.pixels,index[i]+at*4),factors[i],mut rb,mut ga) }
+                    }
                 }
             }
             let a = vertical_values(rb)
@@ -113,16 +134,18 @@ priv fn filter_rows(mut out: [u8], frame: Frame, columns: [RowFilter], width: u6
                 line[j] = std.simd.i16x8.from_array([a[1],b[1],a[3],b[3],a[5],b[5],a[7],b[7]])
             }
         }
-        for x in 0u64..width {
-            let col = columns[x]
-            let p = col.first
-            let sum = std.simd.i16x8.madd(col.pair[0],line[p])+std.simd.i16x8.madd(col.pair[1],line[p+2])+
-                std.simd.i16x8.madd(col.pair[2],line[p+4])
-            if xsteps > 3 {
-                sum += std.simd.i16x8.madd(col.pair[3],line[p+6])+std.simd.i16x8.madd(col.pair[4],line[p+8])
-                if xsteps == 6 { sum += std.simd.i16x8.madd(col.pair[5],line[p+10]) }
+        let row = (y-begin)*width
+        if columns.len() == 1 {
+            let col = columns[0]
+            let step = w/width
+            for x in 0u64..width {
+                store_color(mut out,(row+x)*4,filter_pixel(line,col,col.first+x*step,xsteps))
             }
-            store_color(mut out,((y-begin)*width+x)*4,pack_result(sum))
+        } else {
+            for x in 0u64..width {
+                let col = columns[x]
+                store_color(mut out,(row+x)*4,filter_pixel(line,col,col.first,xsteps))
+            }
         }
     }
 }

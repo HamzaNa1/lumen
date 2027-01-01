@@ -235,6 +235,11 @@ test "cropped 10-bit chroma and window filtering agree at boundaries between row
         let columns = row_filters(w,width)
         filter_rows(mut pixels,whole,columns,width,height,0)
         assert texture == pixels.view_of()
+        for out_w in [w/2,w] {
+            let dense = Vec.filled(out_w*(h/2)*4,0u8)
+            filter_rows(mut dense,whole,row_filters(w,out_w),out_w,h/2,0)
+            assert filtered_image(whole,out_w,h/2) == dense
+        }
 
         let packed = Vec.filled(input.len(),0i16)
         for y in 0u64..560 {
