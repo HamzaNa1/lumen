@@ -411,7 +411,7 @@ test "CABAC coefficient runs propagate short input and overlong extensions" {
 
 test "AVC hardware decode preserves reference slots through B-frame reorder, crops and seeks" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["avc-batch.mp4","playback.mp4","avc-vlc.mp4"] {
+        for name in ["avc-batch.mp4","playback.mp4","avc-vlc.mp4","avc-slices.mp4"] {
             let data = std.sys.Fs.read("tests/fixtures/$name")?
             let movie = index(data)?
             movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
@@ -441,6 +441,9 @@ test "AVC hardware decode preserves reference slots through B-frame reorder, cro
                         mode = .Active { format: fmt }
                         let b = job.parameters.view_of()
                         assert b.len() == 1040 && job.scaling.len() == 224
+                        let flags = std.bytes.load_u16_le(b,6)
+                        assert (flags&2 != 0) == (name == "avc-slices.mp4")
+                        assert (flags&4096 != 0) == (name != "avc-slices.mp4")
                         let slot = b[4].to_u64()
                         assert slot < fmt.surfaces && fmt.surfaces <= owners.len()
                         for ref in b[16..32] {

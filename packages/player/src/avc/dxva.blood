@@ -3,7 +3,7 @@ namespace player
 priv fn avc_dxva_format(avc: Avc) -> Option<SurfaceFormat> {
     let s = avc.config.sps
     if !avc.colors.deferred || (s.profile != 66 && s.profile != 77 && s.profile != 100) ||
-        !s.frame_only || s.chroma != 1 || s.depth != 8 || s.mbw > 256 || s.mbh > 144 ||
+        s.chroma != 1 || s.depth != 8 || s.mbw > 256 || s.mbh > 144 ||
         (s.width|s.height)&1 != 0 || s.width < 2 || s.height < 2 { return .None }
     let signal = video_signal(avc.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)
     let matrix = hardware_matrix(signal,s.width,s.height) ?? { return .None }
@@ -29,8 +29,8 @@ priv fn avc_parameters_dxva(avc: Avc, pic: Picture, units: [AvcSlice], sequence:
     b.push_u16_le((s.mbh-1).to_u16())
     b.push_byte((pic.display_id-1).to_u8())
     b.push_byte(s.refs.to_u8())
-    let flags = (1u64<<4)|(yes(pic.reference)<<6)|(yes(p.constrained)<<7)|(yes(p.weighted)<<8)|
-        (p.bipred.to_u64()<<9)|(1u64<<11)|(1u64<<12)|(yes(p.transform8)<<13)|
+    let flags = (yes(s.adaptive)<<1)|(1u64<<4)|(yes(pic.reference)<<6)|(yes(p.constrained)<<7)|(yes(p.weighted)<<8)|
+        (p.bipred.to_u64()<<9)|(1u64<<11)|(yes(s.frame_only)<<12)|(yes(p.transform8)<<13)|
         (yes(s.level >= 31)<<14)|(yes(units.all(|u| u.header.kind == 2))<<15)
     b.push_u16_le(flags.to_u16())
     b.push_u16_le(0)

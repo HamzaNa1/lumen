@@ -28,7 +28,7 @@ priv fn va_avc_params(avc: Avc, pic: Picture) -> std.bytes.Bytes {
     b.push_u16_le(0)
     b.push_byte(s.refs.to_u8())
     b.push_byte(0)
-    let seq = 1u64|(yes(s.gaps)<<3)|(1u64<<4)|(yes(s.direct8)<<6)|(yes(s.level >= 31)<<7)|
+    let seq = 1u64|(yes(s.gaps)<<3)|(yes(s.frame_only)<<4)|(yes(s.adaptive)<<5)|(yes(s.direct8)<<6)|(yes(s.level >= 31)<<7)|
         ((s.frame_bits-4).to_u64()<<8)|(yes(s.poc_bits == 0)<<13)|(std.num.max(0i64,s.poc_bits-4).to_u64()<<14)
     b.push_u32_le(seq.to_u32())
     b.push_u32_le(0)
@@ -95,7 +95,8 @@ priv fn va_avc_slice(mut b: std.bytes.Bytes, avc: Avc, pic: Picture, u: AvcSlice
     if u.pos > 65527 { fail .Limit }
     let lists = reference_lists(avc,sh,pic.poc)?
     b.push_u16_le((u.pos+8).to_u16())
-    b.push_u16_le(sh.first.to_u16())
+    // The slice header addresses macroblock pairs in MBAFF frames.
+    b.push_u16_le((if avc.config.sps.adaptive { sh.first/2 } else { sh.first }).to_u16())
     b.push_byte(sh.kind.to_u8())
     b.push_byte(yes(sh.kind == 1 && sh.spatial).to_u8())
     for n in sh.refs { b.push_byte(std.num.max(0i64,n-1).to_u8()) }

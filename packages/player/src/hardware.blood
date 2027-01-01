@@ -235,7 +235,7 @@ priv fn va_nal(mut slices: std.bytes.Bytes, mut stream: std.bytes.Bytes, nal: [u
 
 test "VA-API submits only delimited VCL slices and their unprefixed offsets" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        for name in ["hevc-tiles.mkv","motion-hevc.mp4","avc-batch.mp4"] {
+        for name in ["hevc-tiles.mkv","motion-hevc.mp4","avc-batch.mp4","avc-slices.mp4"] {
             let data = std.sys.Fs.read("tests/fixtures/$name")?
             let movie = index(data)?
             movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
@@ -257,6 +257,12 @@ test "VA-API submits only delimited VCL slices and their unprefixed offsets" {
                             let payload = job.stream.view_of()
                             assert !s.is_empty() && s.len()%size == 0
                             if name == "hevc-tiles.mkv" { assert s.len() == 4*size }
+                            if name == "avc-slices.mp4" {
+                                assert job.parameters.view_of()[620]&48 == 32 && s.len() == 4*size
+                                for i in 0u64..4 {
+                                    assert std.bytes.load_u16_le(s,i*size+14) == [0u16,200,350,550][i]
+                                }
+                            }
                             let end = 0u64
                             for n in 0u64..s.len()/size {
                                 let offset = std.bytes.load_u32_le(s,n*size+4).to_u64()
