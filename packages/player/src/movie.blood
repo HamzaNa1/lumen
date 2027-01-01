@@ -186,6 +186,7 @@ priv fn finish_index(mut movie: Movie) fails { Error } {
             t.samples[last].duration += t.delay*0.5
             if lone_audio { movie.duration = t.samples[last].pts+t.samples[last].duration }
         }
+        if movie.format == .Matroska && movie.jumped { matroska_pcm_clock(mut t,movie.mkv.scale) }
         if !movie.headers { t.build_order() }
         if movie.headers && !declared && t.kind == .Video {
             for sample in t.samples { movie.duration = std.num.max(movie.duration,sample.pts+sample.duration) }

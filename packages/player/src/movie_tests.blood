@@ -185,6 +185,58 @@ test "Matroska range reader starts at a cue and extends through successive clust
     }
 }
 
+test "Matroska audio seeks preserve the exact sample at a segment boundary and respect gaps" {
+    let m = Movie { size: 65536, format: .Matroska, jumped: true,
+        tracks: [Track { id: 1, kind: .Audio, codec: "sowt", rate: 48000, channels: 2, depth: 16 }] }
+    let block = [0x81u8,0,0,0x80]
+    // 140 blocks of 4096 samples land at 11946 2/3 ms. Rounding to milliseconds shifts the start by 16 samples.
+    m.mkv.timestamp = 11947.0
+    matroska_packet(mut m,block,0,16388,0.0,false,false)?
+    m.mkv.timestamp = 12032.0
+    matroska_packet(mut m,block,16388,16388,0.0,false,false)?
+    m.mkv.timestamp = 12122.0
+    matroska_packet(mut m,block,32776,16388,0.0,false,false)?
+    finish_index(mut m)?
+    let first = m.tracks[0].samples[0]
+    assert (first.pts*48000.0).round().to_i64() == 140*4096
+    assert ((12.0-first.pts)*48000.0).round().to_i64() == 2560
+    assert m.tracks[0].samples[1].pts == first.pts+first.duration
+    assert (m.tracks[0].samples[2].pts*48000.0).round().to_i64() == 12122*48
+
+    // A resampled track alternates between packets of 3763 and 3764 frames.
+    m.tracks[0] = Track { id: 1, kind: .Audio, codec: "sowt", rate: 44100, channels: 2, depth: 24 }
+    m.size = 500000
+    let at = 444042u64
+    for i in 0u64..15 {
+        let n = if i%5 == 4 { 3764u64 } else { 3763u64 }
+        m.mkv.timestamp = (at.to_f64()*1000.0/44100.0).round()
+        matroska_packet(mut m,block,i*23000,n*6+4,0.0,false,false)?
+        at += n
+    }
+    finish_index(mut m)?
+    let start = m.tracks[0].samples[0].pts
+    assert (start*44100.0-444042.0).abs() < 1.5
+    let last = m.tracks[0].samples[14]
+    assert ((last.pts+last.duration-start)*44100.0).round().to_u64() == at-444042
+
+    // A variable-size FLAC frame starts at 1234 samples, independently of its block size.
+    let config = Vec.filled(34,0u8)
+    std.bytes.store_u16_be(mut config.items,0,16)
+    std.bytes.store_u16_be(mut config.items,2,4096)
+    std.bytes.store_u64_be(mut config.items,10,(48000u64<<44)|(1u64<<41)|(15u64<<36))
+    let header: Vec<u8> = [0xffu8,0xf9,0x6a,0x18,0xd3,0x92,0xff]
+    let crc = flac_crc8(header)
+    let flac: Vec<u8> = [0x81u8,0,0,0x80]
+    flac.append_move(move header)
+    flac.push(crc)
+    m.tracks[0] = Track { id: 1, kind: .Audio, codec: "fLaC", rate: 48000, channels: 2, config }
+    m.mkv.timestamp = 26.0
+    matroska_packet(mut m,flac,0,flac.len(),0.0,false,false)?
+    let sample = m.tracks[0].samples[0]
+    assert (sample.duration*48000.0).round().to_i64() == 256
+    assert (sample.pts*48000.0).round().to_i64() == 1234
+}
+
 test "Matroska restores stripped headers on each lace without changing source ranges" {
     let entry = [
         0xd7u8,0x81,1, 0x83,0x81,2, 0x86,0x85,65,95,65,67,51,
