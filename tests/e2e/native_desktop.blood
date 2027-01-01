@@ -541,6 +541,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     for quality in ["360p", "720p"] {
         app.action("player-quality", quality)?
         let converted = native_video(mut app, quality)?
+        verify_decoder(wire.field(settled_video(mut app)?,"info"))?
         check(wire.text(converted, "selectedSubtitleStreamId") == wire.text(original,"selectedSubtitleStreamId")
             && wire.text(settled_video(mut app)?,"caption") == "After the seek", "Switching quality lost the saved caption.")?
         check(wire.flag(converted, "paused"), "Switching to $quality did not keep the movie paused")?
