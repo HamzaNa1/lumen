@@ -292,10 +292,12 @@ int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t h
     if (!d || slot >= d->count || !width || !height || width > d->crop.width || height > d->crop.height ||
         length != (size_t)width * height * 4 || !rgba_output(d, width, height)) return 0;
     VARectangle rect = {0, 0, (uint16_t)width, (uint16_t)height};
+    // Keep source primaries on both sides. A second gamut conversion changes SD colors on Mesa.
+    VAProcColorStandardType colors = d->matrix == 1 ? VAProcColorStandardBT709 : VAProcColorStandardBT601;
     VAProcPipelineParameterBuffer p = {
         .surface = d->frames[slot], .surface_region = &d->crop, .output_region = &rect,
-        .surface_color_standard = d->matrix == 1 ? VAProcColorStandardBT709 : VAProcColorStandardBT601,
-        .output_color_standard = VAProcColorStandardSRGB, .output_background_color = 0xff000000,
+        .surface_color_standard = colors, .output_color_standard = colors,
+        .output_background_color = 0xff000000,
         .input_color_properties.color_range = VA_SOURCE_RANGE_REDUCED,
         .output_color_properties.color_range = VA_SOURCE_RANGE_FULL,
         .filter_flags = VA_FRAME_PICTURE | VA_FILTER_SCALING_DEFAULT
