@@ -17,20 +17,19 @@ priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.C
     let movies = new_library(lab,"Movies")?
     let music = new_library(lab,"Music")?
     create_library(mut d,lab,token,movies,"movies")?
-    create_library(mut d,lab,token,music,"music")?
     let page = logged_browser(mut d,lab)?
-    d.routes(page,[pw.Rule {exact:"/api/v1/libraries",method:"GET",count:1}])?
+    d.routes(page,[delayed_sidebar()])?
     web_route(mut d,lab,page,"/admin/users")?
-    let names = d.hold_request(page,"")?
+    let names = d.hold_request(page,"libraries")?
     let admin = within(pw.has(pw.role("row",""),pw.text("@admin")),pw.button("Edit"))
     let download = "internal:role=switch[name=/^Can download/]"
     let enabled = "internal:role=switch[name=/^Can sign in/]"
     let save = pw.button("Save changes")
     d.hover(page,admin)?
-    let _ = d.call(page.id,"mouseDown",r#"{"button":"left","clickCount":1}"#)?
+    d.mouse_down(page)?
     d.release(names)?
-    d.visible(page,pw.link("Movies"))?
-    let _ = d.call(page.id,"mouseUp",r#"{"button":"left","clickCount":1}"#)?
+    d.visible(page,primary("Movies"))?
+    d.mouse_up(page)?
     d.visible(page,enabled)?
     d.hidden(page,download)?
     d.enter(page,"Display name","  ")?
@@ -70,12 +69,23 @@ priv fn browser_users(mut d:pw.Driver, lab:Lab) needs { std.sys.Random,std.sys.C
     d.contains(page,row,"1 library")?
     let viewer = login(mut d,lab,"viewer")?
     expect_json(get(mut d,lab,viewer,"/auth/me")?,r#"{"canDownload":false}"#)?
+    d.trace(page)?
+    d.routes(page,[delayed_sidebar(),pw.Rule {exact:HOME_URL,key:"home",count:1},
+        pw.Rule {exact:"/api/v1/users",method:"GET",count:1}])?
+    d.click(page,primary("Home"))?
+    let home = d.hold_request(page,"home")?
+    let refreshed = d.hold_request(page,"libraries")?
+    create_library(mut d,lab,token,music,"music")?
     check(id_of(only(get(mut d,lab,viewer,"/libraries")?)?)? == movies.id,"Incorrect library selection.")?
-    d.click(page,pw.role("link","Home"))?
-    d.routes(page,[pw.Rule {exact:"/api/v1/users",method:"GET",count:1}])?
-    d.click(page,pw.role("link","Users"))?
+    d.click(page,primary("Users"))?
     let stale = d.hold_request(page,"")?
-    d.click(page,edit)?
+    d.hover(page,edit)?
+    d.mouse_down(page)?
+    d.release(home)?
+    d.observed_exact(page,"requestFinished",HOME_URL)?
+    d.release(refreshed)?
+    d.visible(page,primary("Music"))?
+    d.mouse_up(page)?
     d.click(page,enabled)?
     d.click(page,save)?
     d.contains(page,row,"Disabled")?

@@ -1088,6 +1088,7 @@ function renderWorkspacePage(s, dispatch, focusAfter) {
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Administration' })]))
       page.appendChild(el('p', { text: 'Administrator access required' }))
     } else if (s.path === '/admin/users') {
+      page.usersKey = JSON.stringify(s.adminUsers)
       page.appendChild(el('div', { className: 'page-header' }, [el('h1', { text: 'Users' })]))
       page.appendChild(btn('Add user', () => dispatch({ kind: 'action', name: 'new-user' })))
       const table = el('table', {}, [
@@ -1724,6 +1725,10 @@ export function createSemanticMirror(baseRoot, overlayRoot, dispatch, scrollTo) 
     if (state.admin && state.path === '/admin') {
       renderLibraryList(state, dispatch, semanticBase.querySelector('[data-admin-libraries]'))
       return true
+    }
+    if (state.admin && state.path === '/admin/users') {
+      // Home can finish loading between pressing and releasing Edit.
+      return semanticBase.querySelector('main.page').usersKey === JSON.stringify(state.adminUsers)
     }
     if (state.admin && state.path === '/admin/health') {
       // A periodic refresh can finish while the job log link is pressed.
