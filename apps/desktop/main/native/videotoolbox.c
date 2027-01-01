@@ -15,8 +15,9 @@ typedef struct {
     CMVideoFormatDescriptionRef description;
     VTDecompressionSessionRef decoder;
     VTPixelTransferSessionRef transfer;
-    CVPixelBufferRef pictures[MAX_SURFACES], rgb;
+    CVPixelBufferRef pictures[MAX_SURFACES], scaled;
     uint32_t width, height, count, matrix, depth;
+    OSType planes;
     int64_t sequence;
 } Decoder;
 
@@ -38,16 +39,17 @@ void lumen_video_close(uintptr_t handle) {
     }
     if (d->description) CFRelease(d->description);
     for (uint32_t i = 0; i < d->count; i++) CVPixelBufferRelease(d->pictures[i]);
-    CVPixelBufferRelease(d->rgb);
+    CVPixelBufferRelease(d->scaled);
     free(d);
 }
 
 uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, uint32_t coded_w, uint32_t coded_h,
-                           uint32_t depth, uint32_t count, uint32_t left, uint32_t top, uint32_t width, uint32_t height) {
+                           uint32_t depth, uint32_t count, uint32_t left, uint32_t top, uint32_t width, uint32_t height, uint32_t plane_range) {
     (void)profile;
     if (coded_w > 4096 || coded_h > 2304 || !width || !height || left >= coded_w || top >= coded_h ||
         width > coded_w - left || height > coded_h - top || (width | height) & 1 ||
-        (depth != 8 && depth != 10 && depth != 12) || !count || count > MAX_SURFACES || (matrix != 1 && matrix != 6)) return 0;
+        (depth != 8 && depth != 10 && depth != 12) || !count || count > MAX_SURFACES ||
+        plane_range > 2 || (plane_range ? depth > 10 : (matrix != 1 && matrix != 6))) return 0;
     if (codec == VP9 || codec == AV1) {
         if (__builtin_available(macOS 11.0, *)) VTRegisterSupplementalVideoDecoderIfAvailable(codec);
     }
@@ -60,6 +62,10 @@ uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, ui
     d->count = count;
     d->matrix = matrix;
     d->depth = depth;
+    if (plane_range && depth == 10)
+        d->planes = plane_range == 2 ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    else if (plane_range)
+        d->planes = plane_range == 2 ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
     return (uintptr_t)d;
 }
 
@@ -125,8 +131,8 @@ static int start(Decoder *d, const uint8_t *config, size_t size) {
     if (!required) return 0;
     VTDecompressionOutputCallbackRecord callback = {output, d};
     CFDictionaryRef output_format = NULL;
-    if (d->depth == 10 && (d->codec == HEVC || d->codec == VP9 || d->codec == AV1)) {
-        int32_t format = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    if (d->planes || (d->depth == 10 && (d->codec == HEVC || d->codec == VP9 || d->codec == AV1))) {
+        int32_t format = d->planes ? (int32_t)d->planes : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
         CFNumberRef value = CFNumberCreate(NULL, kCFNumberSInt32Type, &format);
         if (value) {
             output_format = property(kCVPixelBufferPixelFormatTypeKey, value);
@@ -201,34 +207,53 @@ static void copy_rgba(uint8_t *restrict out, const uint8_t *restrict row, size_t
 
 int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t height, uint8_t *out, size_t length) {
     Decoder *d = (Decoder *)handle;
-    if (!d || slot >= d->count || !d->pictures[slot] || !width || !height || width > d->width ||
-        height > d->height || length != (size_t)width * height * 4) return 0;
-    if (!d->rgb || CVPixelBufferGetWidth(d->rgb) != width || CVPixelBufferGetHeight(d->rgb) != height) {
-        CVPixelBufferRelease(d->rgb);
-        d->rgb = NULL;
+    if (!d || !out || slot >= d->count || !d->pictures[slot] || !width || !height ||
+        width > d->width || height > d->height || (width | height) & 1) return 0;
+    size_t row = d->planes ? width * (d->depth == 10 ? 2 : 1) : width * 4;
+    if (length != row * (d->planes ? height + height / 2 : height)) return 0;
+    CVPixelBufferRef source = d->pictures[slot];
+    int direct = d->planes && width == d->width && height == d->height;
+    if (d->planes && CVPixelBufferGetPixelFormatType(source) != d->planes) return 0;
+    if (!direct && (!d->scaled || CVPixelBufferGetWidth(d->scaled) != width || CVPixelBufferGetHeight(d->scaled) != height)) {
+        CVPixelBufferRelease(d->scaled);
+        d->scaled = NULL;
         CFDictionaryRef empty = CFDictionaryCreate(NULL, NULL, NULL, 0, &kCFTypeDictionaryKeyCallBacks,
                                                 &kCFTypeDictionaryValueCallBacks);
         if (!empty) return 0;
         CFDictionaryRef props = property(kCVPixelBufferIOSurfacePropertiesKey, empty);
         CFRelease(empty);
         if (!props) return 0;
-        CVReturn status = CVPixelBufferCreate(NULL, width, height, kCVPixelFormatType_32BGRA, props, &d->rgb);
+        CVReturn status = CVPixelBufferCreate(NULL, width, height, d->planes ? d->planes : kCVPixelFormatType_32BGRA, props, &d->scaled);
         CFRelease(props);
         if (status != kCVReturnSuccess) return 0;
     }
-    CVPixelBufferRef source = d->pictures[slot];
-    CVBufferSetAttachment(source, kCVImageBufferYCbCrMatrixKey,
-                          d->matrix == 1 ? kCVImageBufferYCbCrMatrix_ITU_R_709_2 : kCVImageBufferYCbCrMatrix_ITU_R_601_4,
-                          kCVAttachmentMode_ShouldPropagate);
-    if (VTPixelTransferSessionTransferImage(d->transfer, source, d->rgb) != noErr ||
-        CVPixelBufferLockBaseAddress(d->rgb, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return 0;
-    const uint8_t *pixels = CVPixelBufferGetBaseAddress(d->rgb);
-    size_t stride = CVPixelBufferGetBytesPerRow(d->rgb);
-    int ok = pixels && stride >= (size_t)width * 4;
-    if (ok) {
-        for (size_t y = 0; y < height; y++) copy_rgba(out + y * width * 4, pixels + y * stride, width);
+    if (!d->planes) {
+        CVBufferSetAttachment(source, kCVImageBufferYCbCrMatrixKey,
+                              d->matrix == 1 ? kCVImageBufferYCbCrMatrix_ITU_R_709_2 : kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+                              kCVAttachmentMode_ShouldPropagate);
     }
-    CVPixelBufferUnlockBaseAddress(d->rgb, kCVPixelBufferLock_ReadOnly);
+    CVPixelBufferRef result = direct ? source : d->scaled;
+    if ((!direct && VTPixelTransferSessionTransferImage(d->transfer, source, result) != noErr) ||
+        CVPixelBufferLockBaseAddress(result, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return 0;
+    int ok = 1;
+    if (d->planes) {
+        ok = CVPixelBufferGetPlaneCount(result) == 2;
+        for (size_t i = 0; ok && i < 2; ++i) {
+            const uint8_t *pixels = CVPixelBufferGetBaseAddressOfPlane(result, i);
+            size_t stride = CVPixelBufferGetBytesPerRowOfPlane(result, i);
+            ok = pixels && stride >= row && CVPixelBufferGetHeightOfPlane(result, i) >= (height >> i);
+            if (ok) for (size_t y = 0; y < (height >> i); ++y) {
+                memcpy(out, pixels + y * stride, row);
+                out += row;
+            }
+        }
+    } else {
+        const uint8_t *pixels = CVPixelBufferGetBaseAddress(result);
+        size_t stride = CVPixelBufferGetBytesPerRow(result);
+        ok = pixels && stride >= row;
+        if (ok) for (size_t y = 0; y < height; y++) copy_rgba(out + y * row, pixels + y * stride, width);
+    }
+    CVPixelBufferUnlockBaseAddress(result, kCVPixelBufferLock_ReadOnly);
     if (ok) {
         CVPixelBufferRelease(source);
         d->pictures[slot] = NULL;

@@ -599,7 +599,7 @@ priv fn rgb_rows_422_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, sign
     }
 }
 
-priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: u64, depth: i64, move rgb_buf: Vec<u8>, input: [u8] = [], keep: [u32] = []) -> Frame needs { std.tasks.Tasks } {
+priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: u64, depth: i64, move rgb_buf: Vec<u8>, input: [u8] = [], keep: [u32] = [], scaled: bool = false) -> Frame needs { std.tasks.Tasks } {
     let bytes = if input.is_empty() { s.bytes.view_of() } else { input }
     let signal = s.signal
     let hdr = signal.transfer == 16 || signal.transfer == 18
@@ -625,7 +625,7 @@ priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: 
         })
         return frame
     }
-    if w*h < 524288 || (w|h)&1 != 0 || depth > 12 || w < 4 || hdr {
+    if (!scaled && (w*h < 524288 || hdr)) || (w|h)&1 != 0 || depth > 12 || w < 4 {
         return output420(mut colors,signal,bytes,s.samples,depth,s.stride,s.rows,s.left,s.top,w,h,s.alternating)
     }
     prepare_colors(mut colors,signal)

@@ -67,7 +67,7 @@ priv fn texture_worker(
         let event = match move msg.event {
             .Decoded { chunk, network } => {
                 if chunk.frame.hardware() {
-                    renderer.finish_surface(mut chunk.frame)
+                    provide { player.PlaybackTasks(player.RENDER_WORKERS) } { renderer.finish_surface(mut chunk.frame) }
                 } else if chunk.frame.width > 0 {
                     let spent = provide { player.PlaybackTasks(player.RENDER_WORKERS) } {
                         renderer.render_reusing(mut chunk.frame,target.width,target.height,take_rgb(free_rgb))

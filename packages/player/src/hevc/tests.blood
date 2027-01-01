@@ -482,20 +482,25 @@ test "DXVA format changes and readback failures resume software at the first uns
     }
 }
 
-test "DXVA leaves HDR, non-420 video and pixel transforms with the software renderer" {
+test "HEVC offers HDR and full-range 4:2:0 to the GPU while preserving software-only formats" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["motion-hevc.mp4","hevc-422.mp4","hevc-444.mp4"] {
             let data = std.sys.Fs.read("tests/fixtures/$name")?
             let movie = index(data)?
             let high = name == "motion-hevc.mp4"
-            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: if high { 16i64 } else { 1i64 }, matrix: 1, range: 1 }
+            movie.tracks[0].signal = VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 1 }
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
-            assert p.hardware_mode() == .Software
-            if high {
-                let clip = Playback.into_index(move p)
-                clip.tracks[0].signal.transfer = 1
-                clip.tracks[0].layout.flip_x = true
-                let rotated = Playback.open_deferred(move clip,Selection { audio: 0 })?
+            if !high { assert p.hardware_mode() == .Software; continue }
+            assert p.hardware_mode() == .Pending && p.hardware_mode(.Vaapi) == .Pending
+            for signal in [VideoSignal { primaries: 9, transfer: 18, matrix: 9, range: 1 },
+                VideoSignal { primaries: 1, transfer: 13, matrix: 1, range: 2 }] {
+                let clip = index(data)?
+                clip.tracks[0].signal = signal
+                let colored = Playback.open_deferred(move clip,Selection { audio: 0 })?
+                assert colored.hardware_mode() == .Pending
+                let flipped = Playback.into_index(move colored)
+                flipped.tracks[0].layout.flip_x = true
+                let rotated = Playback.open_deferred(move flipped,Selection { audio: 0 })?
                 assert rotated.hardware_mode() == .Software
             }
         }

@@ -64,8 +64,46 @@ test "Matroska applies pixel cropping before display dimensions and counterclock
     assert (try display_frame(mut f,t.layout)) is .Err(.Video)
 }
 
+priv fn check_device_color(signal: VideoSignal, bits: i64, scaled: bool) needs { std.tasks.Tasks } {
+    let w = 18u64
+    let h = 6u64
+    let n = w*h
+    let width = if scaled { w*2 } else { w }
+    let height = if scaled { h*2 } else { h }
+    let fmt = SurfaceFormat { codec: tag("hvc1"), profile: 2, matrix: signal.matrix.to_u32(), signal, width, height,
+        depth: bits.to_u64(), left: 0, top: 0, display_w: width, display_h: height, surfaces: 8 }
+    let frame = Frame { width, height, surface_slot: 1, depth: bits, matrix: signal.matrix,
+        primaries: signal.primaries, transfer: signal.transfer }
+    let codes = Vec.filled(n*3/2,0i16)
+    for i in 0u64..codes.len() { codes[i] = ((i*243+29)%(1u64<<bits.to_u64())).to_i16() }
+    let colors = ColorOutput {}
+    let reference = output420(mut colors,signal,[],codes,bits,w,h,0,0,w,h)
+    let renderer = VideoRenderer.new()
+    for _ in 0u64..2 {
+        let buffer = frame.take_rgb()
+        assert frame.read_surface(move buffer,w,h,|_,mut raw| {
+            if raw.len() != codes.len()*(if bits == 10 { 2u64 } else { 1u64 }) { return false }
+            for i in 0u64..codes.len() {
+                let j = if i < n { i } else { n+(i-n)/2+((i-n)&1)*(n/4) }
+                if bits == 10 { std.bytes.store_u16_le_slice(mut raw,2*i,codes[j].to_u16()<<6) }
+                else { raw[i] = codes[j].to_u8() }
+            }
+            true
+        },.Some(fmt))
+        renderer.finish_surface(mut frame)
+        let (tw,th,pixels) = frame.texture()
+        assert tw == w && th == h && pixels == reference.rgba()
+        assert frame.width == width && frame.height == height && frame.full_range == (signal.range == 2)
+    }
+}
+
 test "The SDR surface respects HDR transfer metadata and display primaries" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        for scaled in [true,false] {
+            check_device_color(VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 1 },10,scaled)
+            check_device_color(VideoSignal { primaries: 9, transfer: 18, matrix: 9, range: 1 },10,scaled)
+            check_device_color(VideoSignal { primaries: 1, transfer: 13, matrix: 1, range: 2 },8,scaled)
+        }
         let data = std.sys.Fs.read("tests/fixtures/hdr.mp4")?
         let transfer = std.bytes.find(data,0,data.len(),"nclx")+6
         assert std.bytes.load_u16_be(data,transfer) == 16

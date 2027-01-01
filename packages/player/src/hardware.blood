@@ -65,13 +65,26 @@ pub fn Frame.surface_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
 }
 
 @inline
-pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64, read: (u64,mut [u8]) -> bool) -> bool {
-    if !frame.hardware() || !frame.pixels.is_empty() || !frame.expanded.is_empty() ||
+pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64,
+    read: (u64,mut [u8]) -> bool, format: Option<SurfaceFormat> = .None) -> bool {
+    if !frame.hardware() || !frame.pixels.is_empty() || !frame.expanded.is_empty() || !frame.source.bytes.is_empty() ||
         width == 0 || height == 0 || width > 4096 || height > 2304 ||
         width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
     let len = width*height*4
     let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
-    if !read(frame.surface_slot-1,mut pixels) { return false }
+    let signal = VideoSignal {}
+    let bytes = len
+    if format is .Some(f) && f.plane_range() != 0 {
+        if (f.depth != 8 && f.depth != 10) || frame.depth != f.depth.to_i64() { return false }
+        bytes = if f.depth == 10 { width*height*3 } else { width*height*3/2 }
+        signal = f.signal
+    }
+    if !read(frame.surface_slot-1,mut pixels[..bytes]) { return false }
+    if bytes != len {
+        frame.full_range = signal.range == 2
+        frame.source = PlanarSource { bytes: move pixels, stride: width, rows: height, signal }
+        return true
+    }
     if width == frame.width && height == frame.height { frame.pixels = move pixels }
     else {
         frame.texture_width = width
@@ -81,13 +94,66 @@ pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, 
     true
 }
 
-// Video processors output RGB in the source gamut. Convert after scaling, before captions.
-pub fn VideoRenderer.finish_surface(mut r: VideoRenderer, mut frame: Frame) {
-    if !frame.hardware() || (frame.primaries == 1 && frame.transfer != 5) { return }
+// Convert after hardware scaling, before captions. Keep the 10-bit codes until tone mapping.
+pub fn VideoRenderer.finish_surface(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.Tasks } {
+    if !frame.hardware() { return }
+    if !frame.source.bytes.is_empty() {
+        let input = std.mem.replace(mut frame.source,PlanarSource {})
+        let w = input.stride
+        let h = input.rows
+        let s = PlanarSource { stride: w, rows: h, samples: std.mem.replace(mut r.surface_samples,[]), signal: input.signal }
+        unpack_surface(mut s.samples,input.bytes,frame.depth,w*h)
+        let rgb = render_source_into(mut r.colors,s,w,h,frame.depth,move input.bytes,[],[],true)
+        r.surface_samples = move s.samples
+        if w == frame.width && h == frame.height { frame.pixels = move rgb.pixels }
+        else {
+            frame.texture_width = w
+            frame.texture_height = h
+            frame.expanded = move rgb.pixels
+        }
+        return
+    }
+    if frame.primaries == 1 && frame.transfer != 5 { return }
     prepare_colors(mut r.colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
     if r.colors.channel.is_empty() { return }
     if frame.expanded.is_empty() { map_surface(r.colors,mut frame.pixels) }
     else { map_surface(r.colors,mut frame.expanded) }
+}
+
+@inline(always)
+priv fn surface_eight(src: [u8], i: u64, depth: i64) -> simd<i16,8> {
+    if depth == 8 { return std.simd.i16x8.from_array(rgb_luma8(src,i)) }
+    (std.simd.i16x8.load(src,2*i)>>std.simd.i16x8.splat(6))&std.simd.i16x8.splat(1023)
+}
+
+@inline(always)
+priv fn surface_value(src: [u8], i: u64, depth: i64) -> i16 {
+    if depth == 8 { src[i].to_i16() } else { (std.bytes.load_u16_le(src,2*i)>>6).to_i16() }
+}
+
+priv fn unpack_surface(mut dst: Vec<i16>, src: [u8], depth: i64, n: u64) {
+    let plane = n/4
+    if dst.len() != n+2*plane { dst = Vec.filled(n+2*plane,0i16) }
+    let i = 0u64
+    while i+8 <= n {
+        std.simd.i16x8.store_slice(surface_eight(src,i,depth),mut dst,i)
+        i += 8
+    }
+    for k in i..n { dst[k] = surface_value(src,k,depth) }
+    i = 0
+    while i+8 <= plane {
+        let a = std.simd.i16x8.to_array(surface_eight(src,n+2*i,depth))
+        let b = std.simd.i16x8.to_array(surface_eight(src,n+2*i+8,depth))
+        let u = std.simd.i16x8.from_array([a[0],a[2],a[4],a[6],b[0],b[2],b[4],b[6]])
+        let v = std.simd.i16x8.from_array([a[1],a[3],a[5],a[7],b[1],b[3],b[5],b[7]])
+        std.simd.i16x8.store_slice(u,mut dst,n+i)
+        std.simd.i16x8.store_slice(v,mut dst,n+plane+i)
+        i += 8
+    }
+    for k in i..plane {
+        dst[n+k] = surface_value(src,n+2*k,depth)
+        dst[n+plane+k] = surface_value(src,n+2*k+1,depth)
+    }
 }
 
 priv fn map_surface(colors: ColorOutput, mut pixels: Vec<u8>) {
@@ -107,10 +173,20 @@ priv fn surface_slot(references: u64, queued: [QueuedFrame], count: u64) -> u64 
 }
 
 priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
-    if signal.range == 2 || (signal.primaries != 1 && signal.primaries != 5 && signal.primaries != 6) ||
-        (signal.transfer != 1 && signal.transfer != 2 && signal.transfer != 5 && signal.transfer != 6) { return .None }
-    let code = color_matrix(signal.matrix,false,h > 576 || w > 1024).code
-    if code == 1 || code == 6 { .Some(code.to_u32()) } else { .None }
+    if signal.range != 1 && signal.range != 2 { return .None }
+    match signal.matrix {
+        1 | 2 | 4 | 5 | 6 | 7 | 9 => .Some(color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024).code.to_u32())
+        _ => .None
+    }
+}
+
+// Ask for NV12/P010 when a video processor's limited-range SDR conversion would lose color or precision.
+pub fn SurfaceFormat.plane_range(f: SurfaceFormat) -> u32 {
+    let s = f.signal
+    if s.range == 2 { return 2 }
+    if (f.matrix != 1 && f.matrix != 6) || (s.primaries != 1 && s.primaries != 5 && s.primaries != 6) ||
+        (s.transfer != 1 && s.transfer != 2 && s.transfer != 5 && s.transfer != 6) { return 1 }
+    0
 }
 
 priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Vec<DevicePicture> fails { Error } {

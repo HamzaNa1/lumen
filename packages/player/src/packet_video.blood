@@ -120,7 +120,7 @@ priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> 
         if depth == 10 { profile = 2 }
         signal = n9_signal(t.signal,h.format)
         // vpcC is a versioned FullBox. The depth and chroma fields share a byte.
-        config.push_bytes([1u8,0,0,0,profile.to_u8(),0,(depth*16+2).to_u8(),
+        config.push_bytes([1u8,0,0,0,profile.to_u8(),0,(depth*16+2+yes(signal.range == 2)).to_u8(),
             signal.primaries.to_u8(),signal.transfer.to_u8(),signal.matrix.to_u8(),0,0])
     } else if codec == tag("av01") {
         let s = packet_av1(t,packet,mut config)?
@@ -133,8 +133,10 @@ priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> 
         depth = if chroma == 2 { 10u64 } else { 12u64 }
     } else { config.push_bytes(t.config) }
     let matrix = hardware_matrix(signal,t.width.to_i64(),t.height.to_i64()) ?? { fail .Unsupported }
-    SurfaceFormat { codec, profile, matrix, signal, width: t.width, height: t.height, left: 0, top: 0,
+    let f = SurfaceFormat { codec, profile, matrix, signal, width: t.width, height: t.height, left: 0, top: 0,
         display_w: t.width, display_h: t.height, depth, surfaces: 18 }
+    if p.v is .ProRes { .. } && f.plane_range() != 0 { fail .Unsupported }
+    f
 }
 
 priv fn packet_stream(packet: [u8], length: u64) -> std.bytes.Bytes fails { Error } {

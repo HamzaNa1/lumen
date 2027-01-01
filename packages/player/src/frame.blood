@@ -231,6 +231,7 @@ priv fn video_buffer(move s: PlanarSource) -> VideoBuffer {
 
 pub struct VideoRenderer {
     priv colors: ColorOutput = ColorOutput {}
+    priv surface_samples: Vec<i16> = []
 }
 
 pub fn VideoRenderer.new() -> VideoRenderer { VideoRenderer {} }

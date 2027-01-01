@@ -42,10 +42,12 @@ typedef struct {
     ID3D11VideoProcessorInputView *input[MAX_SURFACES];
     ID3D11VideoProcessorEnumerator *formats;
     ID3D11VideoProcessor *processor;
-    ID3D11Texture2D *rgb, *staging;
+    ID3D11Texture2D *processed, *staging;
     ID3D11VideoProcessorOutputView *output;
     UINT width, height, count, presented, codec, matrix;
-    UINT transfer_w, transfer_h;
+    UINT transfer_w, transfer_h, plane_range;
+    DXGI_FORMAT transfer_format;
+    D3D11_BOX crop;
     BOOL bgra;
 } Decoder;
 
@@ -56,7 +58,7 @@ void lumen_video_close(uintptr_t handle) {
     if (!h) return;
     RELEASE(h->output);
     RELEASE(h->staging);
-    RELEASE(h->rgb);
+    RELEASE(h->processed);
     for (UINT i = 0; i < h->count; ++i) {
         RELEASE(h->input[i]);
         RELEASE(h->decode[i]);
@@ -123,51 +125,60 @@ static BOOL surfaces(Decoder *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left
         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DECODER
     };
     if (FAILED(ID3D11Device_CreateTexture2D(h->device, &texture, NULL, &h->pictures))) return FALSE;
+    for (UINT i = 0; i < h->count; ++i) {
+        D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC out = {
+            .DecodeProfile = desc->Guid, .ViewDimension = D3D11_VDOV_DIMENSION_TEXTURE2D, .Texture2D.ArraySlice = i
+        };
+        if (FAILED(ID3D11VideoDevice_CreateVideoDecoderOutputView(h->video, (ID3D11Resource *)h->pictures, &out, &h->decode[i]))) return FALSE;
+    }
+    h->crop = (D3D11_BOX){left, top, 0, left + h->width, top + h->height, 1};
+    h->transfer_format = desc->OutputFormat;
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC content = {
         .InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, .InputFrameRate = {30, 1},
         .InputWidth = texture.Width, .InputHeight = texture.Height, .OutputFrameRate = {30, 1},
         .OutputWidth = h->width, .OutputHeight = h->height, .Usage = D3D11_VIDEO_USAGE_PLAYBACK_NORMAL
     };
     if (FAILED(ID3D11VideoDevice_CreateVideoProcessorEnumerator(h->video, &content, &h->formats)) ||
-        FAILED(ID3D11VideoDevice_CreateVideoProcessor(h->video, h->formats, 0, &h->processor))) return FALSE;
+        FAILED(ID3D11VideoDevice_CreateVideoProcessor(h->video, h->formats, 0, &h->processor))) return h->plane_range != 0;
 
     for (UINT i = 0; i < h->count; ++i) {
-        D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC out = {
-            .DecodeProfile = desc->Guid, .ViewDimension = D3D11_VDOV_DIMENSION_TEXTURE2D, .Texture2D.ArraySlice = i
-        };
         D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC in = {
             .ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D, .Texture2D.ArraySlice = i
         };
-        if (FAILED(ID3D11VideoDevice_CreateVideoDecoderOutputView(h->video, (ID3D11Resource *)h->pictures, &out, &h->decode[i])) ||
-            FAILED(ID3D11VideoDevice_CreateVideoProcessorInputView(h->video, (ID3D11Resource *)h->pictures, h->formats, &in, &h->input[i]))) return FALSE;
+        if (FAILED(ID3D11VideoDevice_CreateVideoProcessorInputView(h->video, (ID3D11Resource *)h->pictures, h->formats, &in, &h->input[i])))
+            return h->plane_range != 0;
     }
 
-    h->bgra = !supports_rgba(h->formats, desc->OutputFormat, h->matrix);
+    if (!h->plane_range) {
+        h->bgra = !supports_rgba(h->formats, desc->OutputFormat, h->matrix);
+        h->transfer_format = h->bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    }
     texture.Width = h->width;
     texture.Height = h->height;
     texture.ArraySize = 1;
-    texture.Format = h->bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+    texture.Format = h->transfer_format;
     texture.BindFlags = D3D11_BIND_RENDER_TARGET;
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC view = {.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D};
-    if (FAILED(ID3D11Device_CreateTexture2D(h->device, &texture, NULL, &h->rgb)) ||
-        FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(h->video, (ID3D11Resource *)h->rgb,
-            h->formats, &view, &h->output))) return FALSE;
+    if (FAILED(ID3D11Device_CreateTexture2D(h->device, &texture, NULL, &h->processed)) ||
+        FAILED(ID3D11VideoDevice_CreateVideoProcessorOutputView(h->video, (ID3D11Resource *)h->processed,
+            h->formats, &view, &h->output))) return h->plane_range != 0;
     RECT crop = {(LONG)left, (LONG)top, (LONG)(left + h->width), (LONG)(top + h->height)};
-    D3D11_VIDEO_PROCESSOR_COLOR_SPACE input = {.YCbCr_Matrix = h->matrix == 1, .Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235};
+    D3D11_VIDEO_PROCESSOR_COLOR_SPACE input = {.YCbCr_Matrix = h->matrix != 6,
+        .Nominal_Range = h->plane_range == 2 ? D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255 : D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_16_235};
     D3D11_VIDEO_PROCESSOR_COLOR_SPACE output = {.Nominal_Range = D3D11_VIDEO_PROCESSOR_NOMINAL_RANGE_0_255};
     ID3D11VideoContext_VideoProcessorSetStreamFrameFormat(h->commands, h->processor, 0, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE);
     ID3D11VideoContext_VideoProcessorSetStreamAutoProcessingMode(h->commands, h->processor, 0, FALSE);
     ID3D11VideoContext_VideoProcessorSetStreamSourceRect(h->commands, h->processor, 0, TRUE, &crop);
     ID3D11VideoContext_VideoProcessorSetStreamColorSpace(h->commands, h->processor, 0, &input);
-    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(h->commands, h->processor, &output);
+    ID3D11VideoContext_VideoProcessorSetOutputColorSpace(h->commands, h->processor, h->plane_range ? &input : &output);
     ID3D11VideoContext_VideoProcessorSetOutputAlphaFillMode(h->commands, h->processor, D3D11_VIDEO_PROCESSOR_ALPHA_FILL_MODE_OPAQUE, 0);
     return TRUE;
 }
 
-uintptr_t lumen_video_open(UINT codec, UINT profile, UINT matrix, UINT coded_w, UINT coded_h, UINT depth, UINT count, UINT left, UINT top, UINT width, UINT height) {
+uintptr_t lumen_video_open(UINT codec, UINT profile, UINT matrix, UINT coded_w, UINT coded_h, UINT depth, UINT count, UINT left, UINT top, UINT width, UINT height, UINT plane_range) {
     (void)profile;
     if (codec != AVC && codec != HEVC && codec != AV1 && codec != VP8 && codec != VP9 && codec != MPEG2) return 0;
-    if (((codec == AVC || codec == MPEG2 || codec == VP8) && depth != 8) || (matrix != 1 && matrix != 6)) return 0;
+    if (((codec == AVC || codec == MPEG2 || codec == VP8) && depth != 8) || plane_range > 2 || (!plane_range && matrix != 1 && matrix != 6)) return 0;
     if (coded_w > 4096 || coded_h > 2304 || !width || !height || left >= coded_w || top >= coded_h ||
         width > coded_w - left || height > coded_h - top || (width | height | left | top) & 1 ||
         (depth != 8 && depth != 10) || !count || count > MAX_SURFACES) return 0;
@@ -195,6 +206,7 @@ uintptr_t lumen_video_open(UINT codec, UINT profile, UINT matrix, UINT coded_w, 
                 h->count = count;
                 h->codec = codec;
                 h->matrix = matrix;
+                h->plane_range = plane_range;
                 if (!decoder(h, (IDXGIAdapter *)adapter, &desc) || !surfaces(h, &desc, left, top)) {
                     lumen_video_close((uintptr_t)h);
                     h = NULL;
@@ -287,7 +299,7 @@ static BOOL transfer_size(Decoder *h, UINT width, UINT height) {
     if (width == h->transfer_w && height == h->transfer_h) return TRUE;
     D3D11_TEXTURE2D_DESC desc = {
         .Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .SampleDesc = {1, 0},
-        .Format = h->bgra ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM,
+        .Format = h->transfer_format,
         .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ
     };
     ID3D11Texture2D *staging = NULL;
@@ -296,6 +308,7 @@ static BOOL transfer_size(Decoder *h, UINT width, UINT height) {
     h->staging = staging;
     h->transfer_w = width;
     h->transfer_h = height;
+    if (!h->output) return TRUE;
     RECT target = {0, 0, (LONG)width, (LONG)height};
     ID3D11VideoContext_VideoProcessorSetStreamDestRect(h->commands, h->processor, 0, TRUE, &target);
     ID3D11VideoContext_VideoProcessorSetOutputTargetRect(h->commands, h->processor, TRUE, &target);
@@ -305,20 +318,29 @@ static BOOL transfer_size(Decoder *h, UINT width, UINT height) {
 int lumen_video_read(uintptr_t handle, UINT slot, UINT width, UINT height, uint8_t *out, size_t length) {
     Decoder *h = (Decoder *)handle;
     if (!h || slot >= h->count || !width || !height || width > h->width || height > h->height ||
-        (width | height) & 1 || !out || length != (size_t)width * height * 4 || !transfer_size(h, width, height)) return 0;
-    D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = h->input[slot]};
-    if (FAILED(ID3D11VideoContext_VideoProcessorBlt(h->commands, h->processor, h->output, h->presented++, 1, &stream))) return 0;
-    const D3D11_BOX box = {0, 0, 0, width, height, 1};
-    ID3D11DeviceContext_CopySubresourceRegion(h->context, (ID3D11Resource *)h->staging, 0, 0, 0, 0,
-            (ID3D11Resource *)h->rgb, 0, &box);
+        (width | height) & 1 || !out) return 0;
+    const size_t row = h->plane_range ? width * (h->transfer_format == DXGI_FORMAT_P010 ? 2u : 1u) : width * 4u;
+    const size_t rows = h->plane_range ? height + height / 2 : height;
+    if (length != row * rows || !transfer_size(h, width, height)) return 0;
+    if (h->plane_range && width == h->width && height == h->height) {
+        // Direct readback also works on decoders without a P010 video processor output.
+        ID3D11DeviceContext_CopySubresourceRegion(h->context, (ID3D11Resource *)h->staging, 0, 0, 0, 0,
+                (ID3D11Resource *)h->pictures, slot, &h->crop);
+    } else {
+        if (!h->output) return 0;
+        D3D11_VIDEO_PROCESSOR_STREAM stream = {.Enable = TRUE, .pInputSurface = h->input[slot]};
+        if (FAILED(ID3D11VideoContext_VideoProcessorBlt(h->commands, h->processor, h->output, h->presented++, 1, &stream))) return 0;
+        const D3D11_BOX box = {0, 0, 0, width, height, 1};
+        ID3D11DeviceContext_CopySubresourceRegion(h->context, (ID3D11Resource *)h->staging, 0, 0, 0, 0,
+                (ID3D11Resource *)h->processed, 0, &box);
+    }
     if (h->complete && !drain(h)) return 0;
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(h->context, (ID3D11Resource *)h->staging, 0, D3D11_MAP_READ, 0, &mapped))) return 0;
-    const size_t row = width * 4u;
     BOOL ok = mapped.pData && mapped.RowPitch >= row;
     if (ok && !h->bgra && mapped.RowPitch == row) memcpy(out, mapped.pData, length);
     else if (ok) {
-        for (UINT y = 0; y < height; ++y) {
+        for (UINT y = 0; y < rows; ++y) {
             const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
             if (h->bgra) copy_bgra(out, src, row);
             else memcpy(out, src, row);
