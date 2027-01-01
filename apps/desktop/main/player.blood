@@ -281,13 +281,6 @@ pub fn NativePlayer.prepare_heartbeat(mut pl: NativePlayer, conn: ActiveConnecti
     })
 }
 
-pub fn NativePlayer.send_heartbeat(mut pl: NativePlayer, conn: ActiveConnection, now_ns: u64) needs { net.Http, db.Native } {
-    if pl.prepare_heartbeat(conn, now_ns) is .Some(b) {
-        let _ = api_fetch(conn.origin, "POST", b.hb_path, b.hb_body, conn.token, conn.certificate, 4000u64)
-        let _ = api_fetch(conn.origin, "POST", b.prog_path, b.prog_body, conn.token, conn.certificate, 4000u64)
-    }
-}
-
 priv fn stream_number(streams: str, id: str, kind: str) -> u64 {
     if id.is_empty() { return 0 }
     let n = 0u64
