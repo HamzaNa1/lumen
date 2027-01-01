@@ -84,6 +84,7 @@ jobs:
 
           $uiSources = @(
             "$stage\src\d3d11_video.c",
+            "$stage\src\screen.c",
             "$stage\src\ui\linux\wayland_stubs.c",
             "$stage\src\ui\win\d3d12_win.c",
             "$stage\src\ui\win\text_win.c",

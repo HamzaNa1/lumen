@@ -1,0 +1,61 @@
+namespace desktop
+
+priv shareable extern service Screen {
+    fn acquire() -> u64 = "lumen_screen_acquire"
+    fn release(handle: u64) = "lumen_screen_release"
+}
+
+priv fn request_screen(pl: NativePlayer, mut requested: bool, changes: std.sync.Channel<bool>) {
+    let playing = !pl.item_id.is_empty() && !pl.paused && !pl.ended && pl.last_error.is_empty()
+    if playing == requested { return }
+    // A desktop service can still be answering a previous request. Only the latest state matters.
+    let _ = changes.try_recv()
+    if changes.try_send(playing) is .Ok(_) { requested = playing }
+}
+
+priv fn screen_worker(changes: std.sync.Channel<bool>) needs { Screen } {
+    let handle = 0u64
+    defer { if handle != 0 { Screen.release(handle) } }
+    loop {
+        let playing = changes.recv() ?? { break }
+        if playing && handle == 0 { handle = Screen.acquire() }
+        if !playing && handle != 0 { Screen.release(handle); handle = 0 }
+    }
+}
+
+test "screen protection follows playback through seek, pause, failure, completion and stop" {
+    let changes = std.sync.Channel.new<bool>(1)
+    defer std.sync.Channel.release(move changes)
+    defer std.sync.Channel.close(changes)
+    let requested = false
+    let pl = NativePlayer {}
+    request_screen(pl,mut requested,changes)
+    assert changes.try_recv() is .Err(_)
+    pl.item_id = "download"
+    pl.muted = true
+    request_screen(pl,mut requested,changes)
+    assert changes.try_recv()?
+    pl.seeking = true
+    pl.buffering = true
+    request_screen(pl,mut requested,changes)
+    assert changes.try_recv() is .Err(_)
+    pl.paused = true
+    request_screen(pl,mut requested,changes)
+    assert !changes.try_recv()?
+    pl.paused = false
+    request_screen(pl,mut requested,changes)
+    pl.last_error = "decode failed"
+    request_screen(pl,mut requested,changes)
+    assert !changes.try_recv()?
+    pl = NativePlayer { item_id:"track", audio_codec:"mp4a" }
+    request_screen(pl,mut requested,changes)
+    assert changes.try_recv()?
+    pl.ended = true
+    request_screen(pl,mut requested,changes)
+    assert !changes.try_recv()?
+    pl.ended = false
+    request_screen(pl,mut requested,changes)
+    assert changes.try_recv()?
+    request_screen(NativePlayer {},mut requested,changes)
+    assert !changes.try_recv()?
+}

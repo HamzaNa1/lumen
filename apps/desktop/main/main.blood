@@ -38,6 +38,7 @@ priv struct Runtime {
     timers: Vec<TimerEntry> = []
     silent_audio: bool = false
     audio: SoundClock = SoundClock {}
+    screen_requested: bool = false
 }
 
 priv enum BgJob {
@@ -582,6 +583,7 @@ priv fn run_automation(
     req_ch: std.sync.Channel<BgJob>, commands: std.sync.Channel<DecodeRequest>,
     frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>,
     sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>,
+    screen: std.sync.Channel<bool>,
 ) -> u8 needs {
     net.Http, db.Native, ui.WindowHost, ui.desktop.Host, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe
 } {
@@ -693,6 +695,7 @@ priv fn run_automation(
                 "bounds" => "{\"ok\":true,\"state\":${rt.profile.window_json}}",
                 _ => "{\"ok\":false,\"error\":\"Unknown command\"}"
             }
+            request_screen(rt.player,mut rt.screen_requested,screen)
             let one_line = reply.replace("\n", " ").replace("\r", "")
             let _ = try std.sys.Stdio.write_out("$one_line\n")
         }
@@ -700,7 +703,7 @@ priv fn run_automation(
     0u8
 }
 
-priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>) -> u8 needs {
+priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.Channel<Decoded>, sizes: std.sync.Mutex<VideoTarget>, sounds: std.sync.Channel<Sound>, timing: std.sync.Channel<DeviceTime>, free_rgb: std.sync.Channel<player.RgbBuffer>, screen: std.sync.Channel<bool>) -> u8 needs {
     net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host,
     std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Stdio, std.Unsafe, std.tasks.Tasks
 } {
@@ -743,7 +746,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
         let code = scope {
             let worker = fork { bg_worker(req_ch, res_ch, 0u64) }
             let status = run_automation(mut rt, mut win, mut scene, mut a, req_ch, commands, frames,
-                sizes, sounds, timing, free_rgb)
+                sizes, sounds, timing, free_rgb, screen)
             std.sync.Channel.close(req_ch)
             std.tasks.Task.join_ok(move worker)
             status
@@ -852,6 +855,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
                 pump_commands_async(mut rt, mut win, mut scene, mut a, req_ch)
                 pump_playback(mut rt.player,mut win,mut scene,mut a,commands,frames,sizes,free_rgb)
                 pump_sound(mut rt.player,mut rt.audio,sounds,timing)
+                request_screen(rt.player,mut rt.screen_requested,screen)
                 if a.scrollbar.target is .Some(_) || a.scrollbar.most > 0.0 { let _ = app.sync_scrollbar(mut a, mut scene) }
                 feedback.tick(mut a, mut scene, win, events)
                 let kind = scene.step_host_with(a, mut win, app.draw)
@@ -897,7 +901,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, VideoHost, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { PlayerTransfer, Screen, AudioSocket, AudioMemory, AudioQueue, WaveOut, VideoHost, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)
@@ -907,12 +911,17 @@ pub fn main() -> u8 {
             let path = pulse_path()
             let sounds = std.sync.Channel.new<Sound>(SOUND_SLOTS+1)
             let timing = std.sync.Channel.new<DeviceTime>(4)
+            let screen = std.sync.Channel.new<bool>(1)
+            defer std.sync.Channel.release(move screen)
             let result = 0u8
             scope {
                 let worker = fork { decode_worker(commands,raw,sizes,free_yuv,free_rgb) }
                 let scaler = fork { texture_worker(raw,frames,sizes,free_yuv,free_rgb) }
                 let audio = fork { sound_worker(path,sounds,timing) }
-                result = run_desktop(commands,frames,sizes,sounds,timing,free_rgb)
+                let display = fork { screen_worker(screen) }
+                result = run_desktop(commands,frames,sizes,sounds,timing,free_rgb,screen)
+                std.sync.Channel.close(screen)
+                std.tasks.Task.join_ok(move display)
                 std.sync.Channel.close(sounds)
                 std.sync.Channel.close(timing)
                 std.tasks.Task.join_ok(move audio)

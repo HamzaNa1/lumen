@@ -102,7 +102,7 @@ priv fn windows_desktop_stage() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Proc
     let ui_desk = blood_pkg_dir("ui.desktop")?
     host.copy_file("$ui_desk/desktop_abi.h","$stage/src/ui_desktop/desktop_abi.h")?
     host.copy_file("$ui_desk/win/desktop_win.c","$stage/src/ui_desktop/win/desktop_win.c")?
-    for name in ["d3d11_video.c","video_readback.h"] {
+    for name in ["d3d11_video.c","video_readback.h","screen.c"] {
         host.copy_file("apps/desktop/main/native/$name","$stage/src/$name")?
     }
 }
