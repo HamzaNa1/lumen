@@ -31,11 +31,8 @@ priv fn watch_command(mut rt: Runtime, mut scene: ui.Scene<app.Msg>, mut a: app.
             !rt.conn.offline && !rt.conn.token.is_empty()
         }
         "send" => {
-            if rt.watch.socket.open() {
-                let id = db.uuid() ?? { watch_closed(mut rt, mut scene, mut a); return false }
-                if !rt.watch.socket.enqueue("{\"requestId\":${wire.quote(id)},\"action\":${cmd.body}}") {
-                    watch_closed(mut rt, mut scene, mut a)
-                }
+            if rt.watch.socket.open() && !rt.watch.socket.enqueue(cmd.body) {
+                watch_closed(mut rt, mut scene, mut a)
             }
             false
         }

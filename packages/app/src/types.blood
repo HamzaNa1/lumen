@@ -45,6 +45,7 @@ pub struct HostEvent {
     code: u32 = 0u32
     width: u32 = 0u32
     height: u32 = 0u32
+    elapsedMs: i64 = 0
 }
 
 @derive(Eq)
@@ -143,6 +144,11 @@ pub fn cmd_fullscreen(enter: bool) -> HostCmd {
 
 pub fn cmd_cursor_hidden(hidden: bool) -> HostCmd {
     HostCmd { kind: "cursor.hidden", flag: hidden }
+}
+
+priv fn cmd_watch_speed(desktop: bool, change: wire.WatchSpeed) -> HostCmd {
+    let payload = std.json.encode(change)
+    if desktop { cmd_desktop_player("speed",payload) } else { cmd_web_media("speed",payload) }
 }
 
 pub fn cmd_watch(action: str, payload: str) -> HostCmd {

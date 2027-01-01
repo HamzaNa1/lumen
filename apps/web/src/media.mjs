@@ -331,7 +331,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
     if (waitingAt !== null) {
       // WebKit can advance after a seek without ever leaving HAVE_CURRENT_DATA.
       if (event?.type === 'seeking') waitingAt = rawPos
-      if (event?.type === 'timeupdate' && !videoEl.seeking && rawPos > waitingAt) waitingAt = null
+      if (!videoEl.seeking && rawPos > waitingAt) waitingAt = null
       if (event?.type === 'seeked' && !videoEl.seeking && videoEl.readyState >= videoEl.HAVE_CURRENT_DATA) {
         const complete = rawDur > 0 && bufferedRanges.some(r => r.start <= position && r.end >= offset + rawDur - 0.5)
         if (complete || videoEl.readyState >= videoEl.HAVE_FUTURE_DATA) waitingAt = null
@@ -346,6 +346,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         bufferedRanges,
         buffering: waitingAt !== null || (!firstFrameReady && videoEl.readyState < videoEl.HAVE_FUTURE_DATA && !videoEl.paused),
         paused: videoEl.paused,
+        seeking: videoEl.seeking,
       }),
     })
   }
@@ -938,6 +939,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
         activeSubtitleId = p.initialSubtitleId || ''
         prevSubtitleId = activeSubtitleId
         const v = videoEl || createVideoElement()
+        if (v.playbackRate !== 1) v.playbackRate = 1
         pendingVol = null
         if (typeof p.muted === 'boolean' || typeof p.volume === 'number') setVolume(v, p)
 
@@ -985,7 +987,19 @@ export function createWebMediaController(videoHost, deliverEvent) {
 
       if (!videoEl) return
 
-      if (method === 'pause') {
+      if (method === 'speed') {
+        const { session, speed } = JSON.parse(body)
+        if (!session || session !== current?.sessionId || !Number.isFinite(speed) || speed < 0.99 || speed > 1.01) return
+        const v = videoEl
+        const playback = current
+        playback.watchSpeed = speed
+        // Let this UI frame finish before the browser refills its audio queue.
+        queueMicrotask(() => {
+          if (v !== videoEl || playback !== current || playback.watchSpeed !== speed || v.playbackRate === speed) return
+          if (!v.preservesPitch) v.preservesPitch = true
+          v.playbackRate = speed
+        })
+      } else if (method === 'pause') {
         if (resume) {
           resume.paused = body === 'true'
           return
