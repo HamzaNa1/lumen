@@ -131,7 +131,7 @@ priv fn pro_field(mut pic: ProPicture, packet: [u8], parity: u64) -> u64 needs {
     size
 }
 
-priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) -> ProPicture needs { std.tasks.Tasks } fails { Error } {
+priv fn pro_data(packet: [u8]) -> [u8] fails { Error } {
     if packet.len() < 20 { fail .Truncated }
     let data = packet
     if std.bytes.load_u32_be(data,4) == tag("icpf") {
@@ -139,6 +139,11 @@ priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) 
         if length < 28 || length > data.len() { fail .Truncated }
         data = packet[8..length]
     }
+    data
+}
+
+priv fn pro_header(data: [u8]) -> (u64,u64,u8,u8,i64,VideoSignal) fails { Error } {
+    if data.len() < 20 { fail .Truncated }
     let header = std.bytes.load_u16_be(data,0).to_u64()
     if header < 20 || header > data.len() { fail .Truncated }
     let w = std.bytes.load_u16_be(data,8).to_u64()
@@ -148,9 +153,17 @@ priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) 
     let alpha = (data[17]&15).to_i64()
     if data[3] > 1 || chroma < 2 || alpha > 2 || fields == 3 { fail .Unsupported }
     if w == 0 || h == 0 || w > 8192 || h > 8192 || w*h > 16777216 { fail .Limit }
+    let signal = VideoSignal { primaries: data[14].to_i64(), transfer: data[15].to_i64(), matrix: data[16].to_i64() }
+    (w,h,chroma,fields,alpha,signal)
+}
+
+priv fn pro_picture(packet: [u8], container: VideoSignal, move spare: Vec<i16>) -> ProPicture needs { std.tasks.Tasks } fails { Error } {
+    let data = pro_data(packet)?
+    let (w,h,chroma,fields,alpha,s) = pro_header(data)?
+    let header = std.bytes.load_u16_be(data,0).to_u64()
     let pic = ProPicture {
         fields, alpha, depth: if chroma == 2 { 10 } else { 12 },
-        signal: video_signal(container,data[14].to_i64(),data[15].to_i64(),data[16].to_i64(),false)
+        signal: video_signal(container,s.primaries,s.transfer,s.matrix,false)
     }
     let pos = 20u64
     if data[19]&2 != 0 {

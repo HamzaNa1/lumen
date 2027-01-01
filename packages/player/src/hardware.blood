@@ -91,9 +91,9 @@ priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
 
 priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Option<DevicePicture> fails { Error } {
     if packet.len() > 16*1024*1024 { fail .Limit }
-    if backend == .Packet { return .Some(packet_picture(mut p,packet,mode)?) }
+    if backend == .Packet && !(p.v is .H265 { .. }) { return .Some(packet_picture(mut p,packet,mode)?) }
     if p.v is .H264 { .. } { return .Some(avc_dxva(mut p,packet,mode)?) }
-    hevc_dxva(mut p,packet,mode)?
+    hevc_dxva(mut p,packet,mode,backend)?
 }
 
 pub fn Playback.supply_hardware(mut p: Playback, move packet: Vec<u8>, mode: HardwareMode, backend: HardwareInput = .Dxva)

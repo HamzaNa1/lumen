@@ -67,6 +67,21 @@ test "QuickTime decodes both ProRes 422 fields and seeks inside a 24-bit PCM blo
             for j in 0u64..indices.len() { assert (pic.pixels[indices[j]]-expected[i][j]).abs() <= 1 }
         }
         assert movie.tracks[1].samples.len() == 3 && movie.tracks[1].depth == 24
+        let source = index(data)?
+        source.tracks[0].signal = VideoSignal {}
+        let sample = source.tracks[0].samples[0]
+        let payload = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+        let gpu = Playback.open_deferred(move source,Selection { audio: 0 })?
+        let config = std.bytes.Bytes.new()
+        assert (try first_packet(gpu,payload,mut config)) is .Err(.Unsupported)
+        payload[20] &= 0xf3
+        payload[22] = 1
+        payload[23] = 1
+        payload[24] = 1
+        let format = first_packet(gpu,payload,mut config)?
+        assert format.matrix == 1 && format.depth == 10
+        payload[25] = 1
+        assert (try first_packet(gpu,payload,mut config)) is .Err(.Unsupported)
         let p = Playback.open(move movie,Selection {})?
         let audio = [0i64,23487,-18977,19171,-23373,-1645,17297,19470,8605,-19447,-2014,9076,960,-22167,-124,10597]
         for j in [15u64,4,0,7,9,13,6,3] {

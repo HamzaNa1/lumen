@@ -20,7 +20,7 @@ priv fn packet_codec(p: Playback) -> u32 {
     match name {
         "avc1" | "avc3" => tag("avc1")
         "hvc1" | "hev1" => tag("hvc1")
-        "vp08" | "vp09" | "av01" | "apco" | "apcs" | "apcn" | "apch" | "mp4v" => tag(name)
+        "vp08" | "vp09" | "av01" | "apco" | "apcs" | "apcn" | "apch" | "ap4h" | "ap4x" | "mp4v" => tag(name)
         "jpeg" | "mjpa" | "MJPG" => tag("jpeg")
         "mp1v" | "m1v " => tag("mp1v")
         "mp2v" | "m2v " => tag("mp2v")
@@ -98,7 +98,7 @@ priv fn packet_av1(t: Track, packet: [u8], mut config: std.bytes.Bytes) -> A1Seq
     fail .Video
 }
 
-priv fn first_packet(mut p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> SurfaceFormat fails { Error } {
+priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> SurfaceFormat fails { Error } {
     let t = p.movie.tracks[p.video]
     let codec = packet_codec(p)
     if codec == 0 || t.config.len() > 1024*1024 { fail .Unsupported }
@@ -106,16 +106,6 @@ priv fn first_packet(mut p: Playback, packet: [u8], mut config: std.bytes.Bytes)
         config_sets(mut config,t.config,false)?
         packet_sets(mut config,packet,decoder.config.length_size,false)?
         return avc_dxva_format(decoder) ?? { fail .Unsupported }
-    }
-    if p.v is .H265 { .. } {
-        let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
-        h_parameter_sets(mut decoder.config,packet)?
-        config_sets(mut config,t.config,true)?
-        config.push_bytes(p.sync_headers.view_of())
-        packet_sets(mut config,packet,decoder.config.length,true)?
-        let format = dxva_format(decoder) ?? { fail .Unsupported }
-        p.v = .H265 { decoder: move decoder }
-        return format
     }
     if t.width < 2 || t.height < 2 || t.width > 4096 || t.height > 2304 || (t.width|t.height)&1 != 0 { fail .Unsupported }
     let signal = video_signal(t.signal,2,2,2,false)
@@ -137,25 +127,17 @@ priv fn first_packet(mut p: Playback, packet: [u8], mut config: std.bytes.Bytes)
         signal = video_signal(t.signal,s.primaries,s.transfer,s.matrix,s.full)
         depth = s.depth.to_u64()
     } else if p.v is .ProRes { .. } {
-        depth = 10
+        let (w,h,chroma,fields,alpha,s) = pro_header(pro_data(packet)?)?
+        if fields != 0 || alpha != 0 || w != t.width || h != t.height { fail .Unsupported }
+        signal = video_signal(t.signal,s.primaries,s.transfer,s.matrix,false)
+        depth = if chroma == 2 { 10u64 } else { 12u64 }
     } else { config.push_bytes(t.config) }
     let matrix = hardware_matrix(signal,t.width.to_i64(),t.height.to_i64()) ?? { fail .Unsupported }
     SurfaceFormat { codec, profile, matrix, width: t.width, height: t.height, left: 0, top: 0,
         display_w: t.width, display_h: t.height, depth, surfaces: 18 }
 }
 
-priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePicture fails { Error } {
-    let config = std.bytes.Bytes.new()
-    let format = match mode {
-        .Pending => first_packet(mut p,packet,mut config)?
-        .Active { format } => format
-        .Software => fail .Unsupported
-    }
-    let (length,aspect) = match p.v {
-        .H264 { decoder } => (decoder.config.length_size,decoder.config.sps.aspect)
-        .H265 { decoder } => (decoder.config.length,decoder.config.s.aspect)
-        _ => (0u64,1.0f64)
-    }
+priv fn packet_stream(packet: [u8], length: u64) -> std.bytes.Bytes fails { Error } {
     let stream = std.bytes.Bytes.with_capacity(packet.len())
     if length == 0 || length == 4 { stream.push_bytes(packet) }
     else {
@@ -169,10 +151,40 @@ priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> Dev
             pos += n
         }
     }
+    move stream
+}
+
+priv fn hevc_packet(p: Playback, d: Hevc, packet: [u8], first: bool, slot: u64, format: SurfaceFormat)
+    -> DevicePicture fails { Error } {
+    let params = std.bytes.Bytes.new()
+    if first {
+        config_sets(mut params,p.movie.tracks[p.video].config,true)?
+        params.push_bytes(p.sync_headers.view_of())
+        packet_sets(mut params,packet,d.config.length,true)?
+    }
+    DevicePicture { format, slot: slot-1, parameters: move params, stream: packet_stream(packet,d.config.length)?,
+        slices: std.bytes.Bytes.new(), scaling: std.bytes.Bytes.new() }
+}
+
+priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePicture fails { Error } {
+    let config = std.bytes.Bytes.new()
+    let format = match mode {
+        .Pending => first_packet(p,packet,mut config)?
+        .Active { format } => {
+            if p.v is .ProRes { .. } && first_packet(p,packet,mut config)? != format { fail .Unsupported }
+            format
+        }
+        .Software => fail .Unsupported
+    }
+    let (length,aspect) = match p.v {
+        .H264 { decoder } => (decoder.config.length_size,decoder.config.sps.aspect)
+        _ => (0u64,1.0f64)
+    }
+    let stream = packet_stream(packet,length)?
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let slot = surface_slot(0,p.queued,format.surfaces)?
     let frame = Frame { width: format.display_w, height: format.display_h, surface_slot: slot, pixel_aspect: aspect,
-        depth: format.depth.to_i64(), chroma: if p.v is .ProRes { .. } { 422 } else { 420 },
+        depth: format.depth.to_i64(), chroma: if format.depth == 12 { 444 } else if p.v is .ProRes { .. } { 422 } else { 420 },
         matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
     p.starting = false
     accept_video(mut p,move frame,display)?

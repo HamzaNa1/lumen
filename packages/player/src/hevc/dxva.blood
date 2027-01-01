@@ -135,7 +135,7 @@ priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], 
     move job
 }
 
-priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode) -> Option<DevicePicture> fails { Error } {
+priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Option<DevicePicture> fails { Error } {
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
     let pic = HPicture { yuv: [] }
@@ -148,7 +148,10 @@ priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode) -> Option<D
         let used = 0u64
         for ref in decoder.dpb { used |= 1u64<<ref.surface_slot }
         pic.surface_slot = surface_slot(used,p.queued,fmt.surfaces)?
-        result = .Some(dxva_picture(decoder,pic,units,packet,fmt)?)
+        result = .Some(match backend {
+            .Packet => hevc_packet(p,decoder,packet,mode == .Pending,pic.surface_slot,fmt)?
+            .Dxva => dxva_picture(decoder,pic,units,packet,fmt)?
+        })
         if display && pic.output {
             frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
                 pixel_aspect: decoder.config.s.aspect, surface_slot: pic.surface_slot, matrix: fmt.matrix.to_i64(), primaries: 1, transfer: 1 }
