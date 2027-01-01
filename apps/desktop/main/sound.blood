@@ -21,8 +21,8 @@ priv struct Sound {
 }
 
 priv fn sound_capacity(first: Sound) -> u64 {
-    // A 50 ms chunk can gain one overlap of up to 10 ms plus timestamp rounding.
-    ((first.rate*60+999)/1000+2)*first.channels*2
+    // A 50 ms chunk can gain one overlap plus timestamp rounding.
+    ((first.rate*(50+player.TEMPO_OVERLAP_MS)+999)/1000+2)*first.channels*2
 }
 
 priv fn same_format(a: Sound, b: Sound) -> bool {
@@ -46,6 +46,7 @@ priv fn sound_worker(path: str, commands: std.sync.Channel<Sound>, timing: std.s
     }
 }
 
+@derive(Copy)
 priv struct SoundClock {
     generation: u64 = 0
     epoch: u64 = 1
