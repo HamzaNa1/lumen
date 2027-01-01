@@ -369,16 +369,18 @@ priv fn h_copy_motion(mut output: [i16], decoder: Hevc, sh: HSlice, part: HPart,
         let (out,dst_pitch) = h_out_dest(layout,s,plane,part)
         let left = base+sy[first]/dy*pitch+sx[first]/dx
         let right = h_surface_base(s,plane,alt_b)+sy[1]/dy*pitch_b+sx[1]/dx
-        for row in 0u64..h {
-            let start = out+row*dst_pitch
-            let i = left+row*pitch
-            let j = right+row*pitch_b
-            if plane != 0 && half[0]+half[1] > 0 {
-                h_chroma_row(mut output,start,w,a,b,i,j,both,half[first],half[1],s.chroma_depth)
-            } else if !both {
-                copy_samples(mut output,start,a,i,w)
-            } else {
-                blend_samples(mut output,start,w,a[i..i+w],b[j..j+w],true)
+        if plane != 0 && half[0]+half[1] > 0 {
+            for row in 0u64..h {
+                h_chroma_row(mut output,out+row*dst_pitch,w,a,b,left+row*pitch,right+row*pitch_b,
+                    both,half[first],half[1],s.chroma_depth)
+            }
+        } else if !both {
+            for row in 0u64..h { copy_samples(mut output,out+row*dst_pitch,a,left+row*pitch,w) }
+        } else {
+            for row in 0u64..h {
+                let i = left+row*pitch
+                let j = right+row*pitch_b
+                blend_samples(mut output,out+row*dst_pitch,w,a[i..i+w],b[j..j+w])
             }
         }
     }

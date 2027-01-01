@@ -156,7 +156,7 @@ priv fn avc_blend(mut out: [i16], at: u64, a: [i16], b: [i16], w: u64, weight: B
     if weight.w0+weight.w1 == 1i64<<weight.shift && weight.offset == 0 {
         if weight.w1 == 0 { copy_samples(mut out,at,a,0,w); return }
         if weight.w0 == 0 { copy_samples(mut out,at,b,0,w); return }
-        if weight.w0 == weight.w1 { blend_samples(mut out,at,w,a,b,true); return }
+        if weight.w0 == weight.w1 { blend_samples(mut out,at,w,a,b); return }
     }
     let k = 0u64
     let peak = (1i64<<depth)-1
