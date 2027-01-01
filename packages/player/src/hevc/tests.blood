@@ -33,6 +33,12 @@ priv fn hevc_reference(name: str) -> (i64,i64,Vec<u32>) {
     }
 }
 
+// An hvcC with no arrays leaves the parameter sets in the first sync sample.
+priv fn in_band_hevc(mut track: Track) {
+    track.config.truncate(23)
+    track.config[22] = 0
+}
+
 test "HEVC preserves plane precision, cropping and presentation order when seeking" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         for name in ["hevc-rows.mp4","motion-hevc.mp4","hevc-444.mp4","hevc-422.mp4","hevc-gray.mkv"] {
@@ -94,6 +100,7 @@ test "HEVC preserves plane precision, cropping and presentation order when seeki
         assert (video_info(transport).fps-23.983).abs() < 0.00001
         // An intra picture can be marked as a sync sample without resetting references.
         movie.tracks[0].samples[1].key = true
+        in_band_hevc(mut movie.tracks[0])
         let p = Playback.open(move movie,Selection {})?
         let frames: Vec<u32> = []
         for _ in 0u64..24 {
@@ -318,11 +325,7 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
             let order: Vec<u64> = []
             for i in 0u64..movie.tracks[0].samples.len() { order.push(movie.tracks[0].decode_index(i)) }
             movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
-            // Some Matroska files supply the parameter sets only in the sync sample.
-            if name == "motion-hevc.mp4" {
-                movie.tracks[0].config.truncate(23)
-                movie.tracks[0].config[22] = 0
-            }
+            if name == "motion-hevc.mp4" { in_band_hevc(mut movie.tracks[0]) }
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
             let mode = p.dxva_mode()
             assert mode == .Pending
@@ -379,6 +382,17 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                 }
             }
             assert shown == order.len() && decoded == shown
+            if name == "motion-hevc.mp4" {
+                // The second IDR has no parameter sets. Only that IDR should reach the device.
+                p.seek(Selection { seconds: 0.512, audio: 0 })?
+                assert p.dxva_mode() == .Pending
+                for (i,picture) in [(12u64,false),(0u64,false),(12u64,true)] {
+                    let .Read { sample } = p.advance()? else { fail Error.Video }
+                    assert sample.offset == p.movie.tracks[0].samples[i].offset
+                    let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                    assert (p.supply_dxva(move bytes,.Pending)? is .Some(_)) == picture
+                }
+            }
         }
     }
 }

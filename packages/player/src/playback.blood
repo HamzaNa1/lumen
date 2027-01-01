@@ -156,13 +156,6 @@ priv fn open_audio(t: Track) -> AudioDecoder fails { Error } {
     }
 }
 
-priv fn can_start(v: VideoDecoder, data: [u8]) -> bool fails { Error } {
-    match v {
-        .H265 { decoder } => h_random_access(data,decoder.config.length)?
-        _ => true
-    }
-}
-
 priv fn decode_video(mut v: VideoDecoder, data: [u8], display: bool, mut queued: Vec<QueuedFrame>, id: u64 = 0, move plan: VideoPlan = .None, ahead: [VideoPacket] = []) -> Frame needs { std.tasks.Tasks } fails { Error } {
     match std.mem.replace(mut v,.Off) {
         .Screen { previous } => {
@@ -314,6 +307,7 @@ pub struct Playback {
     priv v: VideoDecoder = .Off
     priv a: AudioDecoder = .Off
     priv next_v: u64 = 0
+    priv resume_sync: u64 = 0
     priv packets: Vec<VideoPacket> = []
     priv collecting: u64 = 0
     priv starting: bool = true
@@ -1071,9 +1065,27 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         if data.len() != sample.size.to_u64() { fail .Truncated }
         let payload = mux_payload(p.movie,track,sample,data)?
         let packet = if payload.is_empty() { data } else { payload.view_of() }
-        if p.starting && p.next_v > 0 && !can_start(p.v,packet)? {
-            p.next_v = sync_sample(t,p.next_v-1,video_time(p))
+        if p.resume_sync != 0 {
+            let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
+            h_parameter_sets(mut decoder.config,packet)?
+            if decoder.config.sequences.is_empty() || decoder.config.params.is_empty() { fail .Video }
+            p.v = .H265 { decoder: move decoder }
+            p.next_v = std.mem.replace(mut p.resume_sync,0)
             return .None
+        }
+        if p.starting && p.next_v > 0 && p.v is .H265 { decoder } {
+            match h_random_access(packet,decoder.config)? {
+                .Ready => {}
+                .Earlier => {
+                    p.next_v = sync_sample(t,p.next_v-1,video_time(p))
+                    return .None
+                }
+                .Parameters => {
+                    // Read just the headers from the first sample, then return to the requested sync point.
+                    p.resume_sync = std.mem.replace(mut p.next_v,0)
+                    return .None
+                }
+            }
         }
         if dxva != .Software { return submit_dxva(mut p,packet,dxva)? }
         if p.collecting > 0 {
