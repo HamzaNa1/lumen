@@ -60,6 +60,7 @@ priv fn a1_refs(mut b: Bits, d: Av1, mut h: A1Header) fails { Error } {
             let diff = bits(mut b,h.s.delta_id)?+1
             if ((h.id-diff)&((1i64<<h.s.id)-1)) != prev.id { fail .Video }
         }
+        h.ref_slots[i-1] = slot.to_u8()
         h.refs[i] = index
         h.hints[i] = prev.hint
         h.distance[i] = a1_dist(prev.hint,h.hint,h.s.order)
@@ -172,6 +173,7 @@ priv fn a1_header(mut b: Bits, mut d: Av1, tid: i64, sid: i64) -> A1Header fails
     if !h.intra { a1_refs(mut b,d,mut h)? }
     a1_dimensions(mut b,d,mut h,change)?
     h.save = h.adapt && !s.reduced && !flag(mut b)?
+    h.primary_ref = primary.to_u8()
     if primary != 7 {
         h.primary = h.refs[primary+1]
         h.seg = d.pictures[h.primary].h.seg

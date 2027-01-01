@@ -1,0 +1,86 @@
+namespace player
+
+priv fn va_av1_grain(mut b: std.bytes.Bytes, g: A1Grain) {
+    if !g.apply { b.push_bytes([0u8;176]); return }
+    let flags = 1u64|(yes(g.from_y)<<1)|((g.scale-8).to_u64()<<2)|(g.lag.to_u64()<<4)|
+        ((g.shift-6).to_u64()<<6)|(g.reduction.to_u64()<<8)|(yes(g.overlap)<<10)|(yes(g.limited)<<11)
+    b.push_u32_le(flags.to_u32())
+    b.push_u16_le(g.seed.to_u16())
+    for i in 0u64..3 {
+        b.push_byte(g.count[i].to_u8())
+        let n = if i == 0 { 14u64 } else { 10u64 }
+        for j in 0u64..n { b.push_byte(g.x[i][j].to_u8()) }
+        for j in 0u64..n { b.push_byte(g.y[i][j].to_u8()) }
+    }
+    a1_grain_coeff(mut b,g,0)
+    for i in 1u64..3 {
+        b.push_byte(if g.count[i] == 0 { 0u8 } else { (g.mult[i]+128).to_u8() })
+        b.push_byte(if g.count[i] == 0 { 0u8 } else { (g.luma[i]+128).to_u8() })
+        if i == 1 { b.push_byte(0) }
+        b.push_u16_le(if g.count[i] == 0 { 0u16 } else { (g.offset[i]+256).to_u16() })
+    }
+    b.push_bytes([0u8;16])
+}
+
+priv fn va_av1_params(d: Av1, h: A1Header, grain: A1Grain, slot: u64, display: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(1160)
+    let s = h.s
+    b.push_bytes([s.profile.to_u8(),std.num.max(0i64,s.order-1).to_u8(),yes(s.depth == 10).to_u8(),s.matrix.to_u8()])
+    let seq = yes(s.still)|(yes(s.sb == 32)<<1)|(yes(s.filter)<<2)|(yes(s.smooth)<<3)|(yes(s.inter_intra)<<4)|
+        (yes(s.masked)<<5)|(yes(s.dual)<<6)|(yes(s.order != 0)<<7)|(yes(s.joint)<<8)|(yes(s.cdef)<<9)|
+        (s.sx<<12)|(s.sy<<13)|(yes(s.grain)<<15)
+    b.push_u32_le(seq.to_u32())
+    b.push_u32_le((slot-1).to_u32())
+    b.push_u32_le((display-1).to_u32())
+    b.push_bytes([0u8;16])
+    b.push_u16_le((h.output_width-1).to_u16())
+    b.push_u16_le((h.height-1).to_u16())
+    b.push_u32_le(0)
+    for i in d.slots {
+        b.push_u32_le(if i < d.pictures.len() { (d.pictures[i].decoded_slot-1).to_u32() } else { 0xffffffffu32 })
+    }
+    b.push_bytes(h.ref_slots)
+    b.push_bytes([h.primary_ref,h.hint.to_u8(),0,0,0])
+    let seg = yes(h.segments)|(yes(h.update_map)<<1)|(yes(h.predict)<<2)|(yes(h.update_data)<<3)
+    b.push_u32_le(seg.to_u32())
+    a1_feature_data(mut b,h.seg)
+    b.push_bytes(h.seg.mask)
+    b.push_bytes([0u8;16])
+    va_av1_grain(mut b,grain)
+    b.push_bytes([h.nx.to_u8(),h.ny.to_u8()])
+    for i in 0u64..63 { b.push_u16_le(if i < h.nx { (a1_tile_span(h.x,i,s.sb)-1).to_u16() } else { 0u16 }) }
+    for i in 0u64..63 { b.push_u16_le(if i < h.ny { (a1_tile_span(h.y,i,s.sb)-1).to_u16() } else { 0u16 }) }
+    b.push_u16_le(0)
+    b.push_u16_le(h.context.to_u16())
+    b.push_u16_le(0)
+    let flags = h.kind|(yes(h.show)<<2)|(yes(h.showable)<<3)|(yes(h.resilient)<<4)|(yes(!h.adapt)<<5)|
+        (yes(h.screen)<<6)|(yes(h.integer)<<7)|(yes(h.intrabc)<<8)|(yes(h.scale != 8)<<9)|(yes(h.precise)<<10)|
+        (yes(h.switch_motion)<<11)|(yes(h.temporal)<<12)|(yes(!h.save)<<13)|(yes(h.uniform)<<14)|(yes(h.warp)<<15)
+    b.push_u32_le(flags.to_u32())
+    b.push_bytes([h.scale.to_u8(),if h.intra { 0u8 } else { h.interpolation.to_u8() }])
+    for v in h.level { b.push_byte(v.to_u8()) }
+    b.push_byte((h.sharpness.to_u64()|(yes(h.use_delta)<<3)|(yes(h.update_delta)<<4)).to_u8())
+    for v in h.delta { b.push_byte((v&255).to_u8()) }
+    for v in [h.base,h.dc[0],h.dc[1],h.ac[1],h.dc[2],h.ac[2]] { b.push_byte((v&255).to_u8()) }
+    b.push_byte(0)
+    let qm = 1u64|(h.qm[0]<<1)|(h.qm[1]<<5)|(h.qm[2]<<9)
+    b.push_u32_le(if h.use_qm { qm.to_u32() } else { 0u32 })
+    let mode = yes(h.delta_q != 0)|(a1_log_step(h.delta_q)<<1)|(yes(h.delta_lf != 0)<<3)|(a1_log_step(h.delta_lf)<<4)|
+        (yes(h.multi_lf)<<6)|(a1_tx_mode(h)<<7)|(yes(h.compound)<<9)|(yes(h.reduced_tx)<<10)|(yes(h.skip[0] != 0)<<11)
+    b.push_u32_le(mode.to_u32())
+    b.push_bytes([(h.damping-3).to_u8(),h.cdef_bits.to_u8()])
+    for plane in 0u64..2 { for i in 0u64..8 { b.push_byte(a1_strength(h,i,plane)) } }
+    let shift = a1_log_step((h.unit[0]/64).to_i64())
+    let lr = a1_restoration_type(h.restore[0])|(a1_restoration_type(h.restore[1])<<2)|
+        (a1_restoration_type(h.restore[2])<<4)|(shift<<6)|(yes(h.unit[1] < h.unit[0])<<8)
+    b.push_u16_le(lr.to_u16())
+    for m in h.gm[1..8] {
+        b.push_u32_le(m.kind.to_u32())
+        a1_motion_data(mut b,m)
+        b.push_bytes([0u8;8])
+        b.push_u32_le(yes(a1_shear(m.v) is .None).to_u32())
+        b.push_bytes([0u8;16])
+    }
+    b.push_bytes([0u8;36])
+    move b
+}

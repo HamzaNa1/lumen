@@ -18,6 +18,8 @@ priv fn a1_recycle_frame(mut pool: Vec<A1Frame>, move f: A1Frame) {
 priv struct A1Picture {
     h: A1Header
     grain: A1Grain
+    decoded_slot: u64 = 0
+    display_slot: u64 = 0
     planes: [VideoPlane;3] = [VideoPlane {};3]
     pixels: Vec<i16> = []
     flat: Vec<u32> = []
@@ -350,9 +352,7 @@ priv fn a1_parallel_tiles(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>,
     }
 }
 
-priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuffer>,
-    data: [u8]) needs { std.tasks.Tasks } fails { Error } {
-    let h = f.pic.h
+priv fn a1_tile_ranges(h: A1Header, next: u64, data: [u8]) -> (u64,Vec<A1TileData>) fails { Error } {
     let tiles = h.nx*h.ny
     let b = Bits { data }
     let start = 0u64
@@ -361,8 +361,9 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
         start = bits(mut b,h.tile_bits)?.to_u64()
         last = bits(mut b,h.tile_bits)?.to_u64()
     }
-    if start != f.next || last < start || last >= tiles { fail .Malformed }
-    let pos = (b.pos+7)/8
+    if start != next || last < start || last >= tiles { fail .Malformed }
+    let head = (b.pos+7)/8
+    let pos = head
     let ranges: Vec<A1TileData> = []
     for i in start..last+1 {
         let bytes = data.len()-pos
@@ -376,6 +377,15 @@ priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut
         ranges.push(A1TileData { index: i, start: pos, end: pos+bytes })
         pos += bytes
     }
+    (head,move ranges)
+}
+
+priv fn a1_tile_group(d: Av1, mut f: A1Frame, mut pool_frames: Vec<A1Frame>, mut pool_yuv: Vec<VideoBuffer>,
+    data: [u8]) needs { std.tasks.Tasks } fails { Error } {
+    let h = f.pic.h
+    let (_,ranges) = a1_tile_ranges(h,f.next,data)?
+    let start = f.next
+    let last = start+ranges.len()-1
     if start == 0 && std.tasks.Tasks.width() > 1 { a1_prepare_rows(mut f) }
     let seed = std.mem.replace(mut f.pic.cdf,[])
     if last > start && h.rows*h.cols >= 32768 && h.rows*h.cols <= 524288 && std.tasks.Tasks.width() > 1 {

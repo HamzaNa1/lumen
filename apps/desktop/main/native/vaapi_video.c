@@ -10,7 +10,7 @@
 #include <va/drm/va_drm.h>
 #include <va/va_vpp.h>
 
-enum { AVC = 0x61766331, HEVC = 0x68766331, VP8 = 0x76703038, VP9 = 0x76703039, MPEG2 = 0x6d703276, MAX_SURFACES = 18 };
+enum { AVC = 0x61766331, HEVC = 0x68766331, AV1 = 0x61763031, VP8 = 0x76703038, VP9 = 0x76703039, MPEG2 = 0x6d703276, MAX_SURFACES = 18 };
 
 #define VA_API(X) \
     X(vaInitialize) X(vaTerminate) X(vaQueryVendorString) X(vaCreateConfig) X(vaDestroyConfig) \
@@ -116,6 +116,7 @@ uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, ui
         id = profile == 66 ? VAProfileH264ConstrainedBaseline : profile == 77 ? VAProfileH264Main : VAProfileH264High;
     else if (codec == HEVC) id = depth == 10 ? VAProfileHEVCMain10 : VAProfileHEVCMain;
     else if (codec == MPEG2 && depth == 8) id = VAProfileMPEG2Main;
+    else if (codec == AV1 && profile == 0) id = VAProfileAV1Profile0;
     else if (codec == VP8 && depth == 8) id = VAProfileVP8Version0_3;
     else if (codec == VP9) id = depth == 10 ? VAProfileVP9Profile2 : VAProfileVP9Profile0;
     else return 0;
@@ -161,6 +162,8 @@ _Static_assert(sizeof(VAPictureParameterBufferH264) == 672 && sizeof(VAIQMatrixB
 _Static_assert(sizeof(VAPictureParameterBufferHEVC) == 604 && sizeof(VAIQMatrixBufferHEVC) == 1016 &&
                sizeof(VASliceParameterBufferHEVC) == 264, "HEVC VLD layout");
 
+_Static_assert(sizeof(VADecPictureParameterBufferAV1) == 1160 && sizeof(VASliceParameterBufferAV1) == 40 &&
+               offsetof(VADecPictureParameterBufferAV1, wm) == 732, "AV1 VLD layout");
 _Static_assert(sizeof(VAPictureParameterBufferVP8) == 112 && sizeof(VAProbabilityDataBufferVP8) == 1072 &&
                sizeof(VAIQMatrixBufferVP8) == 64 && sizeof(VASliceParameterBufferVP8) == 72, "VP8 VLD layout");
 _Static_assert(sizeof(VADecPictureParameterBufferVP9) == 92 && sizeof(VASliceParameterBufferVP9) == 316,
@@ -232,6 +235,28 @@ static int mpeg2_buffers(Decoder *d, VABufferID *ids, const uint8_t *params, siz
            buffer(d, &ids[2], VASliceParameterBufferType, unit, bytes / unit, slices);
 }
 
+static int av1_buffers(Decoder *d, uint32_t slot, VABufferID *ids, const uint8_t *params, size_t size,
+                       const uint8_t *slices, size_t bytes, size_t length) {
+    VADecPictureParameterBufferAV1 pic;
+    const size_t unit = sizeof(VASliceParameterBufferAV1);
+    if (size != sizeof(pic) || bytes % unit || bytes / unit > 512) return 0;
+    memcpy(&pic, params, size);
+    if (pic.current_frame != slot || pic.current_display_picture >= d->count || pic.anchor_frames_num ||
+        pic.anchor_frames_list || pic.pic_info_fields.bits.large_scale_tile ||
+        pic.tile_cols > 64 || pic.tile_rows > 64 || bytes / unit != (size_t)pic.tile_cols * pic.tile_rows ||
+        pic.frame_width_minus1 + 1u != d->width || pic.frame_height_minus1 + 1u != d->height ||
+        !surface(d, &pic.current_frame) || !surface(d, &pic.current_display_picture)) return 0;
+    for (int i = 0; i < 8; ++i) if (!surface(d, &pic.ref_frame_map[i])) return 0;
+    for (size_t i = 0; i < bytes; i += unit) {
+        VASliceParameterBufferAV1 tile;
+        memcpy(&tile, slices + i, unit);
+        if (!tile.slice_data_size || tile.slice_data_offset > length || tile.slice_data_size > length - tile.slice_data_offset ||
+            tile.tile_column >= pic.tile_cols || tile.tile_row >= pic.tile_rows) return 0;
+    }
+    return buffer(d, &ids[0], VAPictureParameterBufferType, sizeof(pic), 1, &pic) &&
+           buffer(d, &ids[2], VASliceParameterBufferType, unit, bytes / unit, slices);
+}
+
 static int vp8_buffers(Decoder *d, VABufferID *ids, const uint8_t *params, size_t size, const uint8_t *matrix,
                        size_t matrix_size, const uint8_t *slices, size_t bytes, size_t length) {
     VAPictureParameterBufferVP8 pic;
@@ -274,6 +299,7 @@ int lumen_video_submit(uintptr_t handle, uint32_t slot, const uint8_t *params, s
     if (d->codec == AVC) ok = avc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
     if (d->codec == HEVC) ok = hevc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
     if (d->codec == MPEG2) ok = mpeg2_buffers(d, ids, params, size, matrix, matrix_size, slices, control_size);
+    if (d->codec == AV1 && !matrix_size) ok = av1_buffers(d, slot, ids, params, size, slices, control_size, length);
     if (d->codec == VP8) ok = vp8_buffers(d, ids, params, size, matrix, matrix_size, slices, control_size, length);
     if (d->codec == VP9 && !matrix_size) ok = vp9_buffers(d, ids, params, size, slices, control_size, length);
     if (ok && buffer(d, &ids[3], VASliceDataBufferType, length, 1, data)) {

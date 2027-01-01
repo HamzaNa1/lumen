@@ -38,6 +38,7 @@ pub struct DevicePicture {
 
 pub fn Playback.hardware_mode(p: Playback, input: HardwareInput = .Dxva) -> HardwareMode {
     if input == .Packet { return if packet_codec(p) != 0 { .Pending } else { .Software } }
+    if p.v is .Av1Video { decoder } && decoder.colors.deferred { return .Pending }
     if p.v is .Vp8Video { decoder } && decoder.colors.deferred { return .Pending }
     if p.v is .Vp9Video { decoder } && decoder.colors.deferred { return .Pending }
     if p.v is .MpegVideo { decoder } && decoder.colors.deferred &&
@@ -116,6 +117,7 @@ priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backe
     if packet.len() > 16*1024*1024 { fail .Limit }
     if backend == .Packet && !(p.v is .H265 { .. }) { return [packet_picture(mut p,packet,mode)?] }
     if p.v is .MpegVideo { .. } { return v2_hardware(mut p,packet,mode,backend)? }
+    if p.v is .Av1Video { .. } { return a1_hardware(mut p,packet,mode,backend)? }
     if p.v is .Vp8Video { .. } { return [vp_hardware(mut p,packet,mode,backend)?] }
     if p.v is .Vp9Video { .. } { return n9_hardware(mut p,packet,mode,backend)? }
     if p.v is .H264 { .. } { return [avc_dxva(mut p,packet,mode,backend)?] }

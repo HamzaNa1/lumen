@@ -4,6 +4,7 @@ namespace player
 priv struct A1Sequence {
     profile: i64 = 0
     level: i64 = 0
+    still: bool = false
     reduced: bool = false
     equal: bool = false
     removal: i64 = 0
@@ -83,9 +84,9 @@ priv fn a1_sequence(data: [u8]) -> A1Sequence fails { Error } {
     let s = A1Sequence {}
     let profile = bits(mut b,3)?
     s.profile = profile
-    let still = flag(mut b)?
+    s.still = flag(mut b)?
     s.reduced = flag(mut b)?
-    if profile > 2 || (s.reduced && !still) { fail .Malformed }
+    if profile > 2 || (s.reduced && !s.still) { fail .Malformed }
     if s.reduced { s.level = bits(mut b,5)? }
     else { a1_timing(mut b,mut s)? }
     s.wb = 1+bits(mut b,4)?

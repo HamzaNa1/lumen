@@ -29,6 +29,53 @@ test "AV1 preserves 10-bit tiles and film grain across reordered pictures and ke
             assert picture.grain.apply && picture.h.s.depth == 10
             assert planar_crc(mut bytes,picture.planes,output) == expected[i]
         }
+        for backend in [HardwareInput.Vaapi,HardwareInput.Dxva] {
+            let video = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+            for second in [0.0f64,0.95] {
+                video.seek(Selection { seconds: second, audio: 0 })?
+                let mode = video.hardware_mode(backend)
+                assert mode == .Pending
+                let decoded = 0u64
+                let shown = 0u64
+                loop {
+                    match video.advance()? {
+                        .End => break
+                        .Index { .. } => fail Error.Malformed
+                        .Read { sample } => {
+                            let input = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                            for job in video.supply_hardware(move input,mode,backend)? {
+                                let fmt = job.format
+                                let pic = job.parameters.view_of()
+                                assert fmt.codec == tag("av01") && fmt.depth == 10 && job.slot < fmt.surfaces
+                                let tile = job.slices.view_of()
+                                if backend == .Vaapi {
+                                    assert pic.len() == 1160 && tile.len() == 80
+                                    assert std.bytes.load_u32_le(pic,8).to_u64() == job.slot
+                                    if decoded == 0 {
+                                        assert pic[240]&1 == 1 && std.bytes.load_u32_le(pic,12).to_u64() != job.slot
+                                        let expected_size = if second == 0.0 { 3491u32 } else { 3926u32 }
+                                        assert std.bytes.load_u32_le(tile,0) == expected_size && std.bytes.load_u32_le(tile,4) == 2
+                                    }
+                                } else {
+                                    assert pic.len() == 912 && tile.len() == 32 && job.stream.len()%128 == 0
+                                    assert pic[16].to_u64() == job.slot && pic[18] == 10 && pic[20] == 2 && pic[21] == 1
+                                    assert std.bytes.load_u16_le(tile,26) == 1 && tile[14] == 255
+                                }
+                                mode = .Active { format: fmt }
+                                decoded += 1
+                            }
+                        }
+                        .Present { chunk } => {
+                            if chunk.frame.width == 0 { continue }
+                            assert chunk.frame.hardware() && chunk.frame.width == 208 && chunk.frame.height == 136
+                            shown += 1
+                        }
+                    }
+                }
+                if second == 0.0 { assert decoded == 38 && shown == 36 }
+                else { assert shown > 0 && shown < 36 }
+            }
+        }
         let first = t.samples[0]
         assert (try a1_open([0x81u8,0,0])) is .Err(.Malformed)
         assert (try a1_packet(mut d,mut queue,[10u8,128])) is .Err(.Truncated)
@@ -61,6 +108,9 @@ test "AV1 chroma prediction uses the complete luma transform at the bottom and r
         let picture = d.pictures[slot]
         let bytes = Vec.filled(120u64*120*3,0u8)
         assert planar_crc(mut bytes,picture.planes,picture.pixels) == 0x07e1988a
+        let params = va_av1_params(Av1 {},picture.h,picture.grain,1,1)
+        let dxva = dxva_av1_params(Av1 {},picture.h,picture.grain,1,0)
+        assert params.view_of()[730] == 0x90 && dxva.view_of()[567] == 1
     }
 }
 

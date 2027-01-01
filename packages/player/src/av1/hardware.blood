@@ -1,0 +1,147 @@
+namespace player
+
+priv fn a1_surface(d: Av1, h: A1Header, va: bool) -> SurfaceFormat fails { Error } {
+    let s = h.s
+    if !d.colors.deferred || s.profile != 0 || s.mono || s.sx != 1 || s.sy != 1 || s.depth > 10 ||
+        h.output_width > 4096 || h.height > 2304 || (h.output_width|h.height)&1 != 0 { fail .Unsupported }
+    let signal = video_signal(d.colors.container,s.primaries,s.transfer,s.matrix,s.full)
+    let matrix = hardware_matrix(signal,h.output_width.to_i64(),h.height.to_i64()) ?? { fail .Unsupported }
+    SurfaceFormat { codec: tag("av01"), profile: 0, matrix, signal, depth: s.depth.to_u64(),
+        width: h.output_width, height: h.height, left: 0, top: 0, display_w: h.output_width, display_h: h.height,
+        surfaces: if va && s.grain { 18u64 } else { 12u64 } }
+}
+
+priv fn a1_tile_span(axis: [u64;65], i: u64, sb: u64) -> u64 { (axis[i+1]-axis[i]+sb-1)/sb }
+
+// The two bits in the bitstream use a different order than FrameRestorationType.
+priv fn a1_restoration_type(mode: u64) -> u64 { [0u64,3,1,2][mode] }
+
+priv fn a1_tx_mode(h: A1Header) -> u64 { if h.coded_lossless { 0 } else if h.select_tx { 2 } else { 1 } }
+
+priv fn a1_log_step(step: i64) -> u64 { if step == 0 { 0 } else { step.to_u64().trailing_zeros() } }
+
+priv fn a1_strength(h: A1Header, i: u64, plane: u64) -> u8 {
+    let row = h.cdef[i]
+    (row[plane*2]*4+std.num.min(3i64,row[plane*2+1])).to_u8()
+}
+
+priv fn a1_feature_data(mut b: std.bytes.Bytes, seg: A1Segments) {
+    for values in seg.value { for v in values { b.push_u16_le((v&65535).to_u16()) } }
+}
+
+priv fn a1_motion_data(mut b: std.bytes.Bytes, m: A1Matrix) {
+    for v in m.v { b.push_u32_le((v&0xffffffff).to_u32()) }
+}
+
+priv fn a1_grain_coeff(mut b: std.bytes.Bytes, grain: A1Grain, bias: i64) {
+    for i in 0u64..3 {
+        let n = if i == 0 { 24u64 } else { 25u64 }
+        for j in 0u64..n { b.push_byte(((grain.coeff[i][j]+bias)&255).to_u8()) }
+    }
+}
+
+priv fn a1_device_group(mut job: DevicePicture, h: A1Header, next: u64, payload: [u8], va: bool) -> u64 fails { Error } {
+    let (header,ranges) = a1_tile_ranges(h,next,payload)?
+    let base = job.stream.len()
+    let last = next+ranges.len()-1
+    for part in ranges {
+        let size = part.end-part.start
+        let offset = base+(part.start-header)
+        if va {
+            job.slices.push_u32_le(size.to_u32())
+            job.slices.push_u32_le(offset.to_u32())
+            job.slices.push_u32_le(0)
+        } else {
+            job.slices.push_u32_le(offset.to_u32())
+            job.slices.push_u32_le(size.to_u32())
+        }
+        job.slices.push_u16_le((part.index/h.nx).to_u16())
+        job.slices.push_u16_le((part.index%h.nx).to_u16())
+        if va {
+            job.slices.push_u16_le(next.to_u16())
+            job.slices.push_u16_le(last.to_u16())
+            job.slices.push_bytes([0u8;20])
+        } else { job.slices.push_bytes([0u8,0,255,0]) }
+    }
+    job.stream.push_bytes(payload[header..])
+    last+1
+}
+
+priv fn a1_device_tiles(mut job: DevicePicture, h: A1Header, packet: [u8], mut pos: u64,
+    first: [u8], combined: bool, va: bool) fails { Error } {
+    let next = if combined { a1_device_group(mut job,h,0,first,va)? } else { 0u64 }
+    while next < h.nx*h.ny {
+        if pos == packet.len() { fail .Truncated }
+        let (kind,layer,data) = a1_obu(packet,mut pos)?
+        if kind == 7 || kind == 15 { continue }
+        if kind != 4 || layer&24 != 0 { fail .Unsupported }
+        next = a1_device_group(mut job,h,next,data,va)?
+    }
+    if !va { while job.stream.len()%128 != 0 { job.stream.push_byte(0) } }
+}
+
+priv fn a1_device_frame(pic: A1Picture, f: SurfaceFormat) -> Frame {
+    let h = pic.h
+    Frame { width: h.output_width, height: h.height, depth: h.s.depth, surface_slot: pic.display_slot,
+        pixel_aspect: (h.render_w*h.height).to_f64()/(h.render_h*h.output_width).to_f64(),
+        matrix: f.matrix.to_i64(), primaries: f.signal.primaries, transfer: f.signal.transfer }
+}
+
+priv fn a1_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput)
+    -> Vec<DevicePicture> fails { Error } {
+    let .Av1Video { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let va = backend == .Vaapi
+    let pos = 0u64
+    let jobs: Vec<DevicePicture> = []
+    let frame = Frame {}
+    let state = mode
+    while pos < packet.len() {
+        let (kind,layer,data) = a1_obu(packet,mut pos)?
+        if layer&24 != 0 { fail .Unsupported }
+        if kind == 1 { decoder.s = a1_sequence(data)?; continue }
+        if kind == 4 { fail .Malformed }
+        if kind != 3 && kind != 6 { continue }
+        let b = Bits { data }
+        let h = a1_header(mut b,mut decoder,layer>>5,0)?
+        if h.existing < 9 {
+            let .Active { format } = state else { fail .Video }
+            let pic = decoder.pictures[h.existing]
+            if pic.h.kind == 0 { decoder.slots = [h.existing;8] }
+            frame = a1_device_frame(pic,format)
+            continue
+        }
+        if jobs.len() == 16 { fail .Limit }
+        let grain = a1_grain_params(mut b,decoder,h)?
+        let format = a1_surface(decoder,h,va)?
+        if state is .Active { format: previous } && previous != format { fail .Unsupported }
+        state = .Active { format }
+        if h.kind == 0 && h.show { decoder.slots = [9;8] }
+        let used = 1u64<<frame.surface_slot
+        for index in decoder.slots {
+            if index < decoder.pictures.len() {
+                let pic = decoder.pictures[index]
+                used |= (1u64<<pic.decoded_slot)|(1u64<<pic.display_slot)
+            }
+        }
+        let slot = surface_slot(used,p.queued,format.surfaces)?
+        // VA-API keeps grain out of reference pictures by writing a second display surface.
+        let shown = if va && grain.apply { surface_slot(used|(1u64<<slot),p.queued,format.surfaces)? } else { slot }
+        let params = if va { va_av1_params(decoder,h,grain,slot,shown) }
+            else { dxva_av1_params(decoder,h,grain,slot,p.next_v*16+jobs.len()) }
+        let job = DevicePicture { format, slot: slot-1, parameters: move params, scaling: std.bytes.Bytes.new(),
+            slices: std.bytes.Bytes.new(), stream: std.bytes.Bytes.new() }
+        a1_device_tiles(mut job,h,packet,mut pos,data[(b.pos+7)/8..],kind == 6,va)?
+        jobs.push(move job)
+        let refresh = a1_refresh(decoder,h)
+        decoder.slots = refresh.slots
+        let pic = A1Picture { h, grain, decoded_slot: slot, display_slot: shown }
+        if h.show { frame = a1_device_frame(pic,format) }
+        if refresh.slot == decoder.pictures.len() { decoder.pictures.push(move pic) }
+        else { decoder.pictures[refresh.slot] = move pic }
+    }
+    p.v = .Av1Video { decoder: move decoder }
+    p.starting = false
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    accept_video(mut p,move frame,display)?
+    move jobs
+}
