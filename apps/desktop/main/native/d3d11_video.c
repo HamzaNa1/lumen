@@ -86,6 +86,23 @@ static BOOL decoder(Hevc *h, IDXGIAdapter *adapter, const D3D11_VIDEO_DECODER_DE
     return FALSE;
 }
 
+static BOOL supports_rgba(ID3D11VideoProcessorEnumerator *formats, DXGI_FORMAT input) {
+    // An RGBA output view alone doesn't guarantee conversion from P010.
+    ID3D11VideoProcessorEnumerator1 *conversions = NULL;
+    if (SUCCEEDED(ID3D11VideoProcessorEnumerator_QueryInterface(formats,
+            &IID_ID3D11VideoProcessorEnumerator1, (void **)&conversions))) {
+        BOOL supported = FALSE;
+        HRESULT hr = ID3D11VideoProcessorEnumerator1_CheckVideoProcessorFormatConversion(conversions,
+            input, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+            DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, &supported);
+        RELEASE(conversions);
+        if (SUCCEEDED(hr)) return supported;
+    }
+    UINT flags = 0;
+    return SUCCEEDED(ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat(formats,
+        DXGI_FORMAT_R8G8B8A8_UNORM, &flags)) && (flags & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT);
+}
+
 static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, UINT top) {
     // Video drivers need aligned HEVC reference surfaces. Only display the conformance window.
     D3D11_TEXTURE2D_DESC texture = {
@@ -113,9 +130,7 @@ static BOOL surfaces(Hevc *h, const D3D11_VIDEO_DECODER_DESC *desc, UINT left, U
             FAILED(ID3D11VideoDevice_CreateVideoProcessorInputView(h->video, (ID3D11Resource *)h->pictures, h->formats, &in, &h->input[i]))) return FALSE;
     }
 
-    UINT support = 0;
-    h->bgra = FAILED(ID3D11VideoProcessorEnumerator_CheckVideoProcessorFormat(h->formats,
-        DXGI_FORMAT_R8G8B8A8_UNORM, &support)) || !(support & D3D11_VIDEO_PROCESSOR_FORMAT_SUPPORT_OUTPUT);
+    h->bgra = !supports_rgba(h->formats, desc->OutputFormat);
     texture.Width = h->width;
     texture.Height = h->height;
     texture.ArraySize = 1;
