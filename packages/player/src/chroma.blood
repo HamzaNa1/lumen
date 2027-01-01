@@ -97,8 +97,8 @@ priv fn channel_weights16(a: i64, b: i64) -> simd<i16,16> {
     std.simd.i16x16.from_array([x,y,x,y,x,y,x,y,x,y,x,y,x,y,x,y])
 }
 
-priv fn rgb_weights(m: Matrix, depth: i64, sdr: bool) -> RgbWeights {
-    let shift = depth+if sdr { 8i64 } else { 6i64 }
+priv fn rgb_weights(m: Matrix, depth: i64, colors: ColorOutput) -> RgbWeights {
+    let shift = depth+if colors.channel_r.is_empty() { 8i64 } else { 6i64-colors.extra_bits }
     let bias = (1i64<<(shift-1))-(m.bias<<(depth-8))*m.y*16
     RgbWeights {
         y: std.simd.i32x4.splat(m.y.to_i32()*16),
@@ -129,7 +129,7 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
     let g = base+std.simd.i16x8.madd(uv,coeff.g)
     let blue = base+std.simd.i16x8.madd(uv,coeff.b)
     let bits = std.simd.i32x4.splat(coeff.shift)
-    if colors.channel.is_empty() {
+    if colors.channel_r.is_empty() {
         let rr = std.simd.i32x4.clamp(r>>bits,0,255)
         let gg = std.simd.i32x4.clamp(g>>bits,0,255)
         let bb = std.simd.i32x4.clamp(blue>>bits,0,255)
@@ -152,7 +152,7 @@ priv fn pixel_group(bytes: [u8], wide: [i16], at: u64, coeff: RgbWeights, uv: si
                 previous = i
             }
             if !hdr.is_empty() {
-                store_color(mut hdr,dst+i*4,rr[i].to_u32()|(gg[i].to_u32()<<10)|(bb[i].to_u32()<<20))
+                store_color(mut hdr,dst+i*4,hdr_word(colors,rr[i].to_u64(),gg[i].to_u64(),bb[i].to_u64()))
             }
             store_color(mut out,dst+i*4,color)
         }
@@ -191,7 +191,7 @@ priv fn output420(mut colors: ColorOutput, signal: VideoSignal, bytes: [u8], wid
         ]
         return scalar_frame(mut colors,signal,bytes,wide,planes,depth,1.0,false)
     }
-    prepare_colors(mut colors,signal)
+    prepare_colors(mut colors,signal,depth)
     let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
     let frame = rgb_frame(signal,m,w,h,depth)
     rgb_rows(mut frame.pixels,mut frame.hdr_codes,colors,m,signal,bytes,wide,depth,stride,rows,left,top,w,h,0,alternating)
@@ -215,7 +215,7 @@ priv fn rgb_frame(signal: VideoSignal, m: Matrix, w: u64, h: u64, depth: i64) ->
 priv fn rgb_rows(mut pixels: [u8], mut hdr: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal, bytes: [u8],
     wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
     let mid = (1i64<<(depth-1)).to_i16()
-    let coeff = rgb_weights(m,depth,colors.channel.is_empty())
+    let coeff = rgb_weights(m,depth,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let prev = Vec.filled(groups*8,0i16)
@@ -422,8 +422,8 @@ priv fn rgb_runs(mut pixels: [u8], coeff: RgbWeights, s: PlanarSource, depth: i6
 priv fn rgb_rows_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     wide: [i16], depth: i64, stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
     let mid = (1i64<<(depth-1)).to_i16()
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,depth,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,depth,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let bulk8 = w/8
@@ -491,8 +491,8 @@ priv fn rgb_rows_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: 
 @overflow(wrap)
 priv fn rgb_rows_bytes(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     bytes: [u8], stride: u64, rows: u64, left: u64, top: u64, w: u64, h: u64, begin: u64, alternating: bool) {
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,8,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,8,colors)
     let (start,c_stride,gap) = chroma_layout(stride,rows,left,top,alternating)
     let groups = (w+3)/4
     let bulk8 = w/8
@@ -561,8 +561,8 @@ priv fn rgb_rows_bytes(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal:
 priv fn rgb_rows_422_wide(mut pixels: [u8], colors: ColorOutput, m: Matrix, signal: VideoSignal,
     wide: [i16], depth: i64, stride: u64, u_offset: u64, v_offset: u64, c_stride: u64, w: u64, begin: u64) {
     let mid = (1i64<<(depth-1)).to_i16()
-    let sdr = colors.channel.is_empty()
-    let coeff = rgb_weights(m,depth,sdr)
+    let sdr = colors.channel_r.is_empty()
+    let coeff = rgb_weights(m,depth,colors)
     let groups = (w+3)/4
     let bulk8 = w/8
     let line_len = std.num.max(groups*8,bulk8*16)
@@ -612,7 +612,7 @@ priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: 
             ]
             return scalar_frame(mut colors,signal,[],s.samples,planes,depth,1.0,false)
         }
-        prepare_colors(mut colors,signal)
+        prepare_colors(mut colors,signal,depth)
         let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
         let need = w*h*4
         let pixels = if rgb_buf.len() == need { move rgb_buf } else { Vec.filled(need,0u8) }
@@ -628,14 +628,14 @@ priv fn render_source_into(mut colors: ColorOutput, s: PlanarSource, w: u64, h: 
     if (!scaled && (w*h < 524288 || hdr)) || (w|h)&1 != 0 || depth > 12 || w < 4 {
         return output420(mut colors,signal,bytes,s.samples,depth,s.stride,s.rows,s.left,s.top,w,h,s.alternating)
     }
-    prepare_colors(mut colors,signal)
+    prepare_colors(mut colors,signal,depth)
     let m = color_matrix(signal.matrix,signal.range == 2,h > 576 || w > 1024)
     let need = w*h*4
     let pixels = if rgb_buf.len() == need { move rgb_buf } else { Vec.filled(need,0u8) }
     let frame = Frame { width: w, height: h, depth, matrix: m.code, full_range: m.bias == 0,
         primaries: signal.primaries, transfer: signal.transfer, pixels: move pixels }
-    if !keep.is_empty() && colors.channel.is_empty() {
-        let coeff = rgb_weights(m,depth,true)
+    if !keep.is_empty() && colors.channel_r.is_empty() {
+        let coeff = rgb_weights(m,depth,colors)
         std.tasks.par_for_chunks_mut<u8>(mut frame.pixels,64*w,|i, mut pixels| {
             rgb_runs(mut pixels,coeff,s,depth,w,h,i*8,keep)
         })

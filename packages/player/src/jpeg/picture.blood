@@ -150,7 +150,7 @@ priv fn jpeg_frame(mut colors: ColorOutput, move p: JpegImage) -> Frame {
             for i in 0u64..plane.width {
                 let dst = (j*plane.width+i)*4
                 let v = p.pixels[j*plane.stride+i].to_u64()
-                let light = if colors.channel.is_empty() { v*0x010101|0xff000000 } else { gamut_pixel(colors,v*4,v*4,v*4) }
+                let light = if colors.channel_r.is_empty() { v*0x010101|0xff000000 } else { gamut_pixel(colors,v*4,v*4,v*4) }
                 std.bytes.store_u32_le(mut out.items,dst,light.to_u32())
             }
         }

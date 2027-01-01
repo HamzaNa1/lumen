@@ -126,7 +126,7 @@ priv fn finish_colors(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.
     }
     if frame.primaries == 1 && frame.transfer != 5 { return }
     prepare_colors(mut r.colors,VideoSignal { primaries: frame.primaries, transfer: frame.transfer })
-    if r.colors.channel.is_empty() { return }
+    if r.colors.channel_r.is_empty() { return }
     if frame.expanded.is_empty() { map_surface(r.colors,mut frame.pixels) }
     else { map_surface(r.colors,mut frame.expanded) }
 }
