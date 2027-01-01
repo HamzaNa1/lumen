@@ -1,0 +1,76 @@
+namespace player
+
+// Device timestamps count emitted samples. Keep whole-frame edits separate from
+// the fractional correction still owed, so a change of speed needs no device reset.
+@derive(Copy)
+pub struct Tempo {
+    removed: f64 = 0.0
+    owed: f64 = 0.0
+}
+
+pub fn Tempo.media_time(t: Tempo, device: f64, through: f64, speed: f64) -> f64 {
+    let end = through-t.removed-t.owed
+    through+(device-end)*speed
+}
+
+// Match one lag across every speaker to preserve their relative phase.
+priv fn matching_lag(data: [u8], channels: u64, start: u64, width: u64, limit: u64, wanted: f64) -> u64 {
+    let best = 1u64
+    let best_error = 1e30f64
+    let step = std.num.max(1u64,width/48)
+    for lag in std.num.max(1u64,limit/8)..limit+1 {
+        let error = 0.0
+        let i = 0u64
+        while i < width && error <= best_error {
+            let at = (start+i)*channels
+            for c in 0u64..channels {
+                let x = std.bytes.load_i16_le(data,2*(at+c)).to_f64()
+                let y = std.bytes.load_i16_le(data,2*(at+lag*channels+c)).to_f64()
+                error += (x-y)*(x-y)
+            }
+            i += step
+        }
+        if error < best_error || (error == best_error && (lag.to_f64()-wanted).abs() < (best.to_f64()-wanted).abs()) {
+            best = lag
+            best_error = error
+        }
+    }
+    best
+}
+
+// For watch corrections of at most 1%, splice a short matching waveform only
+// when enough time has accumulated. All other PCM goes through byte for byte.
+pub fn Tempo.adjust(mut t: Tempo, mut pcm: Vec<u8>, rate: u64, channels: u64, speed: f64) {
+    if speed == 1.0 { t.owed = 0.0; return }
+    if !(speed >= 0.99 && speed <= 1.01) || channels == 0 || channels > 8 || rate < 100 || rate > 768000 { return }
+    let stride = channels*2
+    let frames = pcm.len()/stride
+    if frames < 3 || frames*stride != pcm.len() { return }
+    let limit = std.num.min(rate/100,frames/3)
+    let faster = speed > 1.0
+    t.owed += frames.to_f64()*(1.0-1.0/speed)/rate.to_f64()
+    let wanted = (if faster { t.owed } else { -t.owed })*rate.to_f64()
+    if wanted < limit.to_f64()*0.5 { return }
+    let width = std.num.min(limit,(frames-limit)/2)
+    let start = (frames-limit-width)/2
+    let lag = matching_lag(pcm,channels,start,width,limit,wanted)
+    let from = if faster { start } else { start+lag }
+    let to = if faster { start+lag } else { start }
+    let result = Vec.filled((frames-to+from)*stride,0u8)
+    result.copy_from_slice(0,pcm,0,from*stride)
+    for i in 0u64..width {
+        let mix = (i+1).to_f64()/(width+1).to_f64()
+        let weight = mix*mix*(3.0-2.0*mix)
+        for c in 0u64..channels {
+            let offset = i*stride+c*2
+            let a = std.bytes.load_i16_le(pcm,from*stride+offset).to_f64()
+            let b = std.bytes.load_i16_le(pcm,to*stride+offset).to_f64()
+            std.bytes.store_u16_le(mut result.items,from*stride+offset,quantize((a+(b-a)*weight)/32768.0))
+        }
+    }
+    result.copy_from_slice((from+width)*stride,pcm,(to+width)*stride,(frames-to-width)*stride)
+    pcm = move result
+    let change = (if faster { lag.to_f64() } else { -lag.to_f64() })/rate.to_f64()
+    t.removed += change
+    t.owed -= change
+}

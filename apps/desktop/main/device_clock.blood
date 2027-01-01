@@ -5,6 +5,7 @@ priv struct DeviceTime {
     epoch: u64 = 0
     stamp: u64 = 0
     position: f64 = 0.0
+    speed: f64 = 1.0
     failed: bool = false
     waiting: bool = false
 }
@@ -29,11 +30,11 @@ priv fn device_stalled(pl: NativePlayer) -> bool {
 
 priv fn sound_position(device: DeviceTime, now: u64) -> Option<f64> {
     if device.stamp == 0 || device.waiting || now < device.stamp || now-device.stamp > 750000000 { return .None }
-    .Some(device.position+(now-device.stamp).to_f64()/1000000000.0)
+    .Some(device.position+device.speed*(now-device.stamp).to_f64()/1000000000.0)
 }
 
 priv fn play_time(pl: NativePlayer, now: u64, elapsed: u64) -> f64 {
-    let step = elapsed.to_f64()/1000000000.0
+    let step = pl.speed*elapsed.to_f64()/1000000000.0
     let next = pl.position+step
     let .Some(audio) = sound_position(pl.device,now) else { return next }
     // Never rewind the viewer's position. Ease small clock differences over successive frames.
