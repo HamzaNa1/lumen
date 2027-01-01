@@ -99,7 +99,14 @@ priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> 
     let signal = video_signal(t.signal,2,2,2,false)
     let depth = 8u64
     let profile = 0u32
-    if codec == tag("vp09") {
+    if codec == tag("jpeg") {
+        let image = JpegImage {}
+        let at = 0u64
+        if jpeg_headers(mut image,packet,mut at,true)? == 0 || image.rgb || image.count != 3 ||
+            image.planes[0].width != t.width || image.planes[0].height != t.height { fail .Unsupported }
+        signal = jpeg_signal(t.signal,image)
+        config.push_bytes(t.config)
+    } else if codec == tag("vp09") {
         let d = Vp9 {}
         let h = n9_header(mut d,packet)?
         if !h.key || h.format.sx != 1 || h.format.sy != 1 || h.format.depth > 10 ||
@@ -161,7 +168,8 @@ priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> Dev
     let format = match mode {
         .Pending => first_packet(p,packet,mut config)?
         .Active { format } => {
-            if p.v is .ProRes { .. } && first_packet(p,packet,mut config)? != format { fail .Unsupported }
+            if (p.v is .ProRes { .. } || p.v is .MotionJpeg { .. }) &&
+                first_packet(p,packet,mut config)? != format { fail .Unsupported }
             format
         }
         .Software => fail .Unsupported

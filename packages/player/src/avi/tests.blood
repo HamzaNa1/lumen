@@ -59,6 +59,9 @@ test "Motion JPEG switches between sequential, progressive, restart and abbrevia
                 continue
             }
             let job = jpeg_device_image(t.signal,src)?
+            let config = std.bytes.Bytes.new()
+            let packet = first_packet(hardware,src,mut config)?
+            assert packet.signal == job.format.signal && packet.matrix == job.format.matrix
             assert job.format.plane_range() == 2 && job.parameters.len() == 1060
             assert job.scaling.len() == 712 && job.slices.len() == 56
             let slice = job.slices.view_of()

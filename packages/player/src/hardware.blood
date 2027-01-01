@@ -81,6 +81,8 @@ pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, 
         if (f.depth != 8 && f.depth != 10) || frame.depth != f.depth.to_i64() { return false }
         bytes = if f.depth == 10 { width*height*3 } else { width*height*3/2 }
         signal = f.signal
+        // Resolve unspecified coefficients at source resolution, before the driver scales to SD.
+        signal.matrix = f.matrix.to_i64()
     }
     if !read(frame.surface_slot-1,mut pixels[..bytes]) { return false }
     if bytes != len {
