@@ -4,15 +4,33 @@ priv fn disable_encoding(mut d:pw.Driver, lab:Lab, token:str) needs { std.sys.Cl
     let _ = disable_transcoding(mut d,lab,token)?
 }
 
+priv fn wait_screen(mut d:pw.Driver, p:pw.Page, count:i64) needs { std.sys.Clock } fails { wire.Error } {
+    let end = pw.deadline(pw.TIMEOUT)
+    loop {
+        let active = d.evaluate(p,pw.global().get("__lumenScreen"))?
+        if active == "$count" { return }
+        pending(end,"$count outstanding screen wake locks (found $active)")?
+    }
+}
+
 priv fn browser_playback(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Random,std.sys.Clock } fails { wire.Error } {
     let token = register(mut d,lab)?
     let movies = library(mut d,lab,token,"movies",["Film.mp4","Other.mp4"])?
     let film = item_id(mut d,lab,token,movies,"Film")?
     let page = open_browser(mut d,lab,lab.config.project)?
     sign_in(mut d,page,ADMIN,false)?
+    probe_browser(mut d,page,"screen")?
     play_title(mut d,page,"movies","Film")?
     playing(mut d,page)?
+    wait_screen(mut d,page,1)?
     pause_video(mut d,page)?
+    // Grant the first request after pause to catch a late lock keeping the screen on.
+    probe_browser(mut d,page,"grant-screen")?
+    wait_screen(mut d,page,0)?
+    resume_video(mut d,page)?
+    wait_screen(mut d,page,1)?
+    pause_video(mut d,page)?
+    wait_screen(mut d,page,0)?
     d.press(page,pw.role("slider","Playback position"),"Home")?
     wait_position(mut d,page,0.0,0.001)?
     d.press(page,pw.role("slider","Playback position"),"ArrowRight")?
@@ -28,6 +46,12 @@ priv fn browser_playback(mut d:pw.Driver, lab:Lab) needs { std.sys.Fs,std.sys.Ra
     while !close_to(number(detail(mut d,lab,token,film)?,"watchState.positionSeconds"),position,1.0) {
         pending(deadline,"saved movie position")?
     }
+    play_title(mut d,page,"movies","Other")?
+    playing(mut d,page)?
+    wait_screen(mut d,page,1)?
+    d.pointer(page,280,280)?
+    d.activate(page,"Back")?
+    wait_screen(mut d,page,0)?
     d.close(page.context)?
 }
 

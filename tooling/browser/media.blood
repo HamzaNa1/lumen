@@ -8,6 +8,8 @@ priv const MUTATION:u32 = 13
 priv const POINTER:u32 = 14
 priv const POSITIONS:u32 = 15
 priv const STALL:u32 = 16
+priv const SCREEN_REQUEST:u32 = 18
+priv const SCREEN_RELEASE:u32 = 19
 
 priv fn active_cues() -> js.Value needs { js.Host } {
     let tracks = js.query("video").get("textTracks")
@@ -24,14 +26,25 @@ priv fn active_cues() -> js.Value needs { js.Host } {
 priv fn install_media(name:str) needs { js.Host } {
     let v = js.query("video")
     match name {
-        "clipboard" | "clipboard-denied" => {
-            js.roots().put("clipboard",name)
-            let clipboard = js.object()
-            clipboard.set("writeText",js.callback(CLIPBOARD,0))
+        "screen" | "clipboard" | "clipboard-denied" => {
+            let service = js.object()
+            if name == "screen" {
+                js.global().set("__lumenScreen",js.int(0))
+                js.roots().set("screenRequest",js.global().get("Promise").call("withResolvers",[]))
+                service.set("request",js.callback(SCREEN_REQUEST,0))
+            } else {
+                js.roots().put("clipboard",name)
+                service.set("writeText",js.callback(CLIPBOARD,0))
+            }
             let descriptor = js.object()
             descriptor.set("configurable",js.boolean(true))
-            descriptor.set("value",clipboard)
-            js.global().get("Object").run("defineProperty",[js.global().get("navigator"),js.text("clipboard"),descriptor])
+            descriptor.set("value",service)
+            let key = if name == "screen" { "wakeLock" } else { "clipboard" }
+            js.global().get("Object").run("defineProperty",[js.global().get("navigator"),js.text(key),descriptor])
+        },
+        "grant-screen" => {
+            js.roots().get("screenRequest").run("resolve",[js.roots().get("lock")])
+            js.roots().set("screenRequest",js.boolean(false))
         },
         "buffer" => {
             js.global().set("__lumenBuffer",js.list([]))
@@ -88,6 +101,21 @@ priv fn install_media(name:str) needs { js.Host } {
 
 priv fn media_event(tag:u32, event:js.Value) -> js.Value needs { js.Host } {
     match tag {
+        SCREEN_REQUEST => {
+            if event.string() != "screen" { report(js.text("Unexpected wake lock type.")) }
+            js.global().set("__lumenScreen",js.int(js.global().get("__lumenScreen").int()+1))
+            let lock = js.object()
+            lock.set("release",js.callback(SCREEN_RELEASE,0))
+            if js.roots().get("screenRequest").yes() {
+                js.roots().set("lock",lock)
+                return js.roots().get("screenRequest").get("promise")
+            }
+            return js.global().get("Promise").call("resolve",[lock])
+        },
+        SCREEN_RELEASE => {
+            js.global().set("__lumenScreen",js.int(js.global().get("__lumenScreen").int()-1))
+            return js.global().get("Promise").call("resolve",[])
+        },
         CLIPBOARD => {
             if js.roots().str("clipboard") == "clipboard-denied" {
                 return js.global().get("Promise").call("reject",[js.text("Clipboard permission denied")])

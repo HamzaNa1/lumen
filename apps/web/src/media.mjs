@@ -164,6 +164,41 @@ export function createWebMediaController(videoHost, deliverEvent) {
   let pendingVol = null
   let pendingVolUntil = 0
 
+  let screenLock = null
+  let requestingScreen = false
+  let screenWanted = false
+
+  async function keepScreenOn(playing) {
+    screenWanted = playing && !document.hidden
+    if (!screenWanted) {
+      const held = screenLock
+      screenLock = null
+      if (held) held.release().catch(() => {})
+      return
+    }
+    if (!navigator.wakeLock || requestingScreen || (screenLock && !screenLock.released)) return
+    requestingScreen = true
+    try {
+      const lock = await navigator.wakeLock.request('screen')
+      // Permission may arrive after pause, navigation or a switch to another tab.
+      if (screenWanted) screenLock = lock
+      else lock.release().catch(() => {})
+    } catch {
+      // The browser can decline a request under battery or permission constraints.
+    } finally {
+      requestingScreen = false
+    }
+  }
+
+  function syncScreen() {
+    const v = videoEl
+    keepScreenOn(!!current && !!v && !v.paused && !v.ended && !v.error)
+  }
+
+  document.addEventListener('visibilitychange', syncScreen)
+  window.addEventListener('pagehide', () => keepScreenOn(false))
+  window.addEventListener('pageshow', syncScreen)
+
   // MSE Adaptive state
   let adaptiveState = null
 
@@ -173,6 +208,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
   }
 
   function teardownVideo() {
+    keepScreenOn(false)
     clearTimers()
     cleanupAdaptive()
     clearSubtitleTracks(videoEl)
@@ -835,6 +871,9 @@ export function createWebMediaController(videoHost, deliverEvent) {
     const v = document.createElement('video')
     v.playsInline = true
     v.preload = 'auto'
+    for (const name of ['play', 'pause', 'ended', 'emptied', 'error']) {
+      v.addEventListener(name, () => { if (v === videoEl) syncScreen() })
+    }
     v.setAttribute('referrerpolicy', 'no-referrer')
     // The browser's floating video toggle can intercept clicks on our settings panel.
     v.disablePictureInPicture = true
@@ -927,6 +966,7 @@ export function createWebMediaController(videoHost, deliverEvent) {
       }
 
       if (method === 'start') {
+        keepScreenOn(false)
         clearTimers()
         cleanupAdaptive()
         const p = JSON.parse(body || '{}')
