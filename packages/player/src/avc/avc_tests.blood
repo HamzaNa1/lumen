@@ -432,7 +432,9 @@ test "AVC hardware decode preserves reference slots through B-frame reorder, cro
                     .Index { .. } => fail Error.Malformed
                     .Read { sample } => {
                         let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                        let .Some(job) = p.supply_hardware(move bytes,mode)? else { fail Error.Video }
+                        let jobs = p.supply_hardware(move bytes,mode)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
                         let fmt = job.format
                         assert fmt.depth == 8 && fmt.display_w == w && fmt.display_h == h
                         assert fmt.width%16 == 0 && fmt.height%16 == 0

@@ -1047,7 +1047,7 @@ priv fn supply_index(mut p: Playback, data: [u8]) fails { Error } {
 }
 
 priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>, mode: HardwareMode = .Software,
-    backend: HardwareInput = .Dxva) -> Option<DevicePicture> needs { std.tasks.Tasks } fails { Error } {
+    backend: HardwareInput = .Dxva) -> Vec<DevicePicture> needs { std.tasks.Tasks } fails { Error } {
     let data = if owned.is_empty() { input } else { owned.view_of() }
     let track = p.waiting
     p.waiting = NO_TRACK
@@ -1057,9 +1057,9 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
             p.output.overlay.font_data = data.to_vec()
         }
         p.fonts = .None
-        return .None
+        return []
     }
-    if track == MORE_INDEX { supply_index(mut p,data)?; return .None }
+    if track == MORE_INDEX { supply_index(mut p,data)?; return [] }
     let t = p.movie.tracks[track]
     if track == p.video {
         let index = p.next_v+p.packets.len()
@@ -1077,19 +1077,19 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
             if decoder.config.sequences.is_empty() || decoder.config.params.is_empty() { fail .Video }
             p.v = .H265 { decoder: move decoder }
             p.next_v = std.mem.replace(mut p.resume_sync,0)
-            return .None
+            return []
         }
         if p.starting && p.next_v > 0 && p.v is .H265 { decoder } {
             match h_random_access(packet,decoder.config)? {
                 .Ready => {}
                 .Earlier => {
                     p.next_v = sync_sample(t,p.next_v-1,video_time(p))
-                    return .None
+                    return []
                 }
                 .Parameters => {
                     // Read just the headers from the first sample, then return to the requested sync point.
                     p.resume_sync = std.mem.replace(mut p.next_v,0)
-                    return .None
+                    return []
                 }
             }
         }
@@ -1126,7 +1126,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         let packet = if payload.is_empty() { data } else { payload.view_of() }
         if first && t.codec == "mlpa" && !mlp_major(packet) && sample.pts+sample.duration <= p.output.start {
             p.next_a += 1
-            return .None
+            return []
         }
         p.pending = decode_audio(mut p.a,sample,packet,!p.movie.more && p.next_a+1 == t.samples.len())?
         // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
@@ -1139,7 +1139,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
                 p.a = .AacAudio { decoder: move aac }
                 p.next_a = from
                 p.pending = Audio { rate: 0, channels: 1 }
-                return .None
+                return []
             }
         }
         // Some muxers shorten the first Opus sample instead of using a negative edit.
@@ -1167,5 +1167,5 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         }
         p.next_s += 1
     }
-    .None
+    []
 }

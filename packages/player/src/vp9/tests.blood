@@ -188,3 +188,79 @@ test "VP9 tile columns preserve row context and combine counts for the next pict
         if std.tasks.Tasks.width() > 1 { assert checked }
     }
 }
+
+test "VP9 devices preserve hidden references and display slots for both profiles across seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-vp9.webm","columns.webm"] {
+            let bytes = std.sys.Fs.read("tests/fixtures/$name")?
+            for input in [HardwareInput.Vaapi,HardwareInput.Dxva] {
+                let movie = index(bytes)?
+                let video = movie.track_index(.Video,1) ?? { fail Error.Video }
+                movie.tracks[video].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+                let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+                if name == "columns.webm" {
+                    // Two hidden frames replace all references, then show_existing_frame displays the last one.
+                    let first = p.movie.tracks[video].samples[0]
+                    let hidden = bytes[first.offset..first.offset+first.size.to_u64()].to_vec()
+                    hidden[0] &= 0xfd
+                    let packet = std.bytes.Bytes.new()
+                    packet.push_bytes(hidden)
+                    packet.push_bytes(hidden)
+                    packet.push_bytes([0x88u8,0xda])
+                    packet.push_u32_le(first.size)
+                    packet.push_u32_le(first.size)
+                    packet.push_u32_le(1)
+                    packet.push_byte(0xda)
+                    let jobs = n9_hardware(mut p,packet.view_of(),.Pending,input)?
+                    assert jobs.len() == 2 && jobs[0].slot != jobs[1].slot
+                    assert p.queued.len() == 1 && p.queued[0].frame.surface_slot == jobs[1].slot+1
+                }
+                for time in [0.0f64,p.duration*0.68] {
+                    p.seek(Selection { audio: 0, seconds: time })?
+                    let mode = p.hardware_mode(input)
+                    assert mode == .Pending
+                    let ready = 0u64
+                    let shown = 0u64
+                    loop {
+                        match p.advance()? {
+                            .End => break
+                            .Index { .. } => fail Error.Malformed
+                            .Read { sample } => {
+                                let data = bytes[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                                for job in p.supply_hardware(move data,mode,input)? {
+                                    let f = job.format
+                                    assert f.codec == tag("vp09") && f.depth == (if name == "columns.webm" { 8u64 } else { 10u64 })
+                                    let params = job.parameters.view_of()
+                                    let slices = job.slices.view_of()
+                                    let va = input == .Vaapi
+                                    if va {
+                                        assert params.len() == 92 && slices.len() == 316
+                                        assert params[58].to_u32() == f.profile && params[59].to_u64() == f.depth
+                                        assert std.bytes.load_u32_le(slices,0).to_u64() == job.stream.len()
+                                    } else {
+                                        assert params.len() == 208 && slices.len() == 10 && params[0].to_u64() == job.slot
+                                        assert job.stream.len()%128 == 0 && std.bytes.load_u32_le(slices,4).to_u64() == job.stream.len()
+                                    }
+                                    for i in 0u64..8 {
+                                        let slot = if va { std.bytes.load_u32_le(params,4+4*i).to_u64() } else { params[16+i].to_u64() }
+                                        if slot == 255 || slot == 0xffffffff { continue }
+                                        assert slot < f.surfaces && slot != job.slot && ready&(1u64<<slot) != 0
+                                    }
+                                    ready |= 1u64<<job.slot
+                                    mode = .Active { format: f }
+                                }
+                            }
+                            .Present { chunk } => {
+                                if chunk.frame.width > 0 {
+                                    assert chunk.frame.hardware() && ready&(1u64<<(chunk.frame.surface_slot-1)) != 0
+                                    shown += 1
+                                }
+                            }
+                        }
+                    }
+                    assert shown > 0
+                }
+            }
+        }
+    }
+}

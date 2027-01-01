@@ -1,0 +1,77 @@
+namespace player
+
+priv fn n9_surface(d: Vp9, h: N9Header) -> SurfaceFormat fails { Error } {
+    let f = h.format
+    if !d.colors.deferred || (h.profile != 0 && h.profile != 2) || f.depth > 10 || f.sx != 1 || f.sy != 1 ||
+        (f.depth == 10) != (h.profile == 2) || (f.width|f.height)&1 != 0 || f.width > 4096 || f.height > 2304 { fail .Unsupported }
+    let signal = n9_signal(d.colors.container,f)
+    let matrix = hardware_matrix(signal,f.width.to_i64(),f.height.to_i64()) ?? { fail .Unsupported }
+    SurfaceFormat { codec: tag("vp09"), profile: h.profile.to_u32(), matrix, depth: f.depth.to_u64(),
+        width: f.width, height: f.height, left: 0, top: 0, display_w: f.width, display_h: f.height, surfaces: 12 }
+}
+
+priv fn n9_device_picture(d: Vp9, h: N9Header, f: SurfaceFormat, slot: u64, packet: [u8], backend: HardwareInput,
+    sequence: u64) -> DevicePicture fails { Error } {
+    let stream = std.bytes.Bytes.with_capacity(packet.len()+127)
+    stream.push_bytes(packet)
+    if backend == .Vaapi {
+        return DevicePicture { format: f, slot: slot-1, parameters: va_vp9_params(d,h,f)?,
+            slices: va_vp9_slice(h,packet.len()), scaling: std.bytes.Bytes.new(), stream: move stream }
+    }
+    let job = DevicePicture { format: f, slot: slot-1, parameters: dxva_vp9_params(d,h,f,slot,sequence),
+        scaling: std.bytes.Bytes.new(), slices: std.bytes.Bytes.new(), stream: move stream }
+    dxva_slice(mut job,0,true)
+    move job
+}
+
+priv fn n9_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput)
+    -> Vec<DevicePicture> fails { Error } {
+    let (ends,count) = n9_units(packet)?
+    let .Vp9Video { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let jobs: Vec<DevicePicture> = []
+    let frame = Frame {}
+    let state = mode
+    let pos = 0u64
+    for i in 0u64..count {
+        let data = packet[pos..ends[i]]
+        pos = ends[i]
+        let h = n9_header(mut decoder,data)?
+        let index = 9u64
+        if h.existing < 8 {
+            index = decoder.slots[h.existing]
+            if index >= decoder.pictures.len() { fail .Video }
+        } else {
+            let f = n9_surface(decoder,h)?
+            if state is .Active { format } && format != f { fail .Unsupported }
+            let used = 1u64<<frame.surface_slot
+            for ref in decoder.slots {
+                if ref < decoder.pictures.len() {
+                    let slot = decoder.pictures[ref].surface_slot
+                    if slot == 0 || slot > f.surfaces { fail .Video }
+                    used |= 1u64<<slot
+                }
+            }
+            let slot = surface_slot(used,p.queued,f.surfaces)?
+            jobs.push(n9_device_picture(decoder,h,f,slot,data,backend,p.next_v*8+i)?)
+            state = .Active { format: f }
+            let (_,next,slots) = n9_refresh(mut decoder,h)
+            index = next
+            decoder.slots = slots
+            let aspect = (h.render_w*f.height).to_f64()/(h.render_h*f.width).to_f64()
+            let pic = N9Picture { format: h.format, aspect, surface_slot: slot }
+            if index == decoder.pictures.len() { decoder.pictures.push(move pic) }
+            else { decoder.pictures[index] = move pic }
+        }
+        if h.visible {
+            let .Active { format } = state else { fail .Video }
+            let pic = decoder.pictures[index]
+            frame = Frame { width: format.width, height: format.height, depth: pic.format.depth, surface_slot: pic.surface_slot,
+                pixel_aspect: pic.aspect, matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+        }
+    }
+    p.v = .Vp9Video { decoder: move decoder }
+    p.starting = false
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    accept_video(mut p,move frame,display)?
+    move jobs
+}

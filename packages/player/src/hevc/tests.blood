@@ -341,7 +341,9 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                     .Index { .. } => fail Error.Malformed
                     .Read { sample } => {
                         let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                        let .Some(job) = p.supply_hardware(move bytes,mode)? else { fail Error.Video }
+                        let jobs = p.supply_hardware(move bytes,mode)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
                         let fmt = job.format
                         assert fmt.depth == 10 && fmt.display_w > 0 && fmt.display_h > 0
                         mode = .Active { format: fmt }
@@ -398,7 +400,7 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                     let .Read { sample } = p.advance()? else { fail Error.Video }
                     assert sample.offset == p.movie.tracks[0].samples[i].offset
                     let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                    assert (p.supply_hardware(move bytes,.Pending)? is .Some(_)) == picture
+                    assert !p.supply_hardware(move bytes,.Pending)?.is_empty() == picture
                 }
             }
         }
@@ -451,7 +453,7 @@ test "DXVA format changes and readback failures resume software at the first uns
                             assert (try p.supply_hardware(move bytes,.Active { format })) is .Err(.Unsupported)
                             break
                         }
-                        if p.supply_hardware(move bytes,mode)? is .Some(job) { mode = .Active { format: job.format } }
+                        for job in p.supply_hardware(move bytes,mode)? { mode = .Active { format: job.format } }
                     }
                     .Present { chunk } => {
                         if !format_change && sent == 4 {

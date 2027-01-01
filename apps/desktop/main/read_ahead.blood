@@ -216,11 +216,13 @@ priv fn decode_packets(
         }
         let supplied = state.with(|mut x| try x.playback.supply_hardware(move packet,device.mode,video_input()))
         match move supplied {
-            .Ok(.None) => {}
-            .Ok(.Some(job)) => {
-                if !submit_picture(mut device,job) {
-                    let reason = if device.handle == 0 { "${video_backend()} unavailable" } else { "${video_backend()} rejected frame" }
-                    software_resume(state,mut device,next,output,request.generation,reason)?
+            .Ok(jobs) => {
+                for job in jobs {
+                    if !submit_picture(mut device,job) {
+                        let reason = if device.handle == 0 { "${video_backend()} unavailable" } else { "${video_backend()} rejected frame" }
+                        software_resume(state,mut device,next,output,request.generation,reason)?
+                        break
+                    }
                 }
             }
             .Err(e) => {

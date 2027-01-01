@@ -212,7 +212,7 @@ test "Packet decoders get configuration and display-order surfaces across in-ban
                         .Read { sample } => {
                             let input = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
                             let index = p.next_v
-                            if p.supply_hardware(move input,mode,.Packet)? is .Some(job) {
+                            for job in p.supply_hardware(move input,mode,.Packet)? {
                                 let fmt = job.format
                                 let bytes = job.parameters.view_of()
                                 if mode == .Pending {

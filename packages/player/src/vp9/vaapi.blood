@@ -1,0 +1,51 @@
+namespace player
+
+priv fn va_vp9_params(d: Vp9, h: N9Header, f: SurfaceFormat) -> std.bytes.Bytes fails { Error } {
+    let b = std.bytes.Bytes.with_capacity(92)
+    b.push_u16_le(f.width.to_u16())
+    b.push_u16_le(f.height.to_u16())
+    for slot in d.slots {
+        if slot >= d.pictures.len() || h.key { b.push_u32_le(0xffffffff) }
+        else { b.push_u32_le((d.pictures[slot].surface_slot-1).to_u32()) }
+    }
+    let flags = 3u64|(yes(!h.key)<<2)|(yes(h.visible)<<3)|(yes(h.resilient)<<4)|(yes(!h.key && h.intra)<<5)|
+        (yes(h.precise)<<6)|(h.interpolation<<7)|(yes(h.parallel)<<10)|(h.reset<<11)|(yes(h.save)<<13)|
+        (h.context<<14)|(yes(h.segments)<<16)|(yes(h.temporal)<<17)|(yes(h.update_map)<<18)|(yes(h.lossless)<<31)
+    for i in 1u64..4 { flags |= (h.ref_slots[i]|(h.sign[i]<<3))<<(15+4*i) }
+    b.push_u32_le(flags.to_u32())
+    if h.header > 255 { fail .Limit }
+    b.push_bytes([h.level.to_u8(),h.sharpness.to_u8(),h.tile_y.to_u8(),h.tile_x.to_u8(),h.header.to_u8(),0])
+    b.push_u16_le(h.length.to_u16())
+    b.push_bytes(h.tree)
+    b.push_byte(f.profile.to_u8())
+    b.push_byte(f.depth.to_u8())
+    b.push_bytes([0u8;32])
+    move b
+}
+
+priv fn va_vp9_slice(h: N9Header, length: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.with_capacity(316)
+    b.push_u32_le(length.to_u32())
+    b.push_bytes([0u8;8])
+    for i in 0u64..8 {
+        let c = N9Cell { segment: i.to_u8() }
+        let mask = if h.segments { h.features.mask[i] } else { 0u8 }
+        let flags = yes(mask&4 != 0)|((h.features.value[i][2]&3).to_u64()<<1)|yes(mask&8 != 0)<<3
+        b.push_u16_le(flags.to_u16())
+        for ref in 0u64..4 {
+            c.refs[0] = ref.to_u8()
+            for mode in [12u8,10] {
+                c.modes[3] = mode
+                b.push_byte(if h.level == 0 { 0u8 } else { n9_level(h,c).to_u8() })
+            }
+        }
+        for plane in 0u64..2 {
+            let q = n9_quant(h,c,plane)
+            b.push_u16_le(q.ac.to_u16())
+            b.push_u16_le(q.dc.to_u16())
+        }
+        b.push_bytes([0u8;18])
+    }
+    b.push_bytes([0u8;16])
+    move b
+}

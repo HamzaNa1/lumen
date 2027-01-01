@@ -37,6 +37,7 @@ pub struct DevicePicture {
 
 pub fn Playback.hardware_mode(p: Playback, input: HardwareInput = .Dxva) -> HardwareMode {
     if input == .Packet { return if packet_codec(p) != 0 { .Pending } else { .Software } }
+    if p.v is .Vp9Video { decoder } && decoder.colors.deferred { return .Pending }
     if p.v is .H264 { decoder } && avc_dxva_format(decoder) is .Some(_) { return .Pending }
     // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
     if p.v is .H265 { decoder } && decoder.colors.deferred &&
@@ -89,15 +90,19 @@ priv fn hardware_matrix(signal: VideoSignal, w: i64, h: i64) -> Option<u32> {
     if code == 1 || code == 6 { .Some(code.to_u32()) } else { .None }
 }
 
-priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Option<DevicePicture> fails { Error } {
+priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Vec<DevicePicture> fails { Error } {
     if packet.len() > 16*1024*1024 { fail .Limit }
-    if backend == .Packet && !(p.v is .H265 { .. }) { return .Some(packet_picture(mut p,packet,mode)?) }
-    if p.v is .H264 { .. } { return .Some(avc_dxva(mut p,packet,mode,backend)?) }
-    hevc_dxva(mut p,packet,mode,backend)?
+    if backend == .Packet && !(p.v is .H265 { .. }) { return [packet_picture(mut p,packet,mode)?] }
+    if p.v is .Vp9Video { .. } { return n9_hardware(mut p,packet,mode,backend)? }
+    if p.v is .H264 { .. } { return [avc_dxva(mut p,packet,mode,backend)?] }
+    match hevc_dxva(mut p,packet,mode,backend)? {
+        .Some(job) => [move job]
+        .None => []
+    }
 }
 
 pub fn Playback.supply_hardware(mut p: Playback, move packet: Vec<u8>, mode: HardwareMode, backend: HardwareInput = .Dxva)
-    -> Option<DevicePicture> needs { std.tasks.Tasks } fails { Error } {
+    -> Vec<DevicePicture> needs { std.tasks.Tasks } fails { Error } {
     supply_input(mut p,[],move packet,.None,mode,backend)?
 }
 
@@ -105,6 +110,10 @@ priv fn dxva_nal(mut job: DevicePicture, nal: [u8], last: bool) {
     let start = job.stream.len()
     job.stream.push_bytes([0u8,0,1])
     job.stream.push_bytes(nal)
+    dxva_slice(mut job,start,last)
+}
+
+priv fn dxva_slice(mut job: DevicePicture, start: u64, last: bool) {
     if last { while job.stream.len()%128 != 0 { job.stream.push_byte(0) } }
     job.slices.push_u32_le(start.to_u32())
     job.slices.push_u32_le((job.stream.len()-start).to_u32())
@@ -136,7 +145,7 @@ test "VA-API submits only delimited VCL slices and their unprefixed offsets" {
                     .Index { .. } => fail Error.Malformed
                     .Read { sample } => {
                         let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                        if p.supply_hardware(move bytes,mode,.Vaapi)? is .Some(job) {
+                        for job in p.supply_hardware(move bytes,mode,.Vaapi)? {
                             let hevc = job.format.codec == tag("hvc1")
                             let size = if hevc { 264u64 } else { 3128u64 }
                             assert job.parameters.len() >= (if hevc { 604u64 } else { 672u64 })

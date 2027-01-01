@@ -28,6 +28,10 @@ priv struct N9Header {
     resilient: bool = false
     visible: bool = false
     existing: u64 = 8
+    profile: u64 = 0
+    ref_slots: [u64;4] = [0;4]
+    reset: u64 = 0
+    update_delta: bool = false
     references: [u64;4] = [0;4]
     sign: [u64;4] = [0;4]
     refresh: u64 = 0
@@ -108,7 +112,7 @@ priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
     if bits(mut b,2)? != 2 { fail .Malformed }
     let profile = bit(mut b)? + bit(mut b)?*2
     if profile == 3 && flag(mut b)? { fail .Malformed }
-    let h = N9Header {}
+    let h = N9Header { profile: profile.to_u64() }
     if flag(mut b)? {
         h.existing = bits(mut b,3)?.to_u64()
         h.visible = true
@@ -119,6 +123,7 @@ priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
     h.resilient = flag(mut b)?
     h.intra = h.key || (!h.visible && flag(mut b)?)
     let reset = if h.key || h.resilient { 3i64 } else { bits(mut b,2)? }
+    if !h.key && !h.resilient { h.reset = reset.to_u64() }
     if h.intra {
         if bits(mut b,24)? != 0x498342 { fail .Malformed }
         if h.key || profile > 0 { n9_color(mut b,mut h.format,profile)? }
@@ -129,6 +134,7 @@ priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
             let slot = bits(mut b,3)?.to_u64()
             let idx = d.slots[slot]
             if idx >= d.pictures.len() { fail .Video }
+            h.ref_slots[i] = slot
             h.references[i] = idx
             h.sign[i] = bit(mut b)?.to_u64()
         }
@@ -185,7 +191,8 @@ priv fn n9_header(mut d: Vp9, data: [u8]) -> N9Header fails { Error } {
     h.level = bits(mut b,6)?
     h.sharpness = bits(mut b,3)?
     h.use_delta = flag(mut b)?
-    if h.use_delta && flag(mut b)? {
+    h.update_delta = h.use_delta && flag(mut b)?
+    if h.update_delta {
         for j in 0u64..6 {
             if flag(mut b)? {
                 let v = bits(mut b,6)?

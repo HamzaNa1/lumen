@@ -28,6 +28,7 @@ priv fn n9_cell(grid: N9Grid, i: u64) -> N9Cell {
 
 priv struct N9Picture {
     format: N9Format
+    surface_slot: u64 = 0
     planes: [VideoPlane;3] = [VideoPlane {};3]
     aspect: f64 = 1.0
     pixels: Vec<i16> = []
@@ -422,6 +423,24 @@ priv fn n9_finish(d: Vp9, mut t: N9Tile, mut parts: [N9Tile]) needs { std.tasks.
     record_regions(mut t.image.flat,t.image.pixels,t.image.planes,luma)
 }
 
+priv fn n9_refresh(mut d: Vp9, h: N9Header) -> ([bool;10],u64,[u64;8]) {
+    d.key = h.key
+    d.visible = h.visible
+    d.format = h.format
+    d.delta = h.delta
+    d.features = h.features
+    // Several logical slots can point to the same picture. Recycle a physical picture only after its last slot changes.
+    let used = [false;10]
+    for i in 0u64..8 {
+        if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
+    }
+    let index = 0u64
+    while used[index] { index += 1 }
+    let slots = d.slots
+    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { slots[i] = index } }
+    (used,index,slots)
+}
+
 priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {
     let parts = std.mem.replace(mut d.pool_tiles,[])
     if !d.ready {
@@ -441,21 +460,8 @@ priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [Vid
     let h = t.h
     if t.defer_inter { t.image = n9_picture(h,mut d.pool_yuv)? }
     n9_save(mut d,h,t.p)
-    d.key = h.key
-    d.visible = h.visible
-    d.format = h.format
-    d.delta = h.delta
-    d.features = h.features
+    let (used,index,slots) = n9_refresh(mut d,h)
     let previous = std.mem.replace(mut d.previous,std.mem.replace(mut t.grid,N9Grid {}))
-    // Several logical slots can point to the same picture. Recycle a physical picture only after its last slot changes.
-    let used = [false;10]
-    for i in 0u64..8 {
-        if (h.refresh>>i)&1 == 0 { used[d.slots[i]] = true }
-    }
-    let index = 0u64
-    while used[index] { index += 1 }
-    let slots = d.slots
-    for i in 0u64..8 { if (h.refresh>>i)&1 != 0 { slots[i] = index } }
     if t.defer_inter && !ahead.is_empty() {
         let task = N9Batch { pool: std.mem.replace(mut d.spare,[]), partial: std.mem.replace(mut d.partial,[]) }
         let done = n9_ahead(d,mut t,mut parts[1..],ahead,slots,index,move task)
@@ -485,28 +491,41 @@ priv fn n9_unit(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [Vid
     if h.visible { index } else { 9u64 }
 }
 
-priv fn n9_packet(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {
+// Superframes contain up to eight independently coded pictures before the shared size index.
+priv fn n9_units(data: [u8]) -> ([u64;8],u64) fails { Error } {
     if data.is_empty() || data.len() > MAX_PACKET { fail .Malformed }
     let tag = data[data.len()-1].to_u64()
     let width = ((tag>>3)&3)+1
     let frames = (tag&7)+1
     let size = 2+width*frames
     if tag>>5 != 6 || size > data.len() || data[data.len()-size].to_u64() != tag {
-        return n9_unit(mut d,mut queue,data,ahead)?
+        return ([data.len();8],1u64)
     }
     let end = data.len()-size
     let pos = 0u64
     let at = end+1
-    let last = 9u64
-    for _ in 0u64..frames {
+    let ends = [0u64;8]
+    for i in 0u64..frames {
         let n = 0u64
         for j in 0u64..width { n |= data[at+j].to_u64()<<(8*j) }
         at += width
         if n == 0 || pos+n > end { fail .Truncated }
-        let index = n9_unit(mut d,mut queue,data[pos..pos+n])?
-        if index != 9 { last = index }
         pos += n
+        ends[i] = pos
     }
     if pos != end { fail .Malformed }
+    (ends,frames)
+}
+
+priv fn n9_packet(mut d: Vp9, mut queue: Vec<QueuedFrame>, data: [u8], ahead: [VideoPacket] = []) -> u64 needs { std.tasks.Tasks } fails { Error } {
+    let (ends,count) = n9_units(data)?
+    if count == 1 && ends[0] == data.len() { return n9_unit(mut d,mut queue,data,ahead)? }
+    let pos = 0u64
+    let last = 9u64
+    for i in 0u64..count {
+        let index = n9_unit(mut d,mut queue,data[pos..ends[i]])?
+        if index != 9 { last = index }
+        pos = ends[i]
+    }
     last
 }
