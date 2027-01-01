@@ -53,6 +53,7 @@ priv fn receive_chunks(mut pl: NativePlayer, frames: std.sync.Channel<Decoded>) 
                 pl.audio_codec = audio
                 pl.warning = warning
             }
+            .SoftwareVideo { reason } => pl.stats.video_fallback = move reason
             .Rendition { name, bitrate } => {
                 pl.active_quality = name
                 pl.stats.bitrate = bitrate

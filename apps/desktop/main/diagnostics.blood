@@ -9,6 +9,7 @@ priv struct PlaybackStats {
     skew: Option<f64> = .None
     bitrate: i64 = 0
     network: i64 = 0
+    video_fallback: str = ""
 }
 
 priv fn record_picture(mut stats: PlaybackStats) {
@@ -70,6 +71,7 @@ pub fn NativePlayer.diagnostics_json(pl: NativePlayer, viewport: ui.Size) -> str
     let video = if f.dxva() { "D3D11 ${pl.video_codec}" } else { "Blood ${pl.video_codec}".trim() }
     let decoder = if f.dxva() && !pl.audio_codec.is_empty() { "$video, Blood ${pl.audio_codec}" }
         else { "$video ${pl.audio_codec}".trim() }
+    if !f.dxva() && !pl.stats.video_fallback.is_empty() { decoder = "$decoder (${pl.stats.video_fallback})" }
     let quality = if pl.converted { pl.active_quality } else { pl.quality }
     let speed = if local { "" } else { client.bitrate_label(pl.stats.network) }
     """

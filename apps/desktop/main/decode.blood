@@ -12,6 +12,7 @@ priv struct DecodeRequest {
 
 priv enum DecodeEvent {
     Loaded { duration: f64, video: str, audio: str, warning: str, fps: f64 }
+    SoftwareVideo { reason: str }
     Rendition { name: str, bitrate: i64 }
     Decoded { chunk: player.Chunk, network: i64 }
     End

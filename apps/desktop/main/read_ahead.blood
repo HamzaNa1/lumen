@@ -129,11 +129,14 @@ priv fn read_worker(
 
 // GPU references cannot back a software picture. Decode again from the sync sample
 // for the first chunk we haven't sent, keeping the index and cached network ranges.
-priv fn software_resume(state: std.sync.Mutex<Direct>, mut device: VideoDevice, next: player.Selection)
-    needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
+priv fn software_resume(
+    state: std.sync.Mutex<Direct>, mut device: VideoDevice, next: player.Selection,
+    output: std.sync.Channel<Decoded>, generation: u64, reason: str
+) needs { D3D11, std.tasks.Tasks } fails { wire.Error } {
     release_video(mut device)
     let result = state.with(|mut x| try x.playback.seek(next))
     if result is .Err(e) { fail playback_error(e) }
+    let _ = output.send(Decoded { generation, event: .SoftwareVideo { reason: reason.clone() } })
 }
 
 priv fn decode_packets(
@@ -158,7 +161,7 @@ priv fn decode_packets(
             .Ok(s) => move s
             .Err(e) => {
                 if device.mode == .Software || e != .Video { fail playback_error(e) }
-                software_resume(state,mut device,next)?
+                software_resume(state,mut device,next,output,request.generation,"D3D11 picture missing")?
                 continue
             }
         }
@@ -170,7 +173,7 @@ priv fn decode_packets(
                     let target = sizes.with(|mut size| size)
                     if request.generation < target.generation { return }
                     if !read_picture(mut device,mut chunk.frame,take_rgb(free_rgb),target) {
-                        software_resume(state,mut device,next)?
+                        software_resume(state,mut device,next,output,request.generation,"D3D11 transfer failed")?
                         continue
                     }
                 }
@@ -200,10 +203,15 @@ priv fn decode_packets(
         let supplied = state.with(|mut x| try x.playback.supply_dxva(move packet,device.mode))
         match move supplied {
             .Ok(.None) => {}
-            .Ok(.Some(job)) => { if !submit_picture(mut device,job) { software_resume(state,mut device,next)? } }
+            .Ok(.Some(job)) => {
+                if !submit_picture(mut device,job) {
+                    let reason = if device.handle == 0 { "D3D11 unavailable" } else { "D3D11 rejected frame" }
+                    software_resume(state,mut device,next,output,request.generation,reason)?
+                }
+            }
             .Err(e) => {
                 if device.mode == .Software { fail playback_error(e) }
-                software_resume(state,mut device,next)?
+                software_resume(state,mut device,next,output,request.generation,"D3D11 unsupported stream")?
             }
         }
     }
