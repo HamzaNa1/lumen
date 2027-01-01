@@ -9,6 +9,7 @@
 #include <va/va.h>
 #include <va/drm/va_drm.h>
 #include <va/va_vpp.h>
+#include "video_readback.h"
 
 enum { AVC = 0x61766331, HEVC = 0x68766331, AV1 = 0x61763031, VP8 = 0x76703038, VP9 = 0x76703039,
        MPEG2 = 0x6d703276, JPEG = 0x6a706567, MAX_SURFACES = 18 };
@@ -384,10 +385,8 @@ static int copy_image(Decoder *d, const VAImage *image, VARectangle region, uint
         if (d->vaMapBuffer(d->dpy, image->buf, &base)) return 0;
         if (base) for (int i = 0; i < 2; ++i) {
             const uint8_t *src = (const uint8_t *)base + start[i];
-            for (size_t y = 0; y < (height >> i); ++y) {
-                memcpy(out, src + y * image->pitches[i], row);
-                out += row;
-            }
+            copy_video_rows(out, src, row, image->pitches[i], height >> i, COPY_BYTES);
+            out += row * (height >> i);
         }
         return !d->vaUnmapBuffer(d->dpy, image->buf) && base;
     }
@@ -398,26 +397,8 @@ static int copy_image(Decoder *d, const VAImage *image, VARectangle region, uint
     if (fmt != VA_FOURCC_RGBA && fmt != VA_FOURCC_BGRA && fmt != VA_FOURCC_RGBX && fmt != VA_FOURCC_BGRX) return 0;
     void *base = NULL;
     if (d->vaMapBuffer(d->dpy, image->buf, &base)) return 0;
-    if (base) {
-        for (size_t y = 0; y < height; y++) {
-            const uint8_t *restrict row = (const uint8_t *)base + start + y * pitch;
-            uint8_t *restrict dst = out + y * width * 4;
-            if (fmt == VA_FOURCC_RGBA) memcpy(dst, row, width * 4);
-            else if (fmt == VA_FOURCC_RGBX) {
-                for (size_t i = 0; i < width * 4; i += 4) {
-                    memcpy(dst + i, row + i, 3);
-                    dst[i+3] = 255;
-                }
-            } else {
-                for (size_t i = 0; i < width * 4; i += 4) {
-                    dst[i] = row[i+2];
-                    dst[i+1] = row[i+1];
-                    dst[i+2] = row[i];
-                    dst[i+3] = 255;
-                }
-            }
-        }
-    }
+    VideoCopy mode = fmt == VA_FOURCC_RGBA ? COPY_BYTES : fmt == VA_FOURCC_RGBX ? OPAQUE_RGB : OPAQUE_BGR;
+    if (base) copy_video_rows(out, (const uint8_t *)base + start, width * 4, pitch, height, mode);
     return !d->vaUnmapBuffer(d->dpy, image->buf) && base;
 }
 

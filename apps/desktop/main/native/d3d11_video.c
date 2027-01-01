@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include "video_readback.h"
 
 // The player serializes these packed SDK records without exposing COM pointers.
 _Static_assert(sizeof(DXVA_PicParams_H264) == 1040 && offsetof(DXVA_PicParams_H264, RefFrameList) == 16, "AVC picture layout");
@@ -282,17 +283,6 @@ int lumen_video_submit(uintptr_t handle, UINT slot, const uint8_t *params, size_
     return SUCCEEDED(ID3D11VideoContext_DecoderEndFrame(h->commands, h->decoder)) && ok;
 }
 
-// Some video processors expose only BGRA. Swap the outer colors in packed pixels
-// so the compiler can vectorize the copy even with an unaligned destination.
-static void copy_bgra(uint8_t *restrict dst, const uint8_t *restrict src, size_t row) {
-    for (size_t i = 0; i < row; i += 4) {
-        uint32_t pixel;
-        memcpy(&pixel, src + i, sizeof(pixel));
-        pixel = 0xff000000u | (pixel & 0x0000ff00u) | ((pixel & 255u) << 16) | ((pixel >> 16) & 255u);
-        memcpy(dst + i, &pixel, sizeof(pixel));
-    }
-}
-
 // Keep the full-size decoder and processor views across resizes. Only the displayed
 // rectangle is copied into CPU-visible memory.
 static BOOL transfer_size(Decoder *h, UINT width, UINT height, DXGI_FORMAT format) {
@@ -343,15 +333,7 @@ int lumen_video_read(uintptr_t handle, UINT slot, UINT width, UINT height, UINT 
     D3D11_MAPPED_SUBRESOURCE mapped;
     if (FAILED(ID3D11DeviceContext_Map(h->context, (ID3D11Resource *)h->staging, 0, D3D11_MAP_READ, 0, &mapped))) return 0;
     BOOL ok = mapped.pData && mapped.RowPitch >= row;
-    if (ok && !bgra && mapped.RowPitch == row) memcpy(out, mapped.pData, length);
-    else if (ok) {
-        for (UINT y = 0; y < rows; ++y) {
-            const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
-            if (bgra) copy_bgra(out, src, row);
-            else memcpy(out, src, row);
-            out += row;
-        }
-    }
+    if (ok) copy_video_rows(out, mapped.pData, row, mapped.RowPitch, rows, bgra ? OPAQUE_BGR : COPY_BYTES);
     ID3D11DeviceContext_Unmap(h->context, (ID3D11Resource *)h->staging, 0);
     return ok;
 }

@@ -102,7 +102,9 @@ priv fn windows_desktop_stage() needs { Hash,std.sys.Env,std.sys.Fs,std.sys.Proc
     let ui_desk = blood_pkg_dir("ui.desktop")?
     host.copy_file("$ui_desk/desktop_abi.h","$stage/src/ui_desktop/desktop_abi.h")?
     host.copy_file("$ui_desk/win/desktop_win.c","$stage/src/ui_desktop/win/desktop_win.c")?
-    host.copy_file("apps/desktop/main/native/d3d11_video.c","$stage/src/d3d11_video.c")?
+    for name in ["d3d11_video.c","video_readback.h"] {
+        host.copy_file("apps/desktop/main/native/$name","$stage/src/$name")?
+    }
 }
 
 priv fn windows_artifacts() needs { std.sys.Env,std.sys.Fs,std.sys.Process,std.sys.Random,Hash,std.sys.Stdio } fails { wire.Error } {
