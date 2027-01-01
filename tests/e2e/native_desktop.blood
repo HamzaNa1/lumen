@@ -538,6 +538,7 @@ priv fn native_playback(mut d: pw.Driver, lab: Lab) needs { std.sys.Random, std.
     set_rules(edge,[])?
     let _ = app.call("{\"cmd\":\"seek\",\"seconds\":$at}")?
     let _ = native_video(mut app,"original")?
+    buffered_video(mut app,60.0,true)?
     for quality in ["360p", "720p"] {
         app.action("player-quality", quality)?
         let converted = native_video(mut app, quality)?

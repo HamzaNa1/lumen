@@ -5,6 +5,7 @@ priv const BUFFER_SECONDS: f64 = 60.0
 // Each page holds one or more aligned MiB. Charge partial blocks in full.
 priv struct PageUse {
     keep: [bool;512] = [false;512]
+    blocks: u64 = 0
     last: u64 = 0
 }
 
@@ -43,9 +44,13 @@ priv fn missing_page(input: MediaInput, offset: u64, size: u64, mut used: PageUs
         if used.last >= input.pages.len() || !page_covers(input.pages[used.last],at) {
             used.last = input.pages.find_index(|page| page_covers(page,at)) ?? { return .Some(at) }
         }
-        used.keep[used.last] = true
         let page = input.pages[used.last]
-        at = page.offset+page_blocks(page)*BLOCK
+        let blocks = page_blocks(page)
+        if !used.keep[used.last] {
+            used.keep[used.last] = true
+            used.blocks += blocks
+        }
+        at = page.offset+blocks*BLOCK
     }
     .None
 }
@@ -77,18 +82,33 @@ priv fn ahead_blocks(input: MediaInput, start: u64, duration: f64) -> u64 {
     blocks
 }
 
-priv fn reserve_page(mut input: MediaInput, used: PageUse, wanted: u64) -> u64 {
+// A backwards seek fills a hole before the buffered range. Evicting its first
+// page would turn the next packet into another miss, all the way to the end.
+priv fn reserve_page(mut input: MediaInput, used: PageUse, start: u64, wanted: u64) -> u64 {
     let blocks = 0u64
     for page in input.pages { blocks += page_blocks(page) }
-    let removed = 0u64
-    for i in 0u64..input.pages.len() {
-        if blocks+wanted <= INPUT_BLOCKS { break }
-        if used.keep[i] { continue }
-        let old = input.pages.remove(i-removed) ?? { return 0 }
+    if blocks+wanted <= input.cache_blocks { return wanted }
+    let keep = used.keep
+    while blocks+wanted > input.cache_blocks {
+        let n = input.pages.len()
+        let victim = n
+        let furthest = 0u64
+        for i in 0u64..n {
+            if keep[i] { continue }
+            let at = input.pages[i].offset
+            let distance = if at > start { at-start } else { start-at }
+            if victim == n || distance > furthest {
+                victim = i
+                furthest = distance
+            }
+        }
+        if victim == n { break }
+        input.pages.swap(victim,n-1)
+        keep[victim] = keep[n-1]
+        let old = input.pages.pop() ?? { return 0 }
         blocks -= page_blocks(old)
-        removed += 1
     }
-    std.num.min(wanted,used.keep.len()-blocks)
+    std.num.min(wanted,keep.len()-blocks)
 }
 
 priv fn next_page(mut state: Direct) -> Option<(u64,u64)> {
@@ -99,10 +119,13 @@ priv fn next_page(mut state: Direct) -> Option<(u64,u64)> {
         return .None
     } }
     report_buffer(state.input.transfer,ahead.end)
+    // Keep room for the largest buffered window plus the original index cache.
+    let window = std.num.min(used.keep.len(),used.blocks+INPUT_BLOCKS)
+    state.input.cache_blocks = std.num.max(state.input.cache_blocks,window)
     let start = missing_page(state.input,ahead.offset,ahead.size,mut used) ?? { return .None }
     if start >= state.input.size { return .None }
     let wanted = ahead_blocks(state.input,start,state.playback.duration)
-    let blocks = reserve_page(mut state.input,used,wanted)
+    let blocks = reserve_page(mut state.input,used,start,wanted)
     if blocks == 0 { return .None }
     .Some((start,blocks))
 }
@@ -211,6 +234,8 @@ priv fn decode_packets(
                 let .Direct { requests, replies } = packets else { fail wire.bad("Truncated adaptive piece.") }
                 if requests.send(.Demand { offset, size }) is .Err(_) { return }
                 let result = replies.recv() ?? { return }
+                // Demand can interrupt read-ahead. A paused queue may fill before the next half-second tick.
+                refill = 0.0
                 match move result { .Ok(b) => move b, .Err(e) => fail e }
             }
         }
@@ -238,16 +263,17 @@ test "read ahead retains every page of a split packet and stops at the byte limi
     let limit = used.keep.len()
     let input = MediaInput { transfer: 0, url: "", pin: "", size: (limit+1)*BLOCK }
     for i in 0u64..limit {
-        assert reserve_page(mut input,used,1) == 1
+        assert reserve_page(mut input,used,i*BLOCK,1) == 1
         input.pages.push(Page { offset: i*BLOCK, bytes: [0] })
         assert missing_page(input,i*BLOCK,1,mut used) is .None
     }
-    assert reserve_page(mut input,used,1) == 0
+    assert reserve_page(mut input,used,limit*BLOCK,1) == 0
     assert missing_page(input,limit*BLOCK-1,2,mut used) == .Some(limit*BLOCK)
     assert missing_page(input,std.u64.MAX,1,mut used) == .Some(input.size)
     used = PageUse {}
+    input.pages.swap(1,limit-1)
     assert missing_page(input,BLOCK-1,2,mut used) is .None
-    assert reserve_page(mut input,used,4) == 4
+    assert reserve_page(mut input,used,limit*BLOCK,4) == 4
     assert input.pages.len() == INPUT_BLOCKS-4 && resident(input,BLOCK-1,2) && !resident(input,2*BLOCK,1)
 }
 
@@ -255,9 +281,21 @@ test "a seek inside a multi-block range reuses every resident byte" {
     let input = MediaInput { transfer: 0, url: "", pin: "", size: 3*BLOCK+3 }
     input.pages.push(Page { offset: BLOCK, bytes: Vec.filled(2*BLOCK,7u8) })
     input.pages.push(Page { offset: 3*BLOCK, bytes: [8,9,10] })
+    let marks = PageUse {}
+    assert missing_page(input,2*BLOCK,BLOCK+3,mut marks) is .None
+    assert missing_page(input,BLOCK+1,2*BLOCK,mut marks) is .None && marks.blocks == 3
     assert resident(input,2*BLOCK,BLOCK+3)
     assert copy_resident(input,3*BLOCK-1,4) == .Some([7u8,8,9,10])
     assert !resident(input,BLOCK-1,2)
+
+    let back = MediaInput { transfer: 0, url: "media", pin: "", size: (INPUT_BLOCKS+2)*BLOCK }
+    for i in 2u64..INPUT_BLOCKS+2 {
+        back.pages.push(Page { offset: i*BLOCK, bytes: [1] })
+    }
+    let used = PageUse {}
+    assert missing_page(back,BLOCK,1,mut used) == .Some(BLOCK)
+    assert reserve_page(mut back,used,BLOCK,1) == 1
+    assert resident(back,2*BLOCK,1) && !resident(back,(INPUT_BLOCKS+1)*BLOCK,1)
 }
 
 test "read ahead groups ranges on a fast network without fetching past cached data" {
