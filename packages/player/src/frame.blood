@@ -18,6 +18,7 @@ pub struct Frame {
     priv has_alpha: bool = false
     priv texture_width: u64 = 0
     priv texture_height: u64 = 0
+    priv dxva_slot: u64 = 0
 }
 
 pub fn Frame.empty() -> Frame { Frame {} }

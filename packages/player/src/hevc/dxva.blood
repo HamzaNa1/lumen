@@ -1,0 +1,215 @@
+namespace player
+
+// No native handles cross the player boundary. Slots are owned by one decode session.
+@derive(Copy, Eq)
+pub struct DxvaFormat {
+    width: u64
+    height: u64
+    left: u64
+    top: u64
+    display_w: u64
+    display_h: u64
+    depth: u64
+    surfaces: u64
+}
+
+pub struct DxvaPicture {
+    parameters: std.bytes.Bytes
+    scaling: std.bytes.Bytes
+    slices: std.bytes.Bytes
+    stream: std.bytes.Bytes
+}
+
+priv fn dxva_format(decoder: Hevc) -> Option<DxvaFormat> {
+    let s = decoder.config.s
+    if !decoder.colors.deferred || s.id < 0 || (s.profile != 1 && s.profile != 2) ||
+        s.format != 1 || s.interlaced || s.depth != s.chroma_depth || (s.depth != 8 && s.depth != 10) ||
+        s.width > 4096 || s.height > 2304 || (s.display_w|s.display_h)&1 != 0 { return .None }
+    let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)
+    // The video processor is configured for progressive studio-range BT.709.
+    if signal.range == 2 || signal.primaries != 1 || (signal.transfer != 1 && signal.transfer != 2) ||
+        color_matrix(signal.matrix,false,s.display_h > 576 || s.display_w > 1024).code != 1 { return .None }
+    .Some(DxvaFormat {
+        width: s.width.to_u64(), height: s.height.to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
+        display_w: s.display_w.to_u64(), display_h: s.display_h.to_u64(), depth: s.depth.to_u64(),
+        surfaces: std.num.max(8u64,s.buffers.to_u64()+2)
+    })
+}
+
+pub fn Playback.dxva_format(p: Playback) -> Option<DxvaFormat> {
+    if p.v is .H265 { decoder } { return dxva_format(decoder) }
+    .None
+}
+
+pub fn Frame.dxva(frame: Frame) -> bool { frame.dxva_slot != 0 }
+
+pub fn Frame.read_dxva(mut frame: Frame, move buffer: RgbBuffer, read: (u64,mut [u8]) -> bool) -> bool {
+    if !frame.dxva() || !frame.pixels.is_empty() { return false }
+    let len = frame.width*frame.height*4
+    let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
+    if !read(frame.dxva_slot-1,mut pixels) { return false }
+    frame.pixels = move pixels
+    true
+}
+
+// A picture can leave the reference list before it reaches its presentation timestamp.
+priv fn dxva_slot(dpb: [HPicture], queued: [QueuedFrame], count: u64) -> u64 fails { Error } {
+    let used = 0u64
+    for pic in dpb { used |= 1u64<<pic.dxva_slot }
+    for item in queued { used |= 1u64<<item.frame.dxva_slot }
+    for slot in 1u64..count+1 { if used&(1u64<<slot) == 0 { return slot } }
+    fail .Limit
+}
+
+priv fn dxva_references(mut b: std.bytes.Bytes, dpb: [HPicture], slice: HSlice) fails { Error } {
+    if dpb.len() > 15 { fail .Limit }
+    let refs = [255u8;15]
+    let sets = [255u8;24]
+    let count = [0u64;3]
+    for r in slice.refs {
+        let poc = slice.poc+r.delta
+        let i = dpb.find_index(|pic| pic.poc == poc) ?? {
+            if r.used { fail .Video }
+            continue
+        }
+        let slot = dpb[i].dxva_slot
+        if slot == 0 || slot > 18 { fail .Video }
+        refs[i] = (slot-1).to_u8() | if r.long { 128u8 } else { 0u8 }
+        if !r.used { continue }
+        let group = if r.long { 2u64 } else if r.delta > 0 { 1u64 } else { 0u64 }
+        if count[group] >= 8 { fail .Limit }
+        sets[group*8+count[group]] = i.to_u8()
+        count[group] += 1
+    }
+    b.push_bytes(refs)
+    b.push_byte(0)
+    for i in 0u64..15 {
+        let poc = if i < dpb.len() { dpb[i].poc } else { 0i64 }
+        b.push_u32_le((poc&0xffffffff).to_u32())
+    }
+    b.push_bytes(sets)
+    b.push_u32_le(0)
+}
+
+priv fn dxva_tiles(mut b: std.bytes.Bytes, edges: [i64], max: u64, uniform: bool) {
+    for i in 0u64..max {
+        let size = if !uniform && i+2 < edges.len() { edges[i+1]-edges[i]-1 } else { 0i64 }
+        b.push_u16_le(size.to_u16())
+    }
+}
+
+// DXVA_PicParams_HEVC uses packed little-endian bit fields, even in a 64-bit process.
+priv fn dxva_parameters(d: Hevc, pic: HPicture, units: [HSliceUnit]) -> std.bytes.Bytes fails { Error } {
+    let s = d.config.s
+    let p = d.config.p
+    let sh = units[0].sh
+    if p.cols.len() > 21 || p.rows.len() > 23 || sh.short_bits > 65535 ||
+        p.qp < -12 || p.qp > 51 || s.pcm || sh.nal > 21 || (sh.nal > 9 && sh.nal < 16) { fail .Unsupported }
+    let b = std.bytes.Bytes.with_capacity(232)
+    b.push_u16_le((s.width>>s.min_cu).to_u16())
+    b.push_u16_le((s.height>>s.min_cu).to_u16())
+    b.push_u16_le((s.format|((s.depth-8)<<3)|((s.chroma_depth-8)<<6)|((s.poc_bits-4)<<9)).to_u16())
+    b.push_byte((pic.dxva_slot-1).to_u8())
+    b.push_byte((s.buffers-1).to_u8())
+    b.push_byte((s.min_cu-3).to_u8())
+    b.push_byte((s.ctb-s.min_cu).to_u8())
+    b.push_byte((s.min_tu-2).to_u8())
+    b.push_byte((s.max_tu-s.min_tu).to_u8())
+    b.push_byte(s.hierarchy[0].to_u8())
+    b.push_byte(s.hierarchy[1].to_u8())
+    b.push_byte(s.lists.len().to_u8())
+    b.push_byte(s.long.len().to_u8())
+    b.push_byte((p.refs[0]-1).to_u8())
+    b.push_byte((p.refs[1]-1).to_u8())
+    b.push_byte(((p.qp-26)&255).to_u8())
+    b.push_byte(sh.predicted_refs.to_u8())
+    b.push_u16_le(sh.short_bits.to_u16())
+    b.push_u16_le(0)
+    let tools = yes(!s.scaling.is_empty())|(yes(s.amp)<<1)|(yes(s.sao)<<2)|
+        (yes(s.long_term)<<17)|(yes(s.temporal)<<18)|(yes(s.smoothing)<<19)|
+        (yes(p.dependent)<<20)|(yes(p.output)<<21)|(p.extra<<22)|(yes(p.hide)<<25)|(yes(p.init)<<26)
+    b.push_u32_le(tools.to_u32())
+    let settings = yes(p.constrained)|(yes(p.skip)<<1)|(yes(p.delta)<<2)|(yes(p.offsets)<<3)|
+        (yes(p.weighted[0])<<4)|(yes(p.weighted[1])<<5)|(yes(p.bypass)<<6)|(yes(p.tiles)<<7)|
+        (yes(p.wpp)<<8)|(yes(p.uniform)<<9)|(yes(p.filter_tiles)<<10)|(yes(p.filter_slices)<<11)|
+        (yes(p.override)<<12)|(yes(!p.deblock)<<13)|(yes(p.modify)<<14)|(yes(p.extension)<<15)|
+        (yes(sh.nal >= 16)<<16)|(yes(sh.nal == 19 || sh.nal == 20)<<17)|(yes(units.all(|u| u.sh.kind == 2))<<18)
+    b.push_u32_le(settings.to_u32())
+    b.push_byte((p.chroma[0]&255).to_u8())
+    b.push_byte((p.chroma[1]&255).to_u8())
+    b.push_byte((p.cols.len()-2).to_u8())
+    b.push_byte((p.rows.len()-2).to_u8())
+    dxva_tiles(mut b,p.cols,19,p.uniform)
+    dxva_tiles(mut b,p.rows,21,p.uniform)
+    b.push_byte(if p.delta { (s.ctb-p.min_qp).to_u8() } else { 0u8 })
+    b.push_byte(((p.beta/2)&255).to_u8())
+    b.push_byte(((p.tc/2)&255).to_u8())
+    b.push_byte((p.merge_level-2).to_u8())
+    b.push_u32_le((pic.poc&0xffffffff).to_u32())
+    dxva_references(mut b,d.dpb,sh)?
+    b.push_u32_le((1+d.order.index%0xffffffff).to_u32())
+    move b
+}
+
+priv fn dxva_scaling(cfg: HConfig) -> std.bytes.Bytes {
+    if cfg.s.scaling.is_empty() { return std.bytes.Bytes.new() }
+    let lists = if cfg.p.scaling.is_empty() { cfg.s.scaling.view_of() } else { cfg.p.scaling.view_of() }
+    let b = std.bytes.Bytes.with_capacity(1000)
+    for i in 0u64..22 {
+        if i == 19 || i == 20 { continue }
+        if i < 6 {
+            for j in H_SCAN_SUB[0] { b.push_byte(lists[i].values[j]) }
+        } else {
+            for j in H_SCAN_GRP8 { b.push_byte(lists[i].values[j]) }
+        }
+    }
+    for i in [12u64,13,14,15,16,17,18,21] { b.push_byte(lists[i].dc.to_u8()) }
+    move b
+}
+
+priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8]) -> DxvaPicture fails { Error } {
+    let parameters = dxva_parameters(d,pic,units)?
+    let stream = std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127)
+    let slices = std.bytes.Bytes.with_capacity(units.len()*10)
+    for i in 0u64..units.len() {
+        let u = units[i]
+        let start = stream.len()
+        stream.push_bytes([0u8,0,1])
+        stream.push_bytes(packet[u.start..u.end])
+        if i+1 == units.len() { while stream.len()%128 != 0 { stream.push_byte(0) } }
+        slices.push_u32_le(start.to_u32())
+        slices.push_u32_le((stream.len()-start).to_u32())
+        slices.push_u16_le(0)
+    }
+    DxvaPicture { parameters, stream, slices, scaling: dxva_scaling(d.config) }
+}
+
+priv fn submit_dxva(mut p: Playback, packet: [u8], fmt: DxvaFormat) -> Option<DxvaPicture> fails { Error } {
+    if packet.len() > 16*1024*1024 { fail .Limit }
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let pic = HPicture { yuv: [] }
+    let units = h_headers(mut decoder,mut p.queued,packet,mut pic)?
+    let frame = Frame {}
+    let result: Option<DxvaPicture> = .None
+    if !units.is_empty() {
+        if dxva_format(decoder) != .Some(fmt) { fail .Unsupported }
+        pic.dxva_slot = dxva_slot(decoder.dpb,p.queued,fmt.surfaces)?
+        result = .Some(dxva_picture(decoder,pic,units,packet)?)
+        if display && pic.output {
+            frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
+                pixel_aspect: decoder.config.s.aspect, dxva_slot: pic.dxva_slot, matrix: 1, primaries: 1, transfer: 1 }
+        }
+        h_store(mut decoder,move pic)?
+    }
+    p.v = .H265 { decoder: move decoder }
+    p.starting = false
+    accept_video(mut p,move frame,display)?
+    move result
+}
+
+pub fn Playback.supply_dxva(mut p: Playback, move packet: Vec<u8>, fmt: DxvaFormat)
+    -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
+    supply_input(mut p,[],move packet,.None,.Some(fmt))?
+}
+

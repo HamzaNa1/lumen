@@ -9,6 +9,8 @@ priv struct HSlice {
     nal: i64 = 0
     temporal_id: u8 = 0
     poc: i64 = 0
+    short_bits: u64 = 0
+    predicted_refs: u64 = 0
     refs: Vec<HRef> = []
     list: [Vec<i64>;2] = [[],[]]
     dpb: [[u64;15];2] = [[0;15];2]
@@ -222,8 +224,13 @@ priv fn h_slice_fields(mut b: Bits, s: HSequence, p: HParams, prev: i64, dpb: [H
         else if lsb > last && lsb-last > period/2 { msb -= period }
         if kind >= 16 && (kind <= 18 || dpb.is_empty()) { msb = 0 }
         sh.poc = msb+lsb
-        if !flag(mut b)? { sh.refs = h_short_refs(mut b,s.lists,true)? }
-        else {
+        if !flag(mut b)? {
+            let start = b.pos
+            let (refs,count) = h_short_refs(mut b,s.lists,true)?
+            sh.refs = move refs
+            sh.predicted_refs = count
+            sh.short_bits = b.pos-start
+        } else {
             if s.lists.is_empty() { fail .Video }
             let at = bits(mut b,ilog(s.lists.len()-1).to_i64())?.to_u64()
             if at >= s.lists.len() { fail .Video }

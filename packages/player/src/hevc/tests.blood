@@ -309,3 +309,88 @@ test "HEVC skip and merge shortcut commits only complete CABAC intervals" {
         }
     }
 }
+
+test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in presentation order" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-hevc.mp4","hevc-rows.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            let order: Vec<u64> = []
+            for i in 0u64..movie.tracks[0].samples.len() { order.push(movie.tracks[0].decode_index(i)) }
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            let .Some(fmt) = p.dxva_format() else { fail Error.Video }
+            assert fmt.depth == 10
+            let decoded = 0u64
+            let owners = [0u64;18]
+            let slots = [0i64;20]
+            let shown = 0u64
+            loop {
+                match p.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let .Some(job) = p.supply_dxva(move bytes,fmt)? else { fail Error.Video }
+                        let b = job.parameters.view_of()
+                        assert b.len() == 232 && job.stream.len()%128 == 0 && job.slices.len()%10 == 0
+                        let dest = b[6].to_u64()
+                        assert dest < fmt.surfaces
+                        for j in 0u64..15 {
+                            let ref = b[124+j]&127
+                            if ref != 127 {
+                                assert dest != ref.to_u64() && slots[ref] == std.bytes.load_u32_le(b,140+4*j).to_i64()
+                            }
+                        }
+                        for j in 200u64..224 {
+                            let ref = b[j].to_u64()
+                            assert ref == 255 || (ref < 15 && b[124+ref] != 255)
+                        }
+                        let end = 0u64
+                        for j in 0u64..job.slices.len()/10 {
+                            let start = std.bytes.load_u32_le(job.slices,j*10).to_u64()
+                            assert start == end && job.stream.view_of()[start..start+3] == [0u8,0,1]
+                            end += std.bytes.load_u32_le(job.slices,j*10+4).to_u64()
+                        }
+                        assert end == job.stream.len()
+                        slots[dest] = std.bytes.load_u32_le(b,120).to_i64()
+                        decoded += 1
+                        owners[dest] = decoded
+                    }
+                    .Present { chunk } => {
+                        if chunk.frame.width == 0 { continue }
+                        assert chunk.frame.dxva_slot > 0 && owners[chunk.frame.dxva_slot-1] == order[shown]+1
+                        let frame = move chunk.frame
+                        assert frame.read_dxva(RgbBuffer.empty(),|slot,mut pixels| {
+                            pixels[0] = owners[slot].to_u8()
+                            true
+                        })
+                        assert frame.rgba().len() == frame.width*frame.height*4 && frame.rgba()[0].to_u64() == order[shown]+1
+                        shown += 1
+                    }
+                }
+            }
+            assert shown == order.len() && decoded == shown
+        }
+    }
+}
+
+test "DXVA leaves HDR, non-420 video and pixel transforms with the software renderer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["motion-hevc.mp4","hevc-422.mp4","hevc-444.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            let high = name == "motion-hevc.mp4"
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: if high { 16i64 } else { 1i64 }, matrix: 1, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            assert p.dxva_format() is .None
+            if high {
+                let clip = Playback.into_index(move p)
+                clip.tracks[0].signal.transfer = 1
+                clip.tracks[0].layout.flip_x = true
+                let rotated = Playback.open_deferred(move clip,Selection { audio: 0 })?
+                assert rotated.dxva_format() is .None
+            }
+        }
+    }
+}

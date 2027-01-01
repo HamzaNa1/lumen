@@ -88,6 +88,7 @@ priv struct HParams {
     bypass: bool = false
     wpp: bool = false
     tiles: bool = false
+    uniform: bool = false
     cols: Vec<i64> = []
     rows: Vec<i64> = []
     filter_tiles: bool = true
@@ -122,12 +123,14 @@ priv fn h_profile(mut b: Bits, layers: u64) fails { Error } {
     b.pos += size
 }
 
-priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> Vec<HRef> fails { Error } {
+priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> (Vec<HRef>,u64) fails { Error } {
     let refs: Vec<HRef> = []
+    let predicted = 0u64
     if !lists.is_empty() && flag(mut b)? {
         let back = if slice { ue(mut b)?.to_u64()+1 } else { 1u64 }
         if back > lists.len() { fail .Video }
         let prev = lists[lists.len()-back]
+        predicted = prev.len()
         let sign = 1-2*bit(mut b)?
         let shift = sign*(1+ue(mut b)?)
         if shift.abs() > 32768 { fail .Video }
@@ -157,7 +160,7 @@ priv fn h_short_refs(mut b: Bits, lists: Vec<Vec<HRef>>, slice: bool) -> Vec<HRe
             }
         }
     }
-    refs
+    (move refs,predicted)
 }
 
 priv fn h_hrd(mut b: Bits, layers: u64) fails { Error } {
@@ -254,7 +257,7 @@ priv fn h_sequence(data: [u8]) -> HSequence fails { Error } {
     let count = ue(mut b)?
     if count > 64 { fail .Limit }
     for _ in 0i64..count {
-        let refs = h_short_refs(mut b,s.lists,false)?
+        let (refs,_) = h_short_refs(mut b,s.lists,false)?
         s.lists.push(move refs)
     }
     s.long_term = flag(mut b)?
@@ -362,9 +365,9 @@ priv fn h_params(data: [u8], s: HSequence) -> HParams fails { Error } {
     if p.tiles {
         let columns = ue(mut b)?+1
         let rows = ue(mut b)?+1
-        let uniform = flag(mut b)?
-        p.cols = h_tile_boundaries(mut b,columns,s.cols,uniform)?
-        p.rows = h_tile_boundaries(mut b,rows,s.rows,uniform)?
+        p.uniform = flag(mut b)?
+        p.cols = h_tile_boundaries(mut b,columns,s.cols,p.uniform)?
+        p.rows = h_tile_boundaries(mut b,rows,s.rows,p.uniform)?
         p.filter_tiles = flag(mut b)?
     } else {
         p.cols = [0,s.cols]

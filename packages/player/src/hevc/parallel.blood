@@ -3,6 +3,8 @@ namespace player
 priv struct HSliceUnit {
     sh: HSlice
     bytes: Vec<u8>
+    start: u64 = 0
+    end: u64 = 0
 }
 
 @derive(Copy)

@@ -1016,19 +1016,19 @@ priv fn accept_video(mut p: Playback, move frame: Frame, display: bool) fails { 
 }
 
 pub fn Playback.supply(mut p: Playback, data: [u8]) needs { std.tasks.Tasks } fails { Error } {
-    supply_input(mut p,data,[],.None)?
+    let _ = supply_input(mut p,data,[],.None)?
 }
 
 // A range read already owns the storage needed for a deferred frame or a queued packet.
 pub fn Playback.supply_owned(mut p: Playback, move data: Vec<u8>) needs { std.tasks.Tasks } fails { Error } {
-    supply_input(mut p,[],move data,.None)?
+    let _ = supply_input(mut p,[],move data,.None)?
 }
 
 // Keep the file resident until render_file consumes the frame.
 pub fn Playback.supply_file(mut p: Playback, sample: Sample, file: [u8]) needs { std.tasks.Tasks } fails { Error } {
     let n = sample.size.to_u64()
     if sample.offset > file.len() || n > file.len()-sample.offset { fail .Truncated }
-    supply_input(mut p,file[sample.offset..sample.offset+n],[],.Some(sample.offset))?
+    let _ = supply_input(mut p,file[sample.offset..sample.offset+n],[],.Some(sample.offset))?
 }
 
 priv fn supply_index(mut p: Playback, data: [u8]) fails { Error } {
@@ -1036,7 +1036,7 @@ priv fn supply_index(mut p: Playback, data: [u8]) fails { Error } {
     if !p.extending { p.duration = p.movie.duration }
 }
 
-priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>) needs { std.tasks.Tasks } fails { Error } {
+priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident: Option<u64>, device: Option<DxvaFormat> = .None) -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
     let data = if owned.is_empty() { input } else { owned.view_of() }
     let track = p.waiting
     p.waiting = NO_TRACK
@@ -1046,9 +1046,9 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
             p.output.overlay.font_data = data.to_vec()
         }
         p.fonts = .None
-        return
+        return .None
     }
-    if track == MORE_INDEX { return supply_index(mut p,data)? }
+    if track == MORE_INDEX { supply_index(mut p,data)?; return .None }
     let t = p.movie.tracks[track]
     if track == p.video {
         let index = p.next_v+p.packets.len()
@@ -1059,8 +1059,9 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         let packet = if payload.is_empty() { data } else { payload.view_of() }
         if p.starting && p.next_v > 0 && !can_start(p.v,packet)? {
             p.next_v = sync_sample(t,p.next_v-1,video_time(p))
-            return
+            return .None
         }
+        if device is .Some(fmt) { return submit_dxva(mut p,packet,fmt)? }
         if p.collecting > 0 {
             let bytes = if !payload.is_empty() { move payload } else if !owned.is_empty() { move owned } else { input.to_vec() }
             p.packets.push(VideoPacket { data: move bytes })
@@ -1087,7 +1088,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         let packet = if payload.is_empty() { data } else { payload.view_of() }
         if first && t.codec == "mlpa" && !mlp_major(packet) && sample.pts+sample.duration <= p.output.start {
             p.next_a += 1
-            return
+            return .None
         }
         p.pending = decode_audio(mut p.a,sample,packet,!p.movie.more && p.next_a+1 == t.samples.len())?
         // The first AAC packet can reveal SBR even without a track-level extension. Warm its filter banks and envelope deltas.
@@ -1100,7 +1101,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
                 p.a = .AacAudio { decoder: move aac }
                 p.next_a = from
                 p.pending = Audio { rate: 0, channels: 1 }
-                return
+                return .None
             }
         }
         // Some muxers shorten the first Opus sample instead of using a negative edit.
@@ -1128,4 +1129,5 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
         }
         p.next_s += 1
     }
+    .None
 }

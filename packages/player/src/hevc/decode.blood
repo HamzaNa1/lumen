@@ -123,9 +123,8 @@ priv fn h_references(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, mut sh: HS
     }
 }
 
-priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
+priv fn h_headers(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8], mut pic: HPicture) -> Vec<HSliceUnit> fails { Error } {
     let pos = 0u64
-    let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
     let len = decoder.config.length
     let slices = 0u64
     let ignored = false
@@ -174,13 +173,13 @@ priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) ->
         h_references(mut decoder,mut queued,mut sh,slices == 0)?
         let s = decoder.config.s
         if slices == 0 {
-            f.pic.poc = sh.poc
-            f.pic.output = sh.output
+            pic.poc = sh.poc
+            pic.output = sh.output
             h_schedule(mut decoder.order,decoder.dpb,s,sh,kind >= 16 && decoder.skip_leading)
             // Higher temporal layers may still predict from sub-layer non-reference pictures.
-            f.pic.reference = kind >= 16 || kind&1 != 0 || sh.temporal_id.to_u64() < s.max_layer
+            pic.reference = kind >= 16 || kind&1 != 0 || sh.temporal_id.to_u64() < s.max_layer
             if sh.temporal_id == 0 && (kind < 6 || kind > 9) && (kind >= 16 || kind&1 != 0) { decoder.prev = sh.poc }
-        } else if sh.poc != f.pic.poc || sh.output != f.pic.output { fail .Video }
+        } else if sh.poc != pic.poc || sh.output != pic.output { fail .Video }
         slices += 1
         if decoder.config.p.dependent {
             prior = HSlice {
@@ -193,12 +192,19 @@ priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) ->
                 list: [sh.list[0].clone(),sh.list[1].clone()], dpb: sh.dpb, refs: sh.refs.clone()
             }
         }
-        units.push(HSliceUnit { sh: move sh, bytes: move bytes })
+        units.push(HSliceUnit { sh: move sh, bytes: move bytes, start: pos-n, end: pos })
     }
+    if units.is_empty() && !ignored { fail .Truncated }
+    move units
+}
+
+priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
+    if !decoder.dpb.is_empty() && decoder.dpb[0].dxva_slot != 0 { fail .Unsupported }
+    let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
+    let units = h_headers(mut decoder,mut queued,data,mut f.pic)?
+    if units.is_empty() { return move f.pic }
     let s = decoder.config.s
     let p = decoder.config.p
-    if slices == 0 && ignored { return move f.pic }
-    if slices == 0 { fail .Truncated }
     let parallel_ok = std.tasks.Tasks.width() > 1 && s.width*s.height >= 262144
     let run_filter = true
     let tile_jobs = if parallel_ok { h_build_tile_jobs(s,p,units) } else { [] }
