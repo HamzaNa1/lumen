@@ -82,11 +82,12 @@ priv fn pro_alpha(mut pic: ProPicture, part: ProSlice, data: [u8]) fails { Error
             if run == 0 { run = bits(mut b,11)? }
             count += run.to_u64()
         }
-        if count > total-at { fail .Video }
-        for j in at..at+count {
+        // The last run may include padding through the end of the coded 16-row slice.
+        if count > 16*width-at { fail .Video }
+        for j in at..std.num.min(total,at+count) {
             let x = part.left+j%width
             let y = part.top+j/width*part.vertical
-            if x < plane.width { pic.pixels[plane.offset+y*plane.stride+x] = (sample>>(16-pic.depth)).to_i16() }
+            if x < plane.width && y < plane.height { pic.pixels[plane.offset+y*plane.stride+x] = (sample>>(16-pic.depth)).to_i16() }
         }
         at += count
     }

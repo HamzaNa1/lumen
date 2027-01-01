@@ -2,6 +2,22 @@ namespace player
 
 test "ProRes 4444 preserves color and transparency through decoding, seeking and enlargement" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        // A 128 × 16 coded slice can end partway through the final display row of macroblocks.
+        for step in [1u64,2] {
+            let pic = ProPicture { fields: 0, depth: 12, alpha: 2, signal: VideoSignal {}, pixels: Vec.filled(128*16+1,-1i16) }
+            pic.planes[3] = VideoPlane { width: 126, height: 8*step, stride: 128, rows: 8*step, offset: 0 }
+            let slice = ProSlice { left: 0, top: step-1, vertical: step, length: 8, rows: 8, scale: 0 }
+            pro_alpha(mut pic,slice,[0u8,7,255])?
+            for y in 0u64..16 {
+                for x in 0u64..128 {
+                    let visible = y < 8*step && y%step == step-1 && x < 126
+                    assert pic.pixels[y*128+x] == (if visible { 0i16 } else { -1i16 })
+                }
+            }
+            assert pic.pixels[128*16] == -1
+            slice.length = 4
+            assert (try pro_alpha(mut pic,slice,[0u8,7,255])) is .Err(.Video)
+        }
         let data = std.sys.Fs.read("tests/fixtures/motion.mov")?
         let movie = index(data)?
         let t = movie.tracks[0]
