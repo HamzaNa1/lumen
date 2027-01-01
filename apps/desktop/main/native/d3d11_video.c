@@ -219,6 +219,17 @@ int lumen_hevc_submit(uintptr_t handle, const uint8_t *params, size_t size, cons
     return SUCCEEDED(ID3D11VideoContext_DecoderEndFrame(h->commands, h->decoder)) && ok;
 }
 
+// Some video processors expose only BGRA. Swap the outer colors in packed pixels
+// so the compiler can vectorize the copy even with an unaligned destination.
+static void copy_bgra(uint8_t *restrict dst, const uint8_t *restrict src, size_t row) {
+    for (size_t i = 0; i < row; i += 4) {
+        uint32_t pixel;
+        memcpy(&pixel, src + i, sizeof(pixel));
+        pixel = 0xff000000u | (pixel & 0x0000ff00u) | ((pixel & 255u) << 16) | ((pixel >> 16) & 255u);
+        memcpy(dst + i, &pixel, sizeof(pixel));
+    }
+}
+
 int lumen_hevc_read(uintptr_t handle, UINT slot, uint8_t *out, size_t length) {
     Hevc *h = (Hevc *)handle;
     if (!h || slot >= h->count || length != (size_t)h->width * h->height * 4) return 0;
@@ -233,13 +244,8 @@ int lumen_hevc_read(uintptr_t handle, UINT slot, uint8_t *out, size_t length) {
     else if (ok) {
         for (UINT y = 0; y < h->height; ++y) {
             const uint8_t *src = (const uint8_t *)mapped.pData + (size_t)y * mapped.RowPitch;
-            if (!h->bgra) memcpy(out, src, row);
-            else for (size_t i = 0; i < row; i += 4) {
-                out[i] = src[i+2];
-                out[i+1] = src[i+1];
-                out[i+2] = src[i];
-                out[i+3] = 255;
-            }
+            if (h->bgra) copy_bgra(out, src, row);
+            else memcpy(out, src, row);
             out += row;
         }
     }
