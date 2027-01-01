@@ -36,13 +36,12 @@ priv fn jpeg_device_image(container: VideoSignal, packet: [u8]) -> DevicePicture
     let p = JpegImage {}
     let start = 0u64
     let header = jpeg_headers(mut p,packet,mut start,true)?
-    if header == 0 || p.count != 3 || p.rgb { fail .Unsupported }
+    if header == 0 { fail .Unsupported }
     let scan = jpeg_scan_header(mut p,packet[header..start])?
     let y = p.planes[0]
     let w = y.width
     let h = y.height
-    if scan.count != 3 || p.planes[1].sx != 1 || p.planes[1].sy != 1 ||
-        w > 4096 || h > 2304 || (w|h)&1 != 0 { fail .Unsupported }
+    if scan.count != 3 || w > 4096 || h > 2304 || (w|h)&1 != 0 { fail .Unsupported }
     let end = jpeg_device_end(packet,start)?
     let signal = jpeg_signal(container,p)
     let matrix = hardware_matrix(signal,w.to_i64(),h.to_i64()) ?? { fail .Unsupported }

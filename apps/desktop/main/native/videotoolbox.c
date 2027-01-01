@@ -151,7 +151,8 @@ static int start(Decoder *d, const uint8_t *config, size_t size) {
     status = VTSessionCopyProperty(d->decoder, kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder, NULL, &active);
     int ok = status == noErr && active && CFEqual(active, kCFBooleanTrue);
     if (active) CFRelease(active);
-    if (!ok) return 0;
+    // The JPEG decoder can omit the status property even on a hardware-required session.
+    if (!ok && !(d->codec == kCMVideoCodecType_JPEG && status == kVTPropertyNotSupportedErr)) return 0;
     VTPixelTransferSessionRef transfer = NULL;
     if (VTPixelTransferSessionCreate(NULL, &transfer) == noErr) d->transfer = transfer;
     return 1;

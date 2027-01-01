@@ -102,7 +102,7 @@ priv fn first_packet(p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> 
     if codec == tag("jpeg") {
         let image = JpegImage {}
         let at = 0u64
-        if jpeg_headers(mut image,packet,mut at,true)? == 0 || image.rgb || image.count != 3 ||
+        if jpeg_headers(mut image,packet,mut at,true)? == 0 ||
             image.planes[0].width != t.width || image.planes[0].height != t.height { fail .Unsupported }
         signal = jpeg_signal(t.signal,image)
         config.push_bytes(t.config)

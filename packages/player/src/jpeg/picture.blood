@@ -73,6 +73,8 @@ priv fn jpeg_dimensions(mut p: JpegImage, d: [u8], progressive: bool, device: bo
         }
         size += stride*rows
     }
+    // Both device paths read NV12. Downsampling higher-chroma JPEG here would discard color detail.
+    if device && (n != 3 || p.rgb || p.planes[1].sx != 1 || p.planes[1].sy != 1) { fail .Unsupported }
     if size > 50331648 { fail .Limit }
     if !device { p.pixels = Vec.filled(size,0u8) }
     p.count = n
