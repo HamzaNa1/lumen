@@ -18,9 +18,15 @@ priv fn av1_info(mut v: VideoInfo, packet: [u8]) fails { Error } {
     }
 }
 
+priv fn hevc_in_band(t: Track) -> bool {
+    t.config.len() >= 23 && t.config[0] == 1 && t.config[22] == 0 &&
+        (t.codec == "hvc1" || t.codec == "hev1" || t.codec == "dvh1" || t.codec == "dvhe")
+}
+
 pub fn Track.needs_preview(t: Track) -> bool {
     if t.metadata.bitrate == 0 && (t.codec == "ac-3" || t.codec == "ec-3" || t.codec == "dtsc" || t.codec == ".mp3") { return true }
-    (t.codec == "mp4a" && t.rate <= 24000) || t.codec == "vp09" || t.codec == "av01" || (t.codec == "mp4v" && t.config.is_empty())
+    (t.codec == "mp4a" && t.rate <= 24000) || t.codec == "vp09" || t.codec == "av01" ||
+        (t.codec == "mp4v" && t.config.is_empty()) || hevc_in_band(t)
 }
 
 pub fn Track.preview(mut t: Track, packet: [u8]) fails { Error } {
@@ -46,6 +52,10 @@ pub fn Track.preview(mut t: Track, packet: [u8]) fails { Error } {
         t.metadata.video.bits = fmt.depth
     } else if t.codec == "av01" {
         av1_info(mut t.metadata.video,packet)?
+    } else if hevc_in_band(t) {
+        let config = h_config(t.config)?
+        h_parameter_sets(mut config,packet)?
+        hevc_info(mut t.metadata.video,config.s)
     } else if t.codec == "mp4v" {
         let end = std.num.min(packet.len(),std.bytes.find(packet,0,packet.len(),b"\0\0\x01\xb6"))
         t.config = packet[..end].to_vec()
@@ -58,6 +68,18 @@ priv fn coded_rate(mut v: VideoInfo, fps: f64) {
     if v.fps == 0.0 || (v.fps-fps).abs() < 0.01 { v.fps = fps; return }
     let ms = 1000.0/v.fps
     if (ms-ms.round()).abs() < 0.00001 && (ms-1000.0/fps).abs() < 1.0 { v.fps = fps }
+}
+
+priv fn hevc_info(mut v: VideoInfo, s: HSequence) {
+    if s.id < 0 { return }
+    v.profile = match s.profile { 1 => "Main", 2 => "Main 10", 3 => "Main Still Picture", 4 => "Rext", _ => "" }
+    v.level = s.level
+    v.refs = s.buffers
+    coded_rate(mut v,s.fps)
+    v.bits = s.depth
+    v.aspect = s.aspect
+    v.transfer = s.transfer
+    v.interlaced = v.interlaced || s.interlaced
 }
 
 priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
@@ -84,17 +106,7 @@ priv fn codec_info(mut v: VideoInfo, t: Track) fails { Error } {
             v.aspect = s.aspect
             v.transfer = s.transfer
         }
-        "hvc1" | "hev1" | "dvhe" | "dvh1" => {
-            let s = h_config(t.config)?.s
-            v.profile = match s.profile { 1 => "Main", 2 => "Main 10", 3 => "Main Still Picture", 4 => "Rext", _ => "" }
-            v.level = s.level
-            v.refs = s.buffers
-            coded_rate(mut v,s.fps)
-            v.bits = s.depth
-            v.aspect = s.aspect
-            v.transfer = s.transfer
-            v.interlaced = v.interlaced || s.interlaced
-        }
+        "hvc1" | "hev1" | "dvhe" | "dvh1" => hevc_info(mut v,h_config(t.config)?.s)
         "mp1v" | "mp2v" => {
             let s = v2_open(t.config)?.seq
             if s.width == 0 { return }

@@ -1,5 +1,6 @@
 namespace player
 
+@derive(Copy)
 priv enum HStart { Ready, Earlier, Parameters }
 
 priv fn h_random_access(data: [u8], config: HConfig) -> HStart fails { Error } {

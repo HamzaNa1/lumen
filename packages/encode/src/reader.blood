@@ -93,6 +93,11 @@ test "header probe enforces a read budget and skips media data" {
         assert info.streams[0].video.profile == "High" && info.streams[0].video.fps == 24.0
         assert info.streams[0].video.refs == 4 && info.streams[0].bitrate > 0
         assert info.streams[1].rate == 48000 && info.streams[1].selected
+        let tiles = std.sys.Fs.read("tests/fixtures/hevc-tiles.mkv")?
+        let hevc = probe(tiles.len(),|at,n| std.bytes.Bytes.from_vec(tiles[at..at+n].to_vec()),|| false)?
+        let video = hevc.streams[0].video
+        assert hevc.read < tiles.len() && video.profile == "Main 10" && video.bits == 10
+        assert video.level == 150 && video.refs > 0 && video.transfer == 1
         let piece = player.Movie.interval(file.len(),player.Selection { seconds:12.0,audio:0 },16.0)
         let reader = Reader { size:file.len(),limit:12288 }
         let unused = std.bytes.find(file,0,file.len(),b"stco")+512
