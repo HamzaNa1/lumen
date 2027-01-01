@@ -147,6 +147,42 @@ test "WebM reconstructs VP8 token partitions and seeks with sample-accurate Vorb
         ]
         let d = Vp8 {}
         assert t.samples.len() == expected.len()
+        for backend in [HardwareInput.Vaapi,HardwareInput.Dxva] {
+            let video = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
+            let mode = video.hardware_mode(backend)
+            assert mode == .Pending
+            let shown = 0u64
+            loop {
+                match video.advance()? {
+                    .End => break
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        let jobs = video.supply_hardware(move bytes,mode,backend)?
+                        assert jobs.len() == 1
+                        let job = jobs[0]
+                        assert job.slot < job.format.surfaces && job.format.codec == tag("vp08")
+                        let params = job.parameters.view_of()
+                        if backend == .Vaapi {
+                            assert params.len() == 112+1072 && job.slices.len() == 72 && job.scaling.len() == 64
+                            if mode == .Pending {
+                                let slice = job.slices.view_of()
+                                assert std.bytes.load_u32_le(slice,12) == 2170 && slice[16] == 2
+                                assert std.bytes.load_u32_le(slice,20) == 160 && std.bytes.load_u32_le(slice,24) == 1792
+                                assert params[92] == 252 && params[93] == 53 && params[94] == 6
+                            }
+                        } else {
+                            assert params.len() == 1168 && job.slices.len() == 10 && job.stream.len()%128 == 0
+                            assert params[12].to_u64() == job.slot && std.bytes.load_u32_le(params,1164) > 0
+                            if mode == .Pending { assert std.bytes.load_u32_le(params,0) == 432 }
+                        }
+                        mode = .Active { format: job.format }
+                    }
+                    .Present { chunk } => { assert chunk.frame.hardware(); shown += 1 }
+                }
+            }
+            assert shown == expected.len()
+        }
         let packets: Vec<VideoPacket> = []
         for i in 0u64..t.samples.len() {
             if i == 1 {

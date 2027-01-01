@@ -10,7 +10,7 @@
 #include <va/drm/va_drm.h>
 #include <va/va_vpp.h>
 
-enum { AVC = 0x61766331, HEVC = 0x68766331, VP9 = 0x76703039, MPEG2 = 0x6d703276, MAX_SURFACES = 18 };
+enum { AVC = 0x61766331, HEVC = 0x68766331, VP8 = 0x76703038, VP9 = 0x76703039, MPEG2 = 0x6d703276, MAX_SURFACES = 18 };
 
 #define VA_API(X) \
     X(vaInitialize) X(vaTerminate) X(vaQueryVendorString) X(vaCreateConfig) X(vaDestroyConfig) \
@@ -116,6 +116,7 @@ uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, ui
         id = profile == 66 ? VAProfileH264ConstrainedBaseline : profile == 77 ? VAProfileH264Main : VAProfileH264High;
     else if (codec == HEVC) id = depth == 10 ? VAProfileHEVCMain10 : VAProfileHEVCMain;
     else if (codec == MPEG2 && depth == 8) id = VAProfileMPEG2Main;
+    else if (codec == VP8 && depth == 8) id = VAProfileVP8Version0_3;
     else if (codec == VP9) id = depth == 10 ? VAProfileVP9Profile2 : VAProfileVP9Profile0;
     else return 0;
     Decoder *d = calloc(1, sizeof(*d));
@@ -160,6 +161,8 @@ _Static_assert(sizeof(VAPictureParameterBufferH264) == 672 && sizeof(VAIQMatrixB
 _Static_assert(sizeof(VAPictureParameterBufferHEVC) == 604 && sizeof(VAIQMatrixBufferHEVC) == 1016 &&
                sizeof(VASliceParameterBufferHEVC) == 264, "HEVC VLD layout");
 
+_Static_assert(sizeof(VAPictureParameterBufferVP8) == 112 && sizeof(VAProbabilityDataBufferVP8) == 1072 &&
+               sizeof(VAIQMatrixBufferVP8) == 64 && sizeof(VASliceParameterBufferVP8) == 72, "VP8 VLD layout");
 _Static_assert(sizeof(VADecPictureParameterBufferVP9) == 92 && sizeof(VASliceParameterBufferVP9) == 316,
                "VP9 VLD layout");
 
@@ -229,6 +232,24 @@ static int mpeg2_buffers(Decoder *d, VABufferID *ids, const uint8_t *params, siz
            buffer(d, &ids[2], VASliceParameterBufferType, unit, bytes / unit, slices);
 }
 
+static int vp8_buffers(Decoder *d, VABufferID *ids, const uint8_t *params, size_t size, const uint8_t *matrix,
+                       size_t matrix_size, const uint8_t *slices, size_t bytes, size_t length) {
+    VAPictureParameterBufferVP8 pic;
+    VASliceParameterBufferVP8 slice;
+    if (size != sizeof(pic) + sizeof(VAProbabilityDataBufferVP8) || matrix_size != sizeof(VAIQMatrixBufferVP8) ||
+        bytes != sizeof(slice)) return 0;
+    memcpy(&pic, params, sizeof(pic));
+    memcpy(&slice, slices, sizeof(slice));
+    if (pic.frame_width != d->width || pic.frame_height != d->height || slice.slice_data_size != length ||
+        slice.slice_data_offset || slice.macroblock_offset > 8 * length || slice.num_of_partitions < 2 ||
+        slice.num_of_partitions > 9 || !surface(d, &pic.last_ref_frame) || !surface(d, &pic.golden_ref_frame) ||
+        !surface(d, &pic.alt_ref_frame)) return 0;
+    return buffer(d, &ids[0], VAPictureParameterBufferType, sizeof(pic), 1, &pic) &&
+           buffer(d, &ids[1], VAProbabilityBufferType, sizeof(VAProbabilityDataBufferVP8), 1, params + sizeof(pic)) &&
+           buffer(d, &ids[4], VAIQMatrixBufferType, matrix_size, 1, matrix) &&
+           buffer(d, &ids[2], VASliceParameterBufferType, sizeof(slice), 1, &slice);
+}
+
 static int vp9_buffers(Decoder *d, VABufferID *ids, const uint8_t *params, size_t size,
                        const uint8_t *slices, size_t bytes, size_t length) {
     VADecPictureParameterBufferVP9 pic;
@@ -253,6 +274,7 @@ int lumen_video_submit(uintptr_t handle, uint32_t slot, const uint8_t *params, s
     if (d->codec == AVC) ok = avc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
     if (d->codec == HEVC) ok = hevc_buffers(d, slot, ids, params, size, matrix, matrix_size, slices, control_size);
     if (d->codec == MPEG2) ok = mpeg2_buffers(d, ids, params, size, matrix, matrix_size, slices, control_size);
+    if (d->codec == VP8) ok = vp8_buffers(d, ids, params, size, matrix, matrix_size, slices, control_size, length);
     if (d->codec == VP9 && !matrix_size) ok = vp9_buffers(d, ids, params, size, slices, control_size, length);
     if (ok && buffer(d, &ids[3], VASliceDataBufferType, length, 1, data)) {
         VABufferID render[5];

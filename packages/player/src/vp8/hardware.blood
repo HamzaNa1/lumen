@@ -1,0 +1,118 @@
+namespace player
+
+priv fn vp_device_probs(mut b: std.bytes.Bytes, h: VpHeader, probs: VpProbs) {
+    b.push_bytes([h.skip_prob,h.intra_prob,h.last_prob,h.gold_prob])
+    b.push_bytes(if h.key { VP_KEY_LUMA } else { probs.y })
+    b.push_bytes(if h.key { VP_KEY_CHROMA } else { probs.uv })
+    b.push_bytes(probs.mvs)
+}
+
+priv fn vp_va_submit(mut job: DevicePicture, d: Vp8, h: VpHeader, probs: VpProbs,
+    r: BoolReader, parts: [BoolReader], payload: [u8]) fails { Error } {
+    let c = d.config
+    let params = std.bytes.Bytes.with_capacity(1184)
+    params.push_u32_le(d.width.to_u32())
+    params.push_u32_le(d.height.to_u32())
+    for slot in d.slot[1..4] { params.push_u32_le(if slot == 0 { 0xffffffffu32 } else { (slot-1).to_u32() }) }
+    params.push_u32_le(0xffffffff)
+    let flags = yes(!h.key)|(h.version.to_u64()<<1)|(yes(h.seg)<<4)|(yes(h.update_seg)<<5)|(yes(h.update_data)<<6)|
+        (yes(h.simple)<<7)|(h.sharpness.to_u64()<<8)|(yes(h.adjust)<<11)|(yes(h.update_filter)<<12)|
+        (yes(h.bias[2])<<13)|(yes(h.bias[3])<<14)|(yes(h.skip)<<15)|(yes(h.level == 0)<<16)
+    params.push_u32_le(flags.to_u32())
+    params.push_bytes(c.tree)
+    for i in 0u64..4 {
+        let q = h.quant
+        let strength = h.level
+        if h.seg {
+            q = std.num.clamp(if c.absolute { c.quant[i] } else { q+c.quant[i] },0,127)
+            strength = std.num.clamp(if c.absolute { c.strength[i] } else { strength+c.strength[i] },0,63)
+        }
+        params.push_byte(strength.to_u8())
+        job.scaling.push_u16_le(q.to_u16())
+        for delta in h.delta { job.scaling.push_u16_le(std.num.clamp(q+delta,0,127).to_u16()) }
+    }
+    job.scaling.push_bytes([0u8;16])
+    for delta in c.adjustments { params.push_byte((delta&255).to_u8()) }
+    vp_device_probs(mut params,h,probs)
+    // The boolean reader keeps eight active bits plus a variable amount of lookahead.
+    let consumed = (r.pos*8).to_i64()-r.count-8
+    if consumed < 0 || consumed.to_u64() > 8*r.data.len() { fail .Truncated }
+    let at = consumed.to_u64()
+    params.push_bytes([r.range.to_u8(),(r.value>>56).to_u8(),((8-(at&7))&7).to_u8(),0])
+    params.push_bytes([0u8;16])
+    params.push_bytes(probs.tokens)
+    params.push_bytes([0u8;16])
+    job.parameters = move params
+    job.slices.push_u32_le(payload.len().to_u32())
+    job.slices.push_bytes([0u8;8])
+    job.slices.push_u32_le(at.to_u32())
+    job.slices.push_u32_le((1+parts.len()).to_u32())
+    job.slices.push_u32_le((r.data.len()-(at+7)/8).to_u32())
+    for i in 0u64..8 { job.slices.push_u32_le(if i < parts.len() { parts[i].data.len().to_u32() } else { 0u32 }) }
+    job.slices.push_bytes([0u8;16])
+    job.stream.push_bytes(payload)
+}
+
+priv fn vp_dxva_submit(mut job: DevicePicture, d: Vp8, h: VpHeader, probs: VpProbs,
+    first: u64, packet: [u8], sequence: u64) {
+    let c = d.config
+    let b = std.bytes.Bytes.with_capacity(1168)
+    b.push_u32_le(first.to_u32())
+    b.push_u32_le(d.width.to_u32())
+    b.push_u32_le(d.height.to_u32())
+    b.push_byte(job.slot.to_u8())
+    b.push_byte((yes(!h.key)|(h.version.to_u64()<<1)|(yes(h.visible)<<4)|(yes(h.clamp)<<5)).to_u8())
+    b.push_byte((yes(h.seg)|(yes(h.update_seg)<<1)|(yes(h.update_data)<<2)|(yes(c.absolute)<<3)).to_u8())
+    for v in c.quant { b.push_byte((v&255).to_u8()) }
+    for v in c.strength { b.push_byte((v&255).to_u8()) }
+    b.push_bytes(c.tree)
+    b.push_bytes([yes(h.simple).to_u8(),h.level.to_u8(),h.sharpness.to_u8(),yes(h.adjust).to_u8(),yes(h.update_filter).to_u8()])
+    for v in c.adjustments { b.push_byte((v&255).to_u8()) }
+    b.push_byte(h.partitions.trailing_zeros().to_u8())
+    b.push_byte(h.quant.to_u8())
+    for v in h.delta { b.push_byte((v&255).to_u8()) }
+    for i in [3u64,2,1] { b.push_byte(if d.slot[i] == 0 { 255u8 } else { (d.slot[i]-1).to_u8() }) }
+    b.push_bytes([yes(h.bias[2]).to_u8(),yes(h.bias[3]).to_u8(),yes(h.update).to_u8()])
+    b.push_bytes(probs.tokens)
+    b.push_byte(yes(h.skip).to_u8())
+    vp_device_probs(mut b,h,probs)
+    b.push_bytes([0u8;6])
+    b.push_u32_le((sequence%0xffffffff+1).to_u32())
+    job.parameters = move b
+    job.stream.push_bytes(packet)
+    dxva_slice(mut job,0,true)
+}
+
+priv fn vp_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput)
+    -> DevicePicture fails { Error } {
+    let .Vp8Video { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
+    let (tag_bits,start,end) = vp_frame_tag(mut decoder,packet)?
+    let w = decoder.width
+    let h = decoder.height
+    if (w|h)&1 != 0 || h > 2304 { fail .Unsupported }
+    let signal = video_signal(decoder.colors.container,2,2,6,false)
+    let matrix = hardware_matrix(signal,w.to_i64(),h.to_i64()) ?? { fail .Unsupported }
+    let format = SurfaceFormat { codec: tag("vp08"), profile: 0, matrix, signal, depth: 8,
+        width: w, height: h, left: 0, top: 0, display_w: w, display_h: h, surfaces: 6 }
+    if mode is .Active { format: previous } && previous != format { fail .Unsupported }
+    let r = vp_reader(packet[start..end])?
+    let probs = decoder.entropy
+    let header = vp_header(mut r,mut decoder.config,mut probs,tag_bits)?
+    if header.update { decoder.entropy = probs }
+    let parts = vp_partitions(packet[end..],header.partitions)?
+    let used = 0u64
+    for v in decoder.slot[1..4] { used |= 1u64<<v }
+    let slot = surface_slot(used,p.queued,format.surfaces)?
+    let job = DevicePicture { format, slot: slot-1, parameters: std.bytes.Bytes.new(), scaling: std.bytes.Bytes.new(),
+        slices: std.bytes.Bytes.new(), stream: std.bytes.Bytes.with_capacity(packet.len()+127) }
+    if backend == .Vaapi { vp_va_submit(mut job,decoder,header,probs,r,parts,packet[start..])? }
+    else { vp_dxva_submit(mut job,decoder,header,probs,end-start,packet,p.next_v) }
+    vp_refresh(mut decoder,header,slot)
+    p.v = .Vp8Video { decoder: move decoder }
+    p.starting = false
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    let frame = if header.visible { Frame { width: w, height: h, surface_slot: slot,
+        matrix: matrix.to_i64(), primaries: signal.primaries, transfer: signal.transfer } } else { Frame {} }
+    accept_video(mut p,move frame,display)?
+    move job
+}

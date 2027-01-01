@@ -1,5 +1,8 @@
 namespace player
 
+priv const VP_KEY_LUMA: [u8;4] = [145,156,163,128]
+priv const VP_KEY_CHROMA: [u8;3] = [142,114,183]
+
 @derive(Copy, Eq)
 pub struct VpMotion {
     x: i32 = 0
@@ -44,7 +47,7 @@ priv fn vp_y_mode(mut r: BoolReader, p: [u8], key: bool) -> u64 fails { Error } 
 }
 
 priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, left: VpMode) -> VpMode fails { Error } {
-    let y = if key { vp_y_mode(mut r,[145u8,156,163,128],true)? } else { vp_y_mode(mut r,p.y,false)? }
+    let y = if key { vp_y_mode(mut r,VP_KEY_LUMA,true)? } else { vp_y_mode(mut r,p.y,false)? }
     let m = VpMode { mode: y }
     if y == 4 {
         for i in 0u64..16 {
@@ -58,7 +61,7 @@ priv fn vp_intra_modes(mut r: BoolReader, key: bool, p: VpProbs, top: VpMode, le
         let map: [u8;4] = [0,2,3,1]
         m.blocks = [map[y];16]
     }
-    let uv: [u8;3] = if key { [142,114,183] } else { p.uv }
+    let uv: [u8;3] = if key { VP_KEY_CHROMA } else { p.uv }
     while m.chroma < 3 && boolean(mut r,uv[m.chroma])? { m.chroma += 1 }
     m
 }

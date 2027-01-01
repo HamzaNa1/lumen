@@ -124,6 +124,7 @@ priv struct VpConfig {
     strength: [i64;4] = [0;4]
     adjustments: [i64;8] = [0;8]
     seg: Vec<u8> = []
+    tree: [u8;3] = [0;3]
 }
 
 @derive(Copy)
@@ -131,6 +132,9 @@ priv struct VpHeader {
     key: bool
     visible: bool
     version: u8
+    clamp: bool = false
+    update_data: bool = false
+    update_filter: bool = false
     seg: bool = false
     update_seg: bool = false
     seg_prob: [u8;3] = [255;3]
@@ -155,24 +159,27 @@ priv struct VpHeader {
 priv fn vp_header(mut r: BoolReader, mut c: VpConfig, mut p: VpProbs, tag: u64) -> VpHeader fails { Error } {
     let h = VpHeader { key: tag&1 == 0, visible: tag&16 != 0, version: ((tag>>1)&7).to_u8() }
     if h.version > 3 { fail .Unsupported }
-    if h.key { let _ = literal(mut r,2)? }
+    if h.key { h.clamp = literal(mut r,2)?&1 != 0 }
     h.seg = boolean(mut r,128)?
     if h.seg {
         h.update_seg = boolean(mut r,128)?
-        if boolean(mut r,128)? {
+        h.update_data = boolean(mut r,128)?
+        if h.update_data {
             c.absolute = boolean(mut r,128)?
             for i in 0u64..4 { c.quant[i] = if boolean(mut r,128)? { vp_delta(mut r,7)? } else { 0 } }
             for i in 0u64..4 { c.strength[i] = if boolean(mut r,128)? { vp_delta(mut r,6)? } else { 0 } }
         }
         if h.update_seg {
             for i in 0u64..3 { if boolean(mut r,128)? { h.seg_prob[i] = literal(mut r,8)?.to_u8() } }
+            c.tree = h.seg_prob
         }
     }
     h.simple = boolean(mut r,128)?
     h.level = literal(mut r,6)?.to_i64()
     h.sharpness = literal(mut r,3)?.to_i64()
     h.adjust = boolean(mut r,128)?
-    if h.adjust && boolean(mut r,128)? {
+    h.update_filter = h.adjust && boolean(mut r,128)?
+    if h.update_filter {
         for i in 0u64..8 { if boolean(mut r,128)? { c.adjustments[i] = vp_delta(mut r,6)? } }
     }
     h.partitions = 1u64<<literal(mut r,2)?
