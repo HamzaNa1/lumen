@@ -213,4 +213,3 @@ pub fn Playback.supply_dxva(mut p: Playback, move packet: Vec<u8>, fmt: DxvaForm
     -> Option<DxvaPicture> needs { std.tasks.Tasks } fails { Error } {
     supply_input(mut p,[],move packet,.None,.Some(fmt))?
 }
-

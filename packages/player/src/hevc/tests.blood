@@ -375,47 +375,55 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
     }
 }
 
-test "DXVA readback failure resumes software at the first unsent B picture" {
+test "DXVA format changes and readback failures resume software at the first unsent B picture" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
-        let movie = index(data)?
-        movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
-        let selection = Selection { audio: 0 }
-        let p = Playback.open_deferred(move movie,selection)?
-        let .Some(fmt) = p.dxva_format() else { fail Error.Video }
-        let reference = index(data)?
-        reference.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
-        let direct = Playback.open(move reference,selection)?
-        let sent = 0u64
-        loop {
-            match p.advance()? {
-                .End => fail Error.Truncated
-                .Index { .. } => fail Error.Malformed
-                .Read { sample } => {
-                    let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                    let _ = p.supply_dxva(move bytes,fmt)?
-                }
-                .Present { chunk } => {
-                    if sent == 4 {
-                        assert chunk.frame.dxva() && !chunk.frame.read_dxva(RgbBuffer.empty(),|_,mut _| false)
-                        assert selection.seconds == chunk.start
-                        break
+        for format_change in [true,false] {
+            let data = std.sys.Fs.read("tests/fixtures/motion-hevc.mp4")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let selection = Selection { audio: 0 }
+            let p = Playback.open_deferred(move movie,selection)?
+            let .Some(fmt) = p.dxva_format() else { fail Error.Video }
+            let reference = index(data)?
+            reference.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let direct = Playback.open(move reference,selection)?
+            let sent = 0u64
+            loop {
+                match p.advance()? {
+                    .End => fail Error.Truncated
+                    .Index { .. } => fail Error.Malformed
+                    .Read { sample } => {
+                        let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                        if format_change && sent >= 4 {
+                            let previous = fmt
+                            previous.depth = 8
+                            assert (try p.supply_dxva(move bytes,previous)) is .Err(.Unsupported)
+                            break
+                        }
+                        let _ = p.supply_dxva(move bytes,fmt)?
                     }
-                    let expected = present(mut direct,data)?
-                    assert chunk.end == expected.end
-                    selection.seconds = chunk.end
-                    sent += 1
+                    .Present { chunk } => {
+                        if !format_change && sent == 4 {
+                            assert chunk.frame.dxva() && !chunk.frame.read_dxva(RgbBuffer.empty(),|_,mut _| false)
+                            assert selection.seconds == chunk.start
+                            break
+                        }
+                        let expected = present(mut direct,data)?
+                        assert chunk.end == expected.end
+                        selection.seconds = chunk.end
+                        sent += 1
+                    }
                 }
             }
-        }
-        p.seek(selection)?
-        let renderer = VideoRenderer.new()
-        for _ in 0u64..10 {
-            let expected = present(mut direct,data)?
-            let recovered = present(mut p,data)?
-            assert !recovered.frame.dxva() && recovered.start == expected.start && recovered.end == expected.end
-            renderer.render(mut recovered.frame,0,0)
-            assert recovered.frame.rgba() == expected.frame.rgba()
+            p.seek(selection)?
+            let renderer = VideoRenderer.new()
+            for _ in 0u64..10 {
+                let expected = present(mut direct,data)?
+                let recovered = present(mut p,data)?
+                assert !recovered.frame.dxva() && recovered.start == expected.start && recovered.end == expected.end
+                renderer.render(mut recovered.frame,0,0)
+                assert recovered.frame.rgba() == expected.frame.rgba()
+            }
         }
     }
 }
