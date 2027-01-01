@@ -67,16 +67,17 @@ pub fn Frame.surface_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
 
 @inline
 pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, height: u64,
-    read: (u64,mut [u8]) -> bool, format: Option<SurfaceFormat> = .None) -> bool {
+    read: (u64,mut [u8]) -> bool, format: Option<SurfaceFormat> = .None, direct: bool = false) -> bool {
     if !frame.hardware() || !frame.pixels.is_empty() || !frame.expanded.is_empty() || !frame.source.bytes.is_empty() ||
         width == 0 || height == 0 || width > 4096 || height > 2304 ||
         width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
-    if cropped(frame.transform) && (width != frame.width || height != frame.height) { return false }
+    if (direct || cropped(frame.transform)) && (width != frame.width || height != frame.height) { return false }
+    if direct && format is .None { return false }
     let len = width*height*4
     let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
     let signal = VideoSignal {}
     let bytes = len
-    if format is .Some(f) && f.plane_range() != 0 {
+    if format is .Some(f) && (direct || f.plane_range() != 0) {
         if (f.depth != 8 && f.depth != 10) || frame.depth != f.depth.to_i64() { return false }
         bytes = if f.depth == 10 { width*height*3 } else { width*height*3/2 }
         signal = f.signal

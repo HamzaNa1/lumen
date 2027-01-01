@@ -5,7 +5,7 @@ priv shareable extern service VideoHost {
         left: u32, top: u32, display_w: u32, display_h: u32, plane_range: u32) -> u64 = "lumen_video_open"
     fn submit(handle: u64, slot: u32, parameters: [u8], scaling: [u8],
         slices: [u8], stream: [u8]) -> i32 = "lumen_video_submit"
-    fn read(handle: u64, slot: u32, width: u32, height: u32, mut rgba: [u8]) -> i32 = "lumen_video_read"
+    fn read(handle: u64, slot: u32, width: u32, height: u32, direct: u32, mut pixels: [u8]) -> i32 = "lumen_video_read"
     fn close(handle: u64) = "lumen_video_close"
 }
 
@@ -23,10 +23,13 @@ priv fn video_device(p: player.Playback) -> VideoDevice {
     VideoDevice { mode: p.hardware_mode(video_input()) }
 }
 
+@derive(Copy, Eq)
+priv enum TransferMode { Scaled, FullSize, Direct }
+
 priv struct VideoDevice {
     handle: u64 = 0
     mode: player.HardwareMode = .Software
-    full_size: bool = false
+    transfer: TransferMode = .Scaled
 }
 
 priv fn release_video(mut device: VideoDevice) needs { VideoHost } {
@@ -53,18 +56,18 @@ priv fn submit_picture(mut device: VideoDevice, job: player.DevicePicture) -> bo
 priv fn read_picture(mut device: VideoDevice, mut frame: player.Frame, move buffer: player.RgbBuffer, target: VideoTarget) -> bool needs { VideoHost } {
     if device.handle != 0 && device.mode is .Active { format } {
         let handle = device.handle
-        let (w,h) = if device.full_size { (frame.width,frame.height) } else { frame.surface_size(target.width,target.height) }
-        if frame.read_surface(move buffer,w,h,|slot,mut pixels| {
-            VideoHost.read(handle,slot.to_u32(),w.to_u32(),h.to_u32(),mut pixels) != 0
-        },.Some(format)) { return true }
-        if w == frame.width && h == frame.height { return false }
-        // A driver may accept the native frame but reject a particular scaling ratio.
-        device.full_size = true
-        let width = frame.width
-        let height = frame.height
-        return frame.read_surface(player.RgbBuffer.empty(),width,height,|slot,mut pixels| {
-            VideoHost.read(handle,slot.to_u32(),width.to_u32(),height.to_u32(),mut pixels) != 0
-        },.Some(format))
+        loop {
+            let mode = device.transfer
+            let (w,h) = if mode == .Scaled { frame.surface_size(target.width,target.height) } else { (frame.width,frame.height) }
+            let direct = mode == .Direct
+            if frame.read_surface(std.mem.replace(mut buffer,player.RgbBuffer.empty()),w,h,|slot,mut pixels| {
+                VideoHost.read(handle,slot.to_u32(),w.to_u32(),h.to_u32(),if direct { 1u32 } else { 0u32 },mut pixels) != 0
+            },.Some(format),direct) { return true }
+            // Some drivers decode successfully but reject scaling or RGB conversion.
+            if w != frame.width || h != frame.height { device.transfer = .FullSize }
+            else if !direct && format.depth <= 10 && (format.plane_range() == 0 || video_input() == .Vaapi) { device.transfer = .Direct }
+            else { return false }
+        }
     }
     false
 }

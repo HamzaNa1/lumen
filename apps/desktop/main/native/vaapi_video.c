@@ -104,7 +104,9 @@ static int open_device(Decoder *d, const char *path, VAProfile profile) {
     d->allocated = 1;
     if (d->vaCreateContext(d->dpy, d->config, (int)d->width, (int)d->height, VA_PROGRESSIVE,
                            d->frames, (int)d->count, &d->context)) return 0;
-    return !d->vaCreateConfig(d->dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &d->processing);
+    if (d->vaCreateConfig(d->dpy, VAProfileNone, VAEntrypointVideoProc, NULL, 0, &d->processing))
+        d->processing = VA_INVALID_ID;
+    return 1;
 }
 
 uintptr_t lumen_video_open(uint32_t codec, uint32_t profile, uint32_t matrix, uint32_t coded_w, uint32_t coded_h,
@@ -337,6 +339,7 @@ int lumen_video_submit(uintptr_t handle, uint32_t slot, const uint8_t *params, s
 }
 
 static int prepare_output(Decoder *d, uint32_t width, uint32_t height) {
+    if (d->processing == VA_INVALID_ID) return 0;
     if (d->vpp != VA_INVALID_ID && d->output_width == width && d->output_height == height) return 1;
     clear_output(d);
     const uint32_t formats[] = {VA_FOURCC_RGBA, VA_FOURCC_BGRA};
@@ -365,19 +368,22 @@ static int prepare_output(Decoder *d, uint32_t width, uint32_t height) {
     return 0;
 }
 
-static int copy_image(Decoder *d, const VAImage *image, uint8_t *out) {
-    size_t width = d->output_width, height = d->output_height;
-    if (d->plane_range) {
-        size_t row = width * (d->depth == 10 ? 2 : 1);
-        if (image->num_planes != 2 || image->format.fourcc != d->fourcc || image->width < width || image->height < height) return 0;
+static int copy_image(Decoder *d, const VAImage *image, VARectangle region, uint8_t *out) {
+    size_t width = region.width, height = region.height;
+    if (d->fourcc == VA_FOURCC_NV12 || d->fourcc == VA_FOURCC_P010) {
+        size_t sample = d->depth == 10 ? 2 : 1, row = width * sample;
+        size_t left = (size_t)region.x * sample, start[2];
+        if (image->num_planes != 2 || image->format.fourcc != d->fourcc ||
+            image->width < region.x + width || image->height < region.y + height) return 0;
         for (int i = 0; i < 2; ++i) {
-            if (image->pitches[i] < row ||
-                image->offsets[i] + (size_t)image->pitches[i] * ((height >> i) - 1) + row > image->data_size) return 0;
+            size_t pitch = image->pitches[i];
+            start[i] = image->offsets[i] + pitch * (region.y >> i) + left;
+            if (pitch < left + row || start[i] + pitch * ((height >> i) - 1) + row > image->data_size) return 0;
         }
         void *base = NULL;
         if (d->vaMapBuffer(d->dpy, image->buf, &base)) return 0;
         if (base) for (int i = 0; i < 2; ++i) {
-            const uint8_t *src = (const uint8_t *)base + image->offsets[i];
+            const uint8_t *src = (const uint8_t *)base + start[i];
             for (size_t y = 0; y < (height >> i); ++y) {
                 memcpy(out, src + y * image->pitches[i], row);
                 out += row;
@@ -415,11 +421,41 @@ static int copy_image(Decoder *d, const VAImage *image, uint8_t *out) {
     return !d->vaUnmapBuffer(d->dpy, image->buf) && base;
 }
 
-int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t height, uint8_t *out, size_t length) {
+static int download(Decoder *d, VASurfaceID source, VARectangle region, uint8_t *out) {
+    VAStatus status = d->sync_surface ? d->sync_surface(d->dpy, source, 500000000) : VA_STATUS_ERROR_UNIMPLEMENTED;
+    if (status == VA_STATUS_ERROR_UNIMPLEMENTED) status = d->vaSyncSurface(d->dpy, source);
+    if (status) return 0;
+    if (d->staging.image_id == VA_INVALID_ID) {
+        VAImage image;
+        if (!d->vaDeriveImage(d->dpy, source, &image)) {
+            int ok = copy_image(d, &image, region, out);
+            d->vaDestroyImage(d->dpy, image.image_id);
+            if (ok) return 1;
+        }
+        uint32_t bits = d->fourcc == VA_FOURCC_NV12 ? 12 : d->fourcc == VA_FOURCC_P010 ? 24 : 32;
+        VAImageFormat f = {.fourcc = d->fourcc, .byte_order = VA_LSB_FIRST, .bits_per_pixel = bits,
+                           .depth = bits == 32 ? 32u : 0u};
+        VAImage staging;
+        if (d->vaCreateImage(d->dpy, &f, (int)d->output_width, (int)d->output_height, &staging)) return 0;
+        d->staging = staging;
+    }
+    return !d->vaGetImage(d->dpy, source, 0, 0, d->output_width, d->output_height, d->staging.image_id) && copy_image(d, &d->staging, region, out);
+}
+
+int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t height, uint32_t direct, uint8_t *out, size_t length) {
     Decoder *d = (Decoder *)handle;
     if (!d || !out || slot >= d->count || !width || !height || (width | height) & 1 ||
         width > d->crop.width || height > d->crop.height) return 0;
     size_t pixels = (size_t)width * height;
+    if (direct) {
+        if (width != d->crop.width || height != d->crop.height ||
+            length != pixels * 3 / (d->depth == 10 ? 1 : 2)) return 0;
+        if (d->vpp != VA_INVALID_ID) clear_output(d);
+        d->fourcc = d->depth == 10 ? VA_FOURCC_P010 : VA_FOURCC_NV12;
+        d->output_width = d->width;
+        d->output_height = d->height;
+        return download(d, d->frames[slot], d->crop, out);
+    }
     size_t bytes = d->plane_range ? pixels * 3 / (d->depth == 10 ? 1 : 2) : pixels * 4;
     if (length != bytes || !prepare_output(d, width, height)) return 0;
     VARectangle rect = {0, 0, (uint16_t)width, (uint16_t)height};
@@ -438,21 +474,5 @@ int lumen_video_read(uintptr_t handle, uint32_t slot, uint32_t width, uint32_t h
     if (d->vaCreateBuffer(d->dpy, d->vpp, VAProcPipelineParameterBufferType, sizeof(p), 1, &p, &process)) return 0;
     int ok = submit(d, d->vpp, d->output, &process, 1);
     d->vaDestroyBuffer(d->dpy, process);
-    if (!ok) return 0;
-    VAStatus status = d->sync_surface ? d->sync_surface(d->dpy, d->output, 500000000) : VA_STATUS_ERROR_UNIMPLEMENTED;
-    if (status == VA_STATUS_ERROR_UNIMPLEMENTED) status = d->vaSyncSurface(d->dpy, d->output);
-    if (status) return 0;
-    if (d->staging.image_id == VA_INVALID_ID) {
-        VAImage image;
-        if (!d->vaDeriveImage(d->dpy, d->output, &image)) {
-            ok = copy_image(d, &image, out);
-            d->vaDestroyImage(d->dpy, image.image_id);
-            if (ok) return 1;
-        }
-        uint32_t bits = !d->plane_range ? 32 : d->depth == 10 ? 24 : 12;
-        VAImageFormat f = {.fourcc = d->fourcc, .byte_order = VA_LSB_FIRST, .bits_per_pixel = bits,
-                           .depth = d->plane_range ? 0u : 32u};
-        if (d->vaCreateImage(d->dpy, &f, (int)width, (int)height, &d->staging)) return 0;
-    }
-    return !d->vaGetImage(d->dpy, d->output, 0, 0, width, height, d->staging.image_id) && copy_image(d, &d->staging, out);
+    return ok && download(d, d->output, rect, out);
 }

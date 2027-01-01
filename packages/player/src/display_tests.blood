@@ -144,7 +144,7 @@ priv fn check_device_color(signal: VideoSignal, bits: i64, scaled: bool) needs {
                 else { raw[i] = codes[j].to_u8() }
             }
             true
-        },.Some(fmt))
+        },.Some(fmt),fmt.plane_range() == 0)
         renderer.finish_surface(mut frame)
         let (tw,th,pixels) = frame.texture()
         assert tw == w && th == h && pixels == reference.rgba()
@@ -154,6 +154,10 @@ priv fn check_device_color(signal: VideoSignal, bits: i64, scaled: bool) needs {
 
 test "The SDR surface respects HDR transfer metadata and display primaries" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
+        for depth in [8i64,10] {
+            check_device_color(VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 },depth,false)
+            check_device_color(VideoSignal { primaries: 6, transfer: 6, matrix: 6, range: 1 },depth,false)
+        }
         for scaled in [true,false] {
             check_device_color(VideoSignal { primaries: 9, transfer: 16, matrix: 9, range: 1 },10,scaled)
             check_device_color(VideoSignal { primaries: 9, transfer: 18, matrix: 9, range: 1 },10,scaled)
