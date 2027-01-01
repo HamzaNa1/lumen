@@ -215,6 +215,28 @@ test "Reducing a picture to the desktop window filters both axes and preserves t
     }
 }
 
+test "interleaved chroma matches individual groups at both sample sites and row edges" {
+    for width in 1u64..38 {
+        let bytes = Vec.filled(2*width,0u8)
+        let wide = Vec.filled(2*width,0i16)
+        for i in 0u64..bytes.len() {
+            bytes[i] = ((i*117+53)&255).to_u8()
+            wide[i] = ((i*1947+359)&4095).to_i16()
+        }
+        let count = (width+1)/2
+        for center in [false,true] {
+            let expected = Vec.filled(count*8,0i16)
+            let line = Vec.filled(count*8,0i16)
+            for k in 0u64..count { chroma_line(mut expected,bytes,[],0,width,width,128,center,k,k+1) }
+            chroma_line(mut line,bytes,[],0,width,width,128,center)
+            assert line == expected
+            for k in 0u64..count { chroma_line(mut expected,[],wide,0,width,width,2048,center,k,k+1) }
+            chroma_line(mut line,[],wide,0,width,width,2048,center)
+            assert line == expected
+        }
+    }
+}
+
 test "cropped 10-bit chroma and window filtering agree at boundaries between row workers" {
     provide { std.tasks.PoolTasks } {
         let w = 1026u64
