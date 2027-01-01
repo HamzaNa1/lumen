@@ -18,7 +18,7 @@ pub struct Frame {
     priv has_alpha: bool = false
     priv texture_width: u64 = 0
     priv texture_height: u64 = 0
-    priv dxva_slot: u64 = 0
+    priv surface_slot: u64 = 0
 }
 
 pub fn Frame.empty() -> Frame { Frame {} }
@@ -73,7 +73,7 @@ pub struct RgbBuffer {
 pub fn RgbBuffer.empty() -> RgbBuffer { RgbBuffer {} }
 
 pub fn Frame.take_rgb(mut frame: Frame) -> RgbBuffer {
-    if frame.dxva() && frame.texture_width != 0 {
+    if frame.hardware() && frame.texture_width != 0 {
         frame.texture_width = 0
         frame.texture_height = 0
         return RgbBuffer { pixels: std.mem.replace(mut frame.expanded,[]) }

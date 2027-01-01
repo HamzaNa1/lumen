@@ -1,13 +1,13 @@
 namespace player
 
-priv fn dxva_format(decoder: Hevc) -> Option<DxvaFormat> {
+priv fn dxva_format(decoder: Hevc) -> Option<SurfaceFormat> {
     let s = decoder.config.s
     if !decoder.colors.deferred || s.id < 0 || (s.profile != 1 && s.profile != 2) ||
         s.format != 1 || s.interlaced || s.depth != s.chroma_depth || (s.depth != 8 && s.depth != 10) ||
         s.width > 4096 || s.height > 2304 || (s.display_w|s.display_h)&1 != 0 { return .None }
     let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)
     let matrix = hardware_matrix(signal,s.display_w,s.display_h) ?? { return .None }
-    .Some(DxvaFormat {
+    .Some(SurfaceFormat {
         codec: tag("hvc1"), profile: s.profile.to_u32(), matrix,
         width: s.width.to_u64(), height: s.height.to_u64(), left: s.left.to_u64(), top: s.top.to_u64(),
         display_w: s.display_w.to_u64(), display_h: s.display_h.to_u64(), depth: s.depth.to_u64(),
@@ -26,7 +26,7 @@ priv fn dxva_references(mut b: std.bytes.Bytes, dpb: [HPicture], slice: HSlice) 
             if r.used { fail .Video }
             continue
         }
-        let slot = dpb[i].dxva_slot
+        let slot = dpb[i].surface_slot
         if slot == 0 || slot > 18 { fail .Video }
         refs[i] = (slot-1).to_u8() | if r.long { 128u8 } else { 0u8 }
         if !r.used { continue }
@@ -63,7 +63,7 @@ priv fn dxva_parameters(d: Hevc, pic: HPicture, units: [HSliceUnit]) -> std.byte
     b.push_u16_le((s.width>>s.min_cu).to_u16())
     b.push_u16_le((s.height>>s.min_cu).to_u16())
     b.push_u16_le((s.format|((s.depth-8)<<3)|((s.chroma_depth-8)<<6)|((s.poc_bits-4)<<9)).to_u16())
-    b.push_byte((pic.dxva_slot-1).to_u8())
+    b.push_byte((pic.surface_slot-1).to_u8())
     b.push_byte((s.buffers-1).to_u8())
     b.push_byte((s.min_cu-3).to_u8())
     b.push_byte((s.ctb-s.min_cu).to_u8())
@@ -121,10 +121,10 @@ priv fn dxva_scaling(cfg: HConfig) -> std.bytes.Bytes {
     move b
 }
 
-priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], format: DxvaFormat) -> DxvaPicture fails { Error } {
+priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], format: SurfaceFormat) -> DevicePicture fails { Error } {
     let parameters = dxva_parameters(d,pic,units)?
-    let job = DxvaPicture {
-        format, slot: pic.dxva_slot-1, parameters, scaling: dxva_scaling(d.config),
+    let job = DevicePicture {
+        format, slot: pic.surface_slot-1, parameters, scaling: dxva_scaling(d.config),
         stream: std.bytes.Bytes.with_capacity(packet.len()+units.len()*3+127),
         slices: std.bytes.Bytes.with_capacity(units.len()*10)
     }
@@ -135,23 +135,23 @@ priv fn dxva_picture(d: Hevc, pic: HPicture, units: [HSliceUnit], packet: [u8], 
     move job
 }
 
-priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: DxvaMode) -> Option<DxvaPicture> fails { Error } {
+priv fn hevc_dxva(mut p: Playback, packet: [u8], mode: HardwareMode) -> Option<DevicePicture> fails { Error } {
     let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
     let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Unsupported }
     let pic = HPicture { yuv: [] }
     let units = h_headers(mut decoder,mut p.queued,packet,mut pic)?
     let frame = Frame {}
-    let result: Option<DxvaPicture> = .None
+    let result: Option<DevicePicture> = .None
     if !units.is_empty() {
         let fmt = dxva_format(decoder) ?? { fail .Unsupported }
         if mode is .Active { format } && format != fmt { fail .Unsupported }
         let used = 0u64
-        for ref in decoder.dpb { used |= 1u64<<ref.dxva_slot }
-        pic.dxva_slot = dxva_slot(used,p.queued,fmt.surfaces)?
+        for ref in decoder.dpb { used |= 1u64<<ref.surface_slot }
+        pic.surface_slot = surface_slot(used,p.queued,fmt.surfaces)?
         result = .Some(dxva_picture(decoder,pic,units,packet,fmt)?)
         if display && pic.output {
             frame = Frame { width: fmt.display_w, height: fmt.display_h, depth: fmt.depth.to_i64(),
-                pixel_aspect: decoder.config.s.aspect, dxva_slot: pic.dxva_slot, matrix: fmt.matrix.to_i64(), primaries: 1, transfer: 1 }
+                pixel_aspect: decoder.config.s.aspect, surface_slot: pic.surface_slot, matrix: fmt.matrix.to_i64(), primaries: 1, transfer: 1 }
         }
         h_store(mut decoder,move pic)?
     }

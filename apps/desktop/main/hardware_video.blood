@@ -1,0 +1,73 @@
+namespace desktop
+
+priv shareable extern service VideoHost {
+    fn open(codec: u32, profile: u32, matrix: u32, width: u32, height: u32, depth: u32, count: u32,
+        left: u32, top: u32, display_w: u32, display_h: u32) -> u64 = "lumen_video_open"
+    fn submit(handle: u64, slot: u32, parameters: [u8], scaling: [u8],
+        slices: [u8], stream: [u8]) -> i32 = "lumen_video_submit"
+    fn read(handle: u64, slot: u32, width: u32, height: u32, mut rgba: [u8]) -> i32 = "lumen_video_read"
+    fn close(handle: u64) = "lumen_video_close"
+}
+
+priv fn video_backend() -> str {
+    if std.os.target() == std.os.Os.MacOs { "VideoToolbox" } else { "D3D11" }
+}
+
+priv fn video_input() -> player.HardwareInput {
+    if std.os.target() == std.os.Os.MacOs { .Packet } else { .Dxva }
+}
+
+priv fn video_device(p: player.Playback) -> VideoDevice {
+    let device = VideoDevice {}
+    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) { device.mode = p.hardware_mode(video_input()) }
+    device
+}
+
+priv struct VideoDevice {
+    handle: u64 = 0
+    mode: player.HardwareMode = .Software
+    full_size: bool = false
+}
+
+priv fn release_video(mut device: VideoDevice) needs { VideoHost } {
+    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) && device.handle != 0 {
+        VideoHost.close(device.handle)
+    }
+    device = VideoDevice {}
+}
+
+priv fn submit_picture(mut device: VideoDevice, job: player.DevicePicture) -> bool needs { VideoHost } {
+    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) {
+        if device.mode == .Pending {
+            let f = job.format
+            device.handle = VideoHost.open(f.codec,f.profile,f.matrix,f.width.to_u32(),f.height.to_u32(),f.depth.to_u32(),f.surfaces.to_u32(),
+                f.left.to_u32(),f.top.to_u32(),f.display_w.to_u32(),f.display_h.to_u32())
+            if device.handle == 0 { return false }
+            device.mode = .Active { format: f }
+        }
+        if device.handle == 0 { return false }
+        let status = VideoHost.submit(device.handle,job.slot.to_u32(),job.parameters,job.scaling,job.slices,job.stream)
+        if status < 0 { release_video(mut device) }
+        return status > 0
+    }
+    false
+}
+
+priv fn read_picture(mut device: VideoDevice, mut frame: player.Frame, move buffer: player.RgbBuffer, target: VideoTarget) -> bool needs { VideoHost } {
+    if (std.os.target() == std.os.Os.Windows || std.os.target() == std.os.Os.MacOs) && device.handle != 0 {
+        let handle = device.handle
+        let (w,h) = if device.full_size { (frame.width,frame.height) } else { frame.surface_size(target.width,target.height) }
+        if frame.read_surface(move buffer,w,h,|slot,mut pixels| {
+            VideoHost.read(handle,slot.to_u32(),w.to_u32(),h.to_u32(),mut pixels) != 0
+        }) { return true }
+        if w == frame.width && h == frame.height { return false }
+        // A driver may accept the native frame but reject a particular scaling ratio.
+        device.full_size = true
+        let width = frame.width
+        let height = frame.height
+        return frame.read_surface(player.RgbBuffer.empty(),width,height,|slot,mut pixels| {
+            VideoHost.read(handle,slot.to_u32(),width.to_u32(),height.to_u32(),mut pixels) != 0
+        })
+    }
+    false
+}

@@ -882,7 +882,7 @@ priv fn run_desktop(commands: std.sync.Channel<DecodeRequest>, frames: std.sync.
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, D3D11, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
+        provide { PlayerTransfer, AudioSocket, AudioMemory, AudioQueue, WaveOut, VideoHost, std.sys.Host, std.tasks.PoolTasks, net.Http, db.Native, FontConfig, WinWake, ui.WindowHost, ui.desktop.Host.Live } {
             let commands = std.sync.Channel.new<DecodeRequest>(1)
             let raw = std.sync.Channel.new<Decoded>(1)
             let frames = std.sync.Channel.new<Decoded>(1)

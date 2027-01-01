@@ -329,7 +329,7 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
             }
             if name == "motion-hevc.mp4" { in_band_hevc(mut movie.tracks[0]) }
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
-            let mode = p.dxva_mode()
+            let mode = p.hardware_mode()
             assert mode == .Pending
             let decoded = 0u64
             let owners = [0u64;18]
@@ -341,7 +341,7 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                     .Index { .. } => fail Error.Malformed
                     .Read { sample } => {
                         let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                        let .Some(job) = p.supply_dxva(move bytes,mode)? else { fail Error.Video }
+                        let .Some(job) = p.supply_hardware(move bytes,mode)? else { fail Error.Video }
                         let fmt = job.format
                         assert fmt.depth == 10 && fmt.display_w > 0 && fmt.display_h > 0
                         mode = .Active { format: fmt }
@@ -376,10 +376,10 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
                     }
                     .Present { chunk } => {
                         if chunk.frame.width == 0 { continue }
-                        assert chunk.frame.dxva_slot > 0 && owners[chunk.frame.dxva_slot-1] == order[shown]+1
+                        assert chunk.frame.surface_slot > 0 && owners[chunk.frame.surface_slot-1] == order[shown]+1
                         let frame = move chunk.frame
-                        let (w,h) = frame.dxva_size(1278,1360)
-                        assert frame.read_dxva(RgbBuffer.empty(),w,h,|slot,mut pixels| {
+                        let (w,h) = frame.surface_size(1278,1360)
+                        assert frame.read_surface(RgbBuffer.empty(),w,h,|slot,mut pixels| {
                             pixels[0] = owners[slot].to_u8()
                             true
                         })
@@ -393,12 +393,12 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
             if name == "motion-hevc.mp4" {
                 // The second IDR has no parameter sets. Only that IDR should reach the device.
                 p.seek(Selection { seconds: 0.512, audio: 0 })?
-                assert p.dxva_mode() == .Pending
+                assert p.hardware_mode() == .Pending
                 for (i,picture) in [(12u64,false),(0u64,false),(12u64,true)] {
                     let .Read { sample } = p.advance()? else { fail Error.Video }
                     assert sample.offset == p.movie.tracks[0].samples[i].offset
                     let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                    assert (p.supply_dxva(move bytes,.Pending)? is .Some(_)) == picture
+                    assert (p.supply_hardware(move bytes,.Pending)? is .Some(_)) == picture
                 }
             }
         }
@@ -406,15 +406,15 @@ test "DXVA keeps HEVC references and queued B pictures on distinct surfaces in p
 }
 
 test "DXVA sizes the transfer to the view and preserves source geometry across resizes" {
-    let frame = Frame { width: 3840, height: 2160, dxva_slot: 2 }
-    assert frame.dxva_size(0,0) == (3840u64,2160u64)
-    assert frame.dxva_size(4096,2400) == (3840u64,2160u64)
-    assert frame.dxva_size(2560,1440) == (2560u64,1440u64)
-    assert frame.dxva_size(1920,720) == (1280u64,720u64)
-    let (w,h) = frame.dxva_size(1278,1360)
+    let frame = Frame { width: 3840, height: 2160, surface_slot: 2 }
+    assert frame.surface_size(0,0) == (3840u64,2160u64)
+    assert frame.surface_size(4096,2400) == (3840u64,2160u64)
+    assert frame.surface_size(2560,1440) == (2560u64,1440u64)
+    assert frame.surface_size(1920,720) == (1280u64,720u64)
+    let (w,h) = frame.surface_size(1278,1360)
     assert w == 1280 && h == 720
-    assert !frame.read_dxva(RgbBuffer.empty(),w,h,|_,mut _| false)
-    assert frame.read_dxva(RgbBuffer.empty(),w,h,|slot,mut pixels| {
+    assert !frame.read_surface(RgbBuffer.empty(),w,h,|_,mut _| false)
+    assert frame.read_surface(RgbBuffer.empty(),w,h,|slot,mut pixels| {
         pixels[0] = 87
         slot == 1 && pixels.len() == 1280*720*4
     })
@@ -433,7 +433,7 @@ test "DXVA format changes and readback failures resume software at the first uns
             movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
             let selection = Selection { audio: 0 }
             let p = Playback.open_deferred(move movie,selection)?
-            let mode = p.dxva_mode()
+            let mode = p.hardware_mode()
             assert mode == .Pending
             let reference = index(data)?
             reference.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
@@ -448,15 +448,15 @@ test "DXVA format changes and readback failures resume software at the first uns
                         if format_change && sent >= 4 {
                             let .Active { format } = mode else { fail Error.Video }
                             format.depth = 8
-                            assert (try p.supply_dxva(move bytes,.Active { format })) is .Err(.Unsupported)
+                            assert (try p.supply_hardware(move bytes,.Active { format })) is .Err(.Unsupported)
                             break
                         }
-                        if p.supply_dxva(move bytes,mode)? is .Some(job) { mode = .Active { format: job.format } }
+                        if p.supply_hardware(move bytes,mode)? is .Some(job) { mode = .Active { format: job.format } }
                     }
                     .Present { chunk } => {
                         if !format_change && sent == 4 {
-                            let (w,h) = chunk.frame.dxva_size(0,0)
-                            assert chunk.frame.dxva() && !chunk.frame.read_dxva(RgbBuffer.empty(),w,h,|_,mut _| false)
+                            let (w,h) = chunk.frame.surface_size(0,0)
+                            assert chunk.frame.hardware() && !chunk.frame.read_surface(RgbBuffer.empty(),w,h,|_,mut _| false)
                             assert selection.seconds == chunk.start
                             break
                         }
@@ -472,7 +472,7 @@ test "DXVA format changes and readback failures resume software at the first uns
             for _ in 0u64..10 {
                 let expected = present(mut direct,data)?
                 let recovered = present(mut p,data)?
-                assert !recovered.frame.dxva() && recovered.start == expected.start && recovered.end == expected.end
+                assert !recovered.frame.hardware() && recovered.start == expected.start && recovered.end == expected.end
                 renderer.render(mut recovered.frame,0,0)
                 assert recovered.frame.rgba() == expected.frame.rgba()
             }
@@ -488,13 +488,13 @@ test "DXVA leaves HDR, non-420 video and pixel transforms with the software rend
             let high = name == "motion-hevc.mp4"
             movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: if high { 16i64 } else { 1i64 }, matrix: 1, range: 1 }
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
-            assert p.dxva_mode() == .Software
+            assert p.hardware_mode() == .Software
             if high {
                 let clip = Playback.into_index(move p)
                 clip.tracks[0].signal.transfer = 1
                 clip.tracks[0].layout.flip_x = true
                 let rotated = Playback.open_deferred(move clip,Selection { audio: 0 })?
-                assert rotated.dxva_mode() == .Software
+                assert rotated.hardware_mode() == .Software
             }
         }
     }

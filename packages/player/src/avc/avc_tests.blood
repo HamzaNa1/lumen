@@ -421,7 +421,7 @@ test "AVC hardware decode preserves reference slots through B-frame reorder, cro
             let w = track.width
             let h = track.height
             let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
-            let mode = p.dxva_mode()
+            let mode = p.hardware_mode()
             assert mode == .Pending
             let decoded = 0u64
             let shown = 0u64
@@ -432,7 +432,7 @@ test "AVC hardware decode preserves reference slots through B-frame reorder, cro
                     .Index { .. } => fail Error.Malformed
                     .Read { sample } => {
                         let bytes = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
-                        let .Some(job) = p.supply_dxva(move bytes,mode)? else { fail Error.Video }
+                        let .Some(job) = p.supply_hardware(move bytes,mode)? else { fail Error.Video }
                         let fmt = job.format
                         assert fmt.depth == 8 && fmt.display_w == w && fmt.display_h == h
                         assert fmt.width%16 == 0 && fmt.height%16 == 0
@@ -459,19 +459,19 @@ test "AVC hardware decode preserves reference slots through B-frame reorder, cro
                     }
                     .Present { chunk } => {
                         if chunk.frame.width == 0 { continue }
-                        assert chunk.frame.dxva() && owners[chunk.frame.dxva_slot-1] == order[shown]+1
+                        assert chunk.frame.hardware() && owners[chunk.frame.surface_slot-1] == order[shown]+1
                         shown += 1
                     }
                 }
             }
             assert shown == order.len() && decoded == shown
             p.seek(Selection { seconds: p.duration/2.0, audio: 0 })?
-            assert p.dxva_mode() == .Pending
+            assert p.hardware_mode() == .Pending
         }
         for name in ["avc-gray.mp4","avc-422.mp4","avc-444.mp4","avc-fields.mp4"] {
             let data = std.sys.Fs.read("tests/fixtures/$name")?
             let p = Playback.open_deferred(index(data)?,Selection { audio: 0 })?
-            assert p.dxva_mode() == .Software
+            assert p.hardware_mode() == .Software
         }
     }
 }

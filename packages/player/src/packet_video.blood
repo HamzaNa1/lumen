@@ -1,0 +1,242 @@
+namespace player
+
+// Packet decoders keep their own reference pictures. The player still owns presentation order.
+priv fn packet_codec(p: Playback) -> u32 {
+    if p.video == NO_TRACK { return 0 }
+    let track = p.movie.tracks[p.video]
+    let name = track.codec
+    let deferred = match p.v {
+        .H264 { decoder } => decoder.colors.deferred
+        .H265 { decoder } => decoder.colors.deferred
+        .Vp8Video { decoder } => decoder.colors.deferred
+        .Vp9Video { decoder } => decoder.colors.deferred
+        .Av1Video { decoder } => decoder.colors.deferred
+        .MpegVideo { decoder } => decoder.colors.deferred
+        .Visual { decoder } => decoder.colors.deferred
+        .ProRes { colors, .. } | .MotionJpeg { colors } => colors.deferred
+        _ => false
+    }
+    if !deferred { return 0 }
+    match name {
+        "avc1" | "avc3" => tag("avc1")
+        "hvc1" | "hev1" => tag("hvc1")
+        "vp08" | "vp09" | "av01" | "apco" | "apcs" | "apcn" | "apch" | "mp4v" => tag(name)
+        "jpeg" | "mjpa" | "MJPG" => tag("jpeg")
+        "mp1v" | "m1v " => tag("mp1v")
+        "mp2v" | "m2v " => tag("mp2v")
+        _ => 0u32
+    }
+}
+
+priv fn packet_set(mut out: std.bytes.Bytes, nal: [u8], hevc: bool) fails { Error } {
+    if nal.is_empty() || (hevc && nal.len() < 2) { fail .Truncated }
+    let kind = annex_type(nal[0],hevc)
+    if !((hevc && kind >= 32 && kind <= 34) || (!hevc && (kind == 7 || kind == 8))) { return }
+    if out.len()+nal.len()+4 > 1024*1024 { fail .Limit }
+    out.push_u32_be(nal.len().to_u32())
+    out.push_bytes(nal)
+}
+
+priv fn packet_sets(mut out: std.bytes.Bytes, data: [u8], length: u64, hevc: bool) fails { Error } {
+    let pos = 0u64
+    while pos < data.len() {
+        let n = nal_length(data,pos,length)?
+        pos += length
+        let kind = annex_type(data[pos],hevc)
+        if (hevc && kind <= 31) || (!hevc && (kind == 1 || kind == 5)) { break }
+        packet_set(mut out,data[pos..pos+n],hevc)?
+        pos += n
+    }
+}
+
+// Parameter sets can be in avcC/hvcC, in Annex B transport headers or in the first sync sample.
+priv fn config_sets(mut out: std.bytes.Bytes, data: [u8], hevc: bool) fails { Error } {
+    if data.is_empty() { return }
+    if data[0] == 0 { packet_sets(mut out,annex_packet(data)?,4,hevc)?; return }
+    if data[0] != 1 || data.len() < (if hevc { 23u64 } else { 7u64 }) { fail .Malformed }
+    let pos = if hevc { 23u64 } else { 5u64 }
+    let arrays = if hevc { data[22].to_u64() } else { 2u64 }
+    for i in 0u64..arrays {
+        if pos >= data.len() { fail .Truncated }
+        let count = if hevc {
+            if pos+3 > data.len() { fail .Truncated }
+            pos += 3
+            std.bytes.load_u16_be(data,pos-2).to_u64()
+        } else {
+            pos += 1
+            (data[pos-1]&(if i == 0 { 31u8 } else { 255u8 })).to_u64()
+        }
+        if count > 256 { fail .Limit }
+        for _ in 0u64..count {
+            let n = nal_length(data,pos,2)?
+            pos += 2
+            packet_set(mut out,data[pos..pos+n],hevc)?
+            pos += n
+        }
+    }
+}
+
+priv fn packet_av1(t: Track, packet: [u8], mut config: std.bytes.Bytes) -> A1Sequence fails { Error } {
+    let data = if t.config.len() > 4 { t.config[4..] } else { packet }
+    let pos = 0u64
+    while pos < data.len() {
+        let start = pos
+        let (kind,_,bytes) = a1_obu(data,mut pos)?
+        if kind != 1 { continue }
+        let seq = a1_sequence(bytes)?
+        if seq.profile != 0 || seq.mono || seq.sx != 1 || seq.sy != 1 || seq.depth > 10 { fail .Unsupported }
+        if t.config.len() > 4 { config.push_bytes(t.config) }
+        else {
+            config.push_byte(0x81)
+            config.push_byte(seq.level.to_u8())
+            config.push_byte((12u64|(yes(seq.depth == 10)<<6)|seq.site.to_u64()).to_u8())
+            config.push_byte(0)
+            config.push_bytes(data[start..pos])
+        }
+        return seq
+    }
+    fail .Video
+}
+
+priv fn first_packet(mut p: Playback, packet: [u8], mut config: std.bytes.Bytes) -> SurfaceFormat fails { Error } {
+    let t = p.movie.tracks[p.video]
+    let codec = packet_codec(p)
+    if codec == 0 || t.config.len() > 1024*1024 { fail .Unsupported }
+    if p.v is .H264 { decoder } {
+        config_sets(mut config,t.config,false)?
+        packet_sets(mut config,packet,decoder.config.length_size,false)?
+        return avc_dxva_format(decoder) ?? { fail .Unsupported }
+    }
+    if p.v is .H265 { .. } {
+        let .H265 { decoder } = std.mem.replace(mut p.v,.Off) else { fail .Video }
+        h_parameter_sets(mut decoder.config,packet)?
+        config_sets(mut config,t.config,true)?
+        config.push_bytes(p.sync_headers.view_of())
+        packet_sets(mut config,packet,decoder.config.length,true)?
+        let format = dxva_format(decoder) ?? { fail .Unsupported }
+        p.v = .H265 { decoder: move decoder }
+        return format
+    }
+    if t.width < 2 || t.height < 2 || t.width > 4096 || t.height > 2304 || (t.width|t.height)&1 != 0 { fail .Unsupported }
+    let signal = video_signal(t.signal,2,2,2,false)
+    let depth = 8u64
+    let profile = 0u32
+    if codec == tag("vp09") {
+        let d = Vp9 {}
+        let h = n9_header(mut d,packet)?
+        if !h.key || h.format.sx != 1 || h.format.sy != 1 || h.format.depth > 10 ||
+            h.format.width != t.width || h.format.height != t.height { fail .Unsupported }
+        depth = h.format.depth.to_u64()
+        if depth == 10 { profile = 2 }
+        signal = n9_signal(t.signal,h.format)
+        // vpcC is a versioned FullBox. The depth and chroma fields share a byte.
+        config.push_bytes([1u8,0,0,0,profile.to_u8(),0,(depth*16+2).to_u8(),
+            signal.primaries.to_u8(),signal.transfer.to_u8(),signal.matrix.to_u8(),0,0])
+    } else if codec == tag("av01") {
+        let s = packet_av1(t,packet,mut config)?
+        signal = video_signal(t.signal,s.primaries,s.transfer,s.matrix,s.full)
+        depth = s.depth.to_u64()
+    } else if p.v is .ProRes { .. } {
+        depth = 10
+    } else { config.push_bytes(t.config) }
+    let matrix = hardware_matrix(signal,t.width.to_i64(),t.height.to_i64()) ?? { fail .Unsupported }
+    SurfaceFormat { codec, profile, matrix, width: t.width, height: t.height, left: 0, top: 0,
+        display_w: t.width, display_h: t.height, depth, surfaces: 18 }
+}
+
+priv fn packet_picture(mut p: Playback, packet: [u8], mode: HardwareMode) -> DevicePicture fails { Error } {
+    let config = std.bytes.Bytes.new()
+    let format = match mode {
+        .Pending => first_packet(mut p,packet,mut config)?
+        .Active { format } => format
+        .Software => fail .Unsupported
+    }
+    let (length,aspect) = match p.v {
+        .H264 { decoder } => (decoder.config.length_size,decoder.config.sps.aspect)
+        .H265 { decoder } => (decoder.config.length,decoder.config.s.aspect)
+        _ => (0u64,1.0f64)
+    }
+    let stream = std.bytes.Bytes.with_capacity(packet.len())
+    if length == 0 || length == 4 { stream.push_bytes(packet) }
+    else {
+        let pos = 0u64
+        while pos < packet.len() {
+            let n = nal_length(packet,pos,length)?
+            if stream.len()+n+4 > 16*1024*1024 { fail .Limit }
+            pos += length
+            stream.push_u32_be(n.to_u32())
+            stream.push_bytes(packet[pos..pos+n])
+            pos += n
+        }
+    }
+    let display = p.movie.tracks[p.video].samples[p.next_v].pts >= video_time(p)
+    let slot = surface_slot(0,p.queued,format.surfaces)?
+    let frame = Frame { width: format.display_w, height: format.display_h, surface_slot: slot, pixel_aspect: aspect,
+        depth: format.depth.to_i64(), chroma: if p.v is .ProRes { .. } { 422 } else { 420 },
+        matrix: format.matrix.to_i64(), primaries: 1, transfer: 1 }
+    p.starting = false
+    accept_video(mut p,move frame,display)?
+    DevicePicture { format, slot: slot-1, parameters: move config, stream: move stream,
+        slices: std.bytes.Bytes.new(), scaling: std.bytes.Bytes.new() }
+}
+
+test "Packet decoders get configuration and display-order surfaces across in-band HEVC seeks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for name in ["hevc-tiles.mkv","motion-hevc.mp4","avc-batch.mp4","motion-vp9.webm","motion-av1.mp4"] {
+            let data = std.sys.Fs.read("tests/fixtures/$name")?
+            let movie = index(data)?
+            movie.tracks[0].signal = VideoSignal { primaries: 1, transfer: 1, matrix: 1, range: 1 }
+            let p = Playback.open_deferred(move movie,Selection { audio: 0 })?
+            for start in [0.0f64,p.duration*0.72] {
+                p.seek(Selection { seconds: start, audio: 0 })?
+                let mode = p.hardware_mode(.Packet)
+                assert mode == .Pending
+                let shown = 0u64
+                let owners = [0u64;18]
+                loop {
+                    match p.advance()? {
+                        .End => break
+                        .Index { .. } => fail Error.Malformed
+                        .Read { sample } => {
+                            let input = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                            let index = p.next_v
+                            if p.supply_hardware(move input,mode,.Packet)? is .Some(job) {
+                                let fmt = job.format
+                                let bytes = job.parameters.view_of()
+                                if mode == .Pending {
+                                    assert !bytes.is_empty()
+                                    if fmt.codec == tag("hvc1") || fmt.codec == tag("avc1") {
+                                        let hevc = fmt.codec == tag("hvc1")
+                                        let kinds = 0u64
+                                        let pos = 0u64
+                                        while pos < bytes.len() {
+                                            let n = nal_length(bytes,pos,4)?
+                                            kinds |= 1u64<<annex_type(bytes[pos+4],hevc).to_u64()
+                                            pos += n+4
+                                        }
+                                        if hevc { assert kinds&(7u64<<32) == 7u64<<32 }
+                                        else { assert kinds == 384 }
+                                    } else if fmt.codec == tag("vp09") { assert bytes.len() == 12 && bytes[0] == 1 }
+                                    else { assert fmt.codec == tag("av01") && bytes[0] == 129 }
+                                } else { assert bytes.is_empty() }
+                                assert job.slot < fmt.surfaces && !job.stream.is_empty()
+                                owners[job.slot] = index+1
+                                mode = .Active { format: fmt }
+                            }
+                        }
+                        .Present { chunk } => {
+                            let f = chunk.frame
+                            if f.width == 0 { continue }
+                            assert f.hardware() && owners[f.surface_slot-1] == p.movie.tracks[0].decode_index(p.display-1)+1
+                            shown += 1
+                        }
+                    }
+                }
+                assert shown > 0
+            }
+        }
+        let sets = std.bytes.Bytes.new()
+        assert (try config_sets(mut sets,[1u8,0,0,0,255,1,0,100],false)) is .Err(.Truncated)
+        assert (try packet_sets(mut sets,[0u8,0,0,1,66],4,true)) is .Err(.Truncated)
+    }
+}

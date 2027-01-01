@@ -199,7 +199,7 @@ priv fn h_headers(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8], m
 }
 
 priv fn h_access(mut decoder: Hevc, mut queued: Vec<QueuedFrame>, data: [u8]) -> HPicture needs { std.tasks.Tasks } fails { Error } {
-    if !decoder.dpb.is_empty() && decoder.dpb[0].dxva_slot != 0 { fail .Unsupported }
+    if !decoder.dpb.is_empty() && decoder.dpb[0].surface_slot != 0 { fail .Unsupported }
     let f = HFrame { pic: HPicture { yuv: [] }, cells: [], blocks: [] }
     let units = h_headers(mut decoder,mut queued,data,mut f.pic)?
     if units.is_empty() { return move f.pic }

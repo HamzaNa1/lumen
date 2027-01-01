@@ -356,6 +356,14 @@ priv fn select_player_track(mut app: pw.NativeApp, name: str, value: str) -> str
     settled_video(mut app)?
 }
 
+priv fn verify_decoder(info: str) fails { wire.Error } {
+    if !host.windows() && !host.macos() { return }
+    let backend = if host.windows() { "D3D11" } else { "VideoToolbox" }
+    let decoder = wire.text(info,"decoder")
+    check(decoder.starts_with("$backend ") || decoder.contains("$backend unavailable"),
+        "Expected a $backend picture or an unavailable hardware decoder ($info).")?
+}
+
 priv fn verify_hevc_playback(mut app: pw.NativeApp, id: str) needs { std.sys.Clock } fails { wire.Error } {
     let _ = app.nav("/item/$id")?
     app.action("play-item",id)?
@@ -369,11 +377,7 @@ priv fn verify_hevc_playback(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
             "The Main 10 picture after seeking to $time was incorrect ($sample).")?
         check(wire.text(info,"pixelFormat") == "YUV 420 · 10-bit" && wire.text(info,"videoResolution") == "3840×2160" &&
             wire.integer(sample,"audioFrames") > 0,"Expected UHD Main 10 video and decoded E-AC-3 audio ($sample).")?
-        if host.windows() {
-            let decoder = wire.text(info,"decoder")
-            check(decoder.starts_with("D3D11 ") || decoder.contains("D3D11 unavailable"),
-                "Expected a D3D11 picture or an unavailable hardware decoder ($sample).")?
-        }
+        verify_decoder(info)?
     }
     app.action("player-back","")?
 }
@@ -388,6 +392,7 @@ priv fn verify_player_tracks(mut app: pw.NativeApp, id: str) needs { std.sys.Clo
     let state = wire.field(first,"state")
     check(client.real(first,"decodedEnd") >= 0.085,"The playback clock started without a full audio buffer.")?
     let info = wire.field(first,"info")
+    verify_decoder(info)?
     check(wire.text(info,"videoResolution") == "640×360" && wire.text(info,"frameRate") == "24.00 fps" &&
         wire.text(info,"pixelFormat") == "YUV 420 · 8-bit" && !wire.text(info,"networkSpeed").is_empty(),
         "Playback info did not describe the original stream ($info).")?

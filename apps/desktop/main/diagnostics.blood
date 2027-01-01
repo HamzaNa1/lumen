@@ -68,10 +68,10 @@ pub fn NativePlayer.diagnostics_json(pl: NativePlayer, viewport: ui.Size) -> str
         sync = if ms > 0 { "+$ms ms" } else { "$ms ms" }
     }
     let media = if pl.video_codec.is_empty() { "Audio" } else { "Video" }
-    let video = if f.dxva() { "D3D11 ${pl.video_codec}" } else { "Blood ${pl.video_codec}".trim() }
-    let decoder = if f.dxva() && !pl.audio_codec.is_empty() { "$video, Blood ${pl.audio_codec}" }
+    let video = if f.hardware() { "${video_backend()} ${pl.video_codec}" } else { "Blood ${pl.video_codec}".trim() }
+    let decoder = if f.hardware() && !pl.audio_codec.is_empty() { "$video, Blood ${pl.audio_codec}" }
         else { "$video ${pl.audio_codec}".trim() }
-    if !f.dxva() && !pl.stats.video_fallback.is_empty() { decoder = "$decoder (${pl.stats.video_fallback})" }
+    if !f.hardware() && !pl.stats.video_fallback.is_empty() { decoder = "$decoder (${pl.stats.video_fallback})" }
     let quality = if pl.converted { pl.active_quality } else { pl.quality }
     let speed = if local { "" } else { client.bitrate_label(pl.stats.network) }
     """
