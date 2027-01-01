@@ -9,15 +9,41 @@ pub struct Tempo {
 }
 
 pub fn Tempo.media_time(t: Tempo, device: f64, through: f64, speed: f64) -> f64 {
+    if speed == 1.0 { return device+t.removed }
     let end = through-t.removed-t.owed
     through+(device-end)*speed
+}
+
+priv fn frame_power(data: [u8], channels: u64, index: u64) -> i64 {
+    let power = 0i64
+    for c in 0u64..channels {
+        let v = std.bytes.load_i16_le(data,2*(index*channels+c)).to_i64()
+        power += v*v
+    }
+    power
+}
+
+// Choose a quiet part of the packet so a short attack stays at full strength.
+priv fn quiet_overlap(data: [u8], channels: u64, frames: u64, span: u64) -> (u64, bool) {
+    let power = 0i64
+    for i in 0u64..span { power += frame_power(data,channels,i) }
+    let lowest = power
+    let start = 0u64
+    for i in span..frames {
+        if lowest == 0 { break }
+        power += frame_power(data,channels,i)-frame_power(data,channels,i-span)
+        if power < lowest { lowest = power; start = i+1-span }
+    }
+    (start,lowest == 0)
 }
 
 // Match one lag across every speaker to preserve their relative phase.
 priv fn matching_lag(data: [u8], channels: u64, start: u64, width: u64, limit: u64, wanted: f64) -> u64 {
     let best = 1u64
     let best_error = 1e30f64
-    let step = std.num.max(1u64,width/48)
+    // Sample adjacent pairs. A regular stride alone can land on every zero
+    // crossing and mistake a half-period shift for a match.
+    let step = std.num.max(1u64,width/96)
     for lag in std.num.max(1u64,limit/8)..limit+1 {
         let error = 0.0
         let i = 0u64
@@ -28,7 +54,7 @@ priv fn matching_lag(data: [u8], channels: u64, start: u64, width: u64, limit: u
                 let y = std.bytes.load_i16_le(data,2*(at+lag*channels+c)).to_f64()
                 error += (x-y)*(x-y)
             }
-            i += step
+            i += if i%2 == 0 { 1 } else { step*2-1 }
         }
         if error < best_error || (error == best_error && (lag.to_f64()-wanted).abs() < (best.to_f64()-wanted).abs()) {
             best = lag
@@ -51,9 +77,10 @@ pub fn Tempo.adjust(mut t: Tempo, mut pcm: Vec<u8>, rate: u64, channels: u64, sp
     t.owed += frames.to_f64()*(1.0-1.0/speed)/rate.to_f64()
     let wanted = (if faster { t.owed } else { -t.owed })*rate.to_f64()
     if wanted < limit.to_f64()*0.5 { return }
-    let width = std.num.min(limit,(frames-limit)/2)
-    let start = (frames-limit-width)/2
-    let lag = matching_lag(pcm,channels,start,width,limit,wanted)
+    let width = limit
+    let (start,silent) = quiet_overlap(pcm,channels,frames,width+limit)
+    let lag = if silent { wanted.round().clamp(1.0,limit.to_f64()).to_u64() }
+        else { matching_lag(pcm,channels,start,width,limit,wanted) }
     let from = if faster { start } else { start+lag }
     let to = if faster { start+lag } else { start }
     let result = Vec.filled((frames-to+from)*stride,0u8)
@@ -73,4 +100,31 @@ pub fn Tempo.adjust(mut t: Tempo, mut pcm: Vec<u8>, rate: u64, channels: u64, sp
     let change = (if faster { lag.to_f64() } else { -lag.to_f64() })/rate.to_f64()
     t.removed += change
     t.owed -= change
+}
+
+test "tempo edits preserve isolated transients and avoid cancelling opposite half waves" {
+    for speed in [1.01f64,0.99] {
+        let owed = if speed > 1.0 { 0.0047 } else { -0.0047 }
+        let tempo = Tempo { owed }
+        let surround = Vec.filled(2400*12,0u8)
+        for c in 0u64..6 { std.bytes.store_u16_le(mut surround.items,1200*12+2*c,((c+1)*4096).to_u16()) }
+        tempo.adjust(mut surround,48000,6,speed)
+        assert tempo.removed != 0.0 && surround.len()%12 == 0
+        let pulses = 0u64
+        for i in 0u64..surround.len()/12 {
+            if std.bytes.load_u16_le(surround,i*12) == 0 { continue }
+            pulses += 1
+            for c in 0u64..6 { assert std.bytes.load_u16_le(surround,i*12+2*c).to_u64() == (c+1)*4096 }
+        }
+        assert pulses == 1
+        tempo = Tempo { owed }
+        let wave = Vec.filled(2400*2,0u8)
+        for i in 0u64..2400 {
+            let v = (6.283185307179586*(i%20).to_f64()/20.0).sin()
+            std.bytes.store_u16_le(mut wave.items,i*2,quantize(0.5*v))
+        }
+        tempo.adjust(mut wave,48000,1,speed)
+        assert tempo.removed != 0.0 && wave.len()%40 == 0
+        for i in 0u64..wave.len() { assert wave[i] == wave[i%40] }
+    }
 }
