@@ -2,7 +2,7 @@ namespace player
 
 priv fn n9_surface(d: Vp9, h: N9Header) -> SurfaceFormat fails { Error } {
     let f = h.format
-    if !d.colors.deferred || (h.profile != 0 && h.profile != 2) || f.depth > 10 || f.sx != 1 || f.sy != 1 ||
+    if (h.profile != 0 && h.profile != 2) || f.depth > 10 || f.sx != 1 || f.sy != 1 ||
         (f.depth == 10) != (h.profile == 2) || (f.width|f.height)&1 != 0 || f.width > 4096 || f.height > 2304 { fail .Unsupported }
     let signal = n9_signal(d.colors.container,f)
     let matrix = hardware_matrix(signal,f.width.to_i64(),f.height.to_i64()) ?? { fail .Unsupported }

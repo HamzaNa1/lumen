@@ -18,6 +18,7 @@ priv struct Lettering {
 
 priv struct Subtitles {
     graphics: Graphics = Graphics {}
+    changed: bool = false
     cues: Vec<TextCue> = []
     sheet: Script = Script {}
 }
@@ -48,7 +49,13 @@ priv fn subtitle_packet(mut s: Subtitles, track: Track, sample: Sample, data: [u
 }
 
 priv fn show_subtitles(mut s: Subtitles, mut out: Chunk) {
-    paint_subtitles(mut out.frame,s.graphics,out.start)
+    if out.frame.hardware() {
+        // PGS may reuse objects across display sets. Send a snapshot only when the set changes.
+        if s.changed {
+            out.overlay.bitmap = .Some(if s.graphics.visible { s.graphics.clone() } else { Graphics {} })
+            s.changed = false
+        }
+    } else { paint_subtitles(mut out.frame,s.graphics,out.start) }
     let now = out.start
     s.cues.retain(|cue| cue.end > now)
     if s.cues.is_empty() { return }

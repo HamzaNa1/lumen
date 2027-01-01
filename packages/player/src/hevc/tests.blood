@@ -501,7 +501,7 @@ test "HEVC offers HDR and full-range 4:2:0 to the GPU while preserving software-
                 let flipped = Playback.into_index(move colored)
                 flipped.tracks[0].layout.flip_x = true
                 let rotated = Playback.open_deferred(move flipped,Selection { audio: 0 })?
-                assert rotated.hardware_mode() == .Software
+                assert rotated.hardware_mode() == .Pending
             }
         }
     }

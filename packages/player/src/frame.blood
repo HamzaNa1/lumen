@@ -19,6 +19,7 @@ pub struct Frame {
     priv texture_width: u64 = 0
     priv texture_height: u64 = 0
     priv surface_slot: u64 = 0
+    priv transform: DisplayLayout = DisplayLayout {}
 }
 
 pub fn Frame.empty() -> Frame { Frame {} }

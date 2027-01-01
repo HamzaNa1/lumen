@@ -1,5 +1,26 @@
 namespace player
 
+priv fn device_chunk(data: [u8], target: Selection) -> Chunk needs { std.tasks.Tasks } fails { Error } {
+    let p = Playback.open_deferred(index(data)?,target)?
+    let mode = p.hardware_mode(.Vaapi)
+    assert mode == .Pending
+    loop {
+        match p.advance()? {
+            .Index { offset, size } => p.supply(data[offset..offset+size])?
+            .Read { sample } => {
+                let input = data[sample.offset..sample.offset+sample.size.to_u64()].to_vec()
+                for job in p.supply_hardware(move input,mode,.Vaapi)? { mode = .Active { format: job.format } }
+            }
+            .Present { chunk } => {
+                if chunk.frame.width == 0 { continue }
+                assert chunk.frame.hardware()
+                return move chunk
+            }
+            .End => fail .Truncated
+        }
+    }
+}
+
 test "QuickTime rotation, mirror and pixel shape follow the track matrix without changing decode order" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let data = std.sys.Fs.read("tests/fixtures/motion.mp4")?
@@ -23,6 +44,17 @@ test "QuickTime rotation, mirror and pixel shape follow the track matrix without
             assert c.frame.height == (if portrait { w } else { h })
             assert c.frame.pixel_aspect == (if portrait { 0.75 } else { 4.0/3.0 })
             assert c.start == original.start && c.end == original.end
+            let hw = device_chunk(data,Selection { audio: 0 })?.frame
+            let renderer = VideoRenderer.new()
+            // The input pixels already include the software renderer's conversion to BT.709.
+            hw.primaries = 1
+            assert hw.read_surface(RgbBuffer.empty(),w,h,|_,mut rgba| {
+                for i in 0u64..rgba.len() { rgba[i] = original.frame.pixels[i] }
+                true
+            })
+            renderer.finish_surface(mut hw)
+            assert hw.width == c.frame.width && hw.height == c.frame.height && hw.pixel_aspect == c.frame.pixel_aspect
+            assert hw.rgba() == c.frame.rgba()
             for y in 0u64..h {
                 for x in 0u64..w {
                     let pos = match k {
@@ -59,6 +91,29 @@ test "Matroska applies pixel cropping before display dimensions and counterclock
     assert f.width == 2 && f.height == 3 && f.pixel_aspect == 27.0/32.0
     let expected = [13u8,18,12,17,11,16]
     for i in 0u64..6 { assert f.pixels[i*4] == expected[i] }
+    provide { std.tasks.PoolTasks } {
+        let renderer = VideoRenderer.new()
+        for cropped in [true,false] {
+            let frame = Frame { width: 192, height: 128, primaries: 1, surface_slot: 1 }
+            let layout = DisplayLayout { transpose: true, flip_x: true, left: if cropped { 3u64 } else { 0u64 } }
+            display_frame(mut frame,layout)?
+            let (w,h) = frame.surface_size(64,96)
+            if cropped {
+                assert w == 192 && h == 128
+                assert !frame.read_surface(RgbBuffer.empty(),96,64,|_,mut _pixels| true)
+            } else { assert w == 96 && h == 64 }
+            assert frame.read_surface(RgbBuffer.empty(),w,h,|_,mut pixels| {
+                for i in 0u64..w*h { std.bytes.store_u32_le_slice(mut pixels,4*i,i.to_u32()) }
+                true
+            })
+            renderer.finish_surface(mut frame)
+            let (tw,th,pixels) = frame.texture()
+            assert tw == h && th == w-layout.left
+            assert frame.width == 128 && frame.height == 192-layout.left
+            assert std.bytes.load_u32_le(pixels,0) == ((h-1)*w+layout.left).to_u32()
+            assert std.bytes.load_u32_le(pixels,4*(tw*th-1)) == (w-1).to_u32()
+        }
+    }
     v[3] = 4
     assert (try matroska_display(mut t,v)) is .Err(.Malformed)
     assert (try display_frame(mut f,t.layout)) is .Err(.Video)
@@ -208,7 +263,7 @@ test "Filtering video with transparency cannot bleed the color of an invisible p
     }
     let g = Graphics { width: 2, height: 1 }
     let bitmap = SubtitleImage { id: 1, width: 1, height: 1, data: [0u8] }
-    paint_region(mut source,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
+    paint_region(mut source.pixels,source.width,source.height,g,SubtitleRegion { id: 1, x: 0, y: 0 },bitmap,[0x80ff0000u32])
     assert std.bytes.load_u32_le(source.pixels,0) == 0x80ff0000
 }
 

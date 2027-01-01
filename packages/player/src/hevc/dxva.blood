@@ -2,7 +2,7 @@ namespace player
 
 priv fn dxva_format(decoder: Hevc) -> Option<SurfaceFormat> {
     let s = decoder.config.s
-    if !decoder.colors.deferred || s.id < 0 || (s.profile != 1 && s.profile != 2) ||
+    if s.id < 0 || (s.profile != 1 && s.profile != 2) ||
         s.format != 1 || s.interlaced || s.depth != s.chroma_depth || (s.depth != 8 && s.depth != 10) ||
         s.width > 4096 || s.height > 2304 || (s.display_w|s.display_h)&1 != 0 { return .None }
     let signal = video_signal(decoder.colors.container,s.primaries,s.transfer,s.matrix,s.full)

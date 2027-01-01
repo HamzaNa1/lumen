@@ -9,6 +9,7 @@ pub struct CaptionImage {
 }
 
 pub struct CaptionOverlay {
+    priv bitmap: Option<Graphics> = .None
     priv font_data: Vec<u8> = []
     priv lettering: Lettering = Lettering {}
     revision: u64 = 0
@@ -19,6 +20,7 @@ pub struct CaptionOverlay {
 }
 
 pub struct CaptionPainter {
+    priv graphics: Graphics = Graphics {}
     priv linear: bool
     priv book: FontBook = FontBook {}
     priv previous: Lettering = Lettering {}
@@ -36,6 +38,10 @@ pub fn CaptionPainter.reset(mut painter: CaptionPainter) {
 
 priv fn overlay_size(overlay: CaptionOverlay) -> u64 {
     let n = overlay.lettering.bytes+overlay.font_data.len()
+    if overlay.bitmap is .Some(g) {
+        for obj in g.objects { n += obj.data.len() }
+        n += g.colors.len()*1024
+    }
     for image in overlay.images { n += image.pixels.len() }
     n
 }
@@ -171,6 +177,10 @@ pub fn CaptionPainter.render(mut painter: CaptionPainter, mut c: Chunk, w: u64, 
         painter.reset()
         load_attachments(mut painter.book,c.overlay.font_data)
         c.overlay.font_data = []
+    }
+    if c.frame.hardware() {
+        if std.mem.replace(mut c.overlay.bitmap,.None) is .Some(bitmap) { painter.graphics = move bitmap }
+        paint_subtitles(mut c.frame,painter.graphics,c.start)
     }
     if c.frame.height > 0 { painter.aspect = c.frame.width.to_f64()*c.frame.pixel_aspect/c.frame.height.to_f64() }
     let aspect = painter.aspect

@@ -2,7 +2,7 @@ namespace player
 
 priv fn a1_surface(d: Av1, h: A1Header, va: bool) -> SurfaceFormat fails { Error } {
     let s = h.s
-    if !d.colors.deferred || s.profile != 0 || s.mono || s.sx != 1 || s.sy != 1 || s.depth > 10 ||
+    if s.profile != 0 || s.mono || s.sx != 1 || s.sy != 1 || s.depth > 10 ||
         h.output_width > 4096 || h.height > 2304 || (h.output_width|h.height)&1 != 0 { fail .Unsupported }
     let signal = video_signal(d.colors.container,s.primaries,s.transfer,s.matrix,s.full)
     let matrix = hardware_matrix(signal,h.output_width.to_i64(),h.height.to_i64()) ?? { fail .Unsupported }

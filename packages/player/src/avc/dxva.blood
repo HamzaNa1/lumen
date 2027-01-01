@@ -2,7 +2,7 @@ namespace player
 
 priv fn avc_dxva_format(avc: Avc) -> Option<SurfaceFormat> {
     let s = avc.config.sps
-    if !avc.colors.deferred || (s.profile != 66 && s.profile != 77 && s.profile != 100) ||
+    if (s.profile != 66 && s.profile != 77 && s.profile != 100) ||
         s.chroma != 1 || s.depth != 8 || s.mbw > 256 || s.mbh > 144 ||
         (s.width|s.height)&1 != 0 || s.width < 2 || s.height < 2 { return .None }
     let signal = video_signal(avc.colors.container,s.primaries,s.transfer,s.matrix,s.full_range)

@@ -1167,6 +1167,7 @@ priv fn supply_input(mut p: Playback, input: [u8], move owned: Vec<u8>, resident
                 p.warning = "A damaged subtitle could not be displayed."
             }
         }
+        if bitmap_codec(t.codec) { p.captions.changed = true }
         p.next_s += 1
     }
     []

@@ -2,21 +2,9 @@ namespace player
 
 // Packet decoders keep their own reference pictures. The player still owns presentation order.
 priv fn packet_codec(p: Playback) -> u32 {
-    if p.video == NO_TRACK { return 0 }
+    if p.video == NO_TRACK || p.v is .Off { return 0 }
     let track = p.movie.tracks[p.video]
     let name = track.codec
-    let deferred = match p.v {
-        .H264 { decoder } => decoder.colors.deferred
-        .H265 { decoder } => decoder.colors.deferred
-        .Vp8Video { decoder } => decoder.colors.deferred
-        .Vp9Video { decoder } => decoder.colors.deferred
-        .Av1Video { decoder } => decoder.colors.deferred
-        .MpegVideo { decoder } => decoder.colors.deferred
-        .Visual { decoder } => decoder.colors.deferred
-        .ProRes { colors, .. } | .MotionJpeg { colors } => colors.deferred
-        _ => false
-    }
-    if !deferred { return 0 }
     match name {
         "avc1" | "avc3" => tag("avc1")
         "hvc1" | "hev1" => tag("hvc1")

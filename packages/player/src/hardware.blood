@@ -37,16 +37,15 @@ pub struct DevicePicture {
 }
 
 pub fn Playback.hardware_mode(p: Playback, input: HardwareInput = .Dxva) -> HardwareMode {
+    if !p.deferred { return .Software }
     if input == .Packet { return if packet_codec(p) != 0 { .Pending } else { .Software } }
-    if input == .Vaapi && p.v is .MotionJpeg { colors } && colors.deferred { return .Pending }
-    if p.v is .Av1Video { decoder } && decoder.colors.deferred { return .Pending }
-    if p.v is .Vp8Video { decoder } && decoder.colors.deferred { return .Pending }
-    if p.v is .Vp9Video { decoder } && decoder.colors.deferred { return .Pending }
-    if p.v is .MpegVideo { decoder } && decoder.colors.deferred &&
+    if input == .Vaapi && p.v is .MotionJpeg { .. } { return .Pending }
+    if p.v is .Av1Video { .. } || p.v is .Vp8Video { .. } || p.v is .Vp9Video { .. } { return .Pending }
+    if p.v is .MpegVideo { decoder } &&
         (decoder.seq.second || (decoder.seq.width == 0 && p.video_codec == "mp2v")) { return .Pending }
     if p.v is .H264 { decoder } && avc_dxva_format(decoder) is .Some(_) { return .Pending }
     // An hvcC record can specify just the NAL length size. The sync sample selects the SPS.
-    if p.v is .H265 { decoder } && decoder.colors.deferred &&
+    if p.v is .H265 { decoder } &&
         (decoder.config.s.id < 0 || dxva_format(decoder) is .Some(_)) { return .Pending }
     .Software
 }
@@ -57,8 +56,9 @@ pub fn Frame.surface_size(frame: Frame, max_w: u64, max_h: u64) -> (u64,u64) {
     let w = frame.width
     let h = frame.height
     if !frame.hardware() || w == 0 || h == 0 || w > 4096 || h > 2304 { return (0u64,0u64) }
-    if max_w == 0 || max_h == 0 || frame.pixel_aspect != 1.0 { return (w,h) }
-    let bound = std.num.min(max_w,(std.num.min(max_h,h)*w+h-1)/h)
+    if max_w == 0 || max_h == 0 || frame.pixel_aspect != 1.0 || cropped(frame.transform) { return (w,h) }
+    let (screen_w,screen_h) = if frame.transform.transpose { (max_h,max_w) } else { (max_w,max_h) }
+    let bound = std.num.min(screen_w,(std.num.min(screen_h,h)*w+h-1)/h)
     if bound >= w { return (w,h) }
     // Keep rows aligned to 128 bytes and reuse staging memory through small resizes.
     let width = std.num.min(w,(std.num.max(bound,(w+7)/8)+31)/32*32)
@@ -71,6 +71,7 @@ pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, 
     if !frame.hardware() || !frame.pixels.is_empty() || !frame.expanded.is_empty() || !frame.source.bytes.is_empty() ||
         width == 0 || height == 0 || width > 4096 || height > 2304 ||
         width > frame.width || height > frame.height || (width|height)&1 != 0 { return false }
+    if cropped(frame.transform) && (width != frame.width || height != frame.height) { return false }
     let len = width*height*4
     let pixels = if buffer.pixels.len() == len { move buffer.pixels } else { Vec.filled(len,0u8) }
     let signal = VideoSignal {}
@@ -97,7 +98,15 @@ pub fn Frame.read_surface(mut frame: Frame, move buffer: RgbBuffer, width: u64, 
 
 // Convert after hardware scaling, before captions. Keep the 10-bit codes until tone mapping.
 pub fn VideoRenderer.finish_surface(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.Tasks } {
-    if !frame.hardware() { return }
+    if !frame.hardware() || (frame.source.bytes.is_empty() && frame.pixels.is_empty() && frame.expanded.is_empty()) { return }
+    finish_colors(mut r,mut frame)
+    if remap_pixels(frame.transform) {
+        let layout = std.mem.replace(mut frame.transform,DisplayLayout {})
+        orient_picture(mut frame,layout)
+    }
+}
+
+priv fn finish_colors(mut r: VideoRenderer, mut frame: Frame) needs { std.tasks.Tasks } {
     if !frame.source.bytes.is_empty() {
         let input = std.mem.replace(mut frame.source,PlanarSource {})
         let w = input.stride
@@ -191,6 +200,7 @@ pub fn SurfaceFormat.plane_range(f: SurfaceFormat) -> u32 {
 }
 
 priv fn submit_hardware(mut p: Playback, packet: [u8], mode: HardwareMode, backend: HardwareInput) -> Vec<DevicePicture> fails { Error } {
+    if !p.deferred { fail .Unsupported }
     if packet.len() > 16*1024*1024 { fail .Limit }
     if backend == .Packet && !(p.v is .H265 { .. }) { return [packet_picture(mut p,packet,mode)?] }
     if p.v is .MpegVideo { .. } { return v2_hardware(mut p,packet,mode,backend)? }
